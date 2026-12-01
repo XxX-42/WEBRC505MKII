@@ -1,0 +1,106 @@
+{
+  "sourceUnderTest": "aff272a0129ecaae54078b5338a6ba6e0dee3f65",
+  "baseline100Ms": {
+    "source": "bd530c5523cfb1e96607915de9540bdafd9e323e",
+    "status": "FAIL",
+    "overflowFramesObserved": 17024
+  },
+  "scope": "Chromium with synthetic stereo MediaStream and the running production audio graph",
+  "stats": {
+    "startTime": "2026-12-01T07:10:58.484Z",
+    "duration": 21112.293,
+    "expected": 3,
+    "skipped": 0,
+    "unexpected": 0,
+    "flaky": 0
+  },
+  "observations": [
+    {
+      "sampleRate": 44100,
+      "elapsedMs": 50,
+      "minimumBlockRms": 3.3758126885376005,
+      "overdubs": [
+        {
+          "captureFrames": 31616,
+          "patchCount": 19,
+          "maxPatchFrames": 4096,
+          "overflowFrames": 0,
+          "overflowEvents": 0,
+          "gapFrames": 0,
+          "framesVerified": 14336,
+          "diagnostic": null
+        },
+        {
+          "captureFrames": 32384,
+          "patchCount": 23,
+          "maxPatchFrames": 2304,
+          "overflowFrames": 0,
+          "overflowEvents": 0,
+          "gapFrames": 0,
+          "framesVerified": 14464,
+          "diagnostic": null
+        }
+      ],
+      "durationMs": 5283,
+      "status": "passed"
+    },
+    {
+      "sampleRate": 44100,
+      "elapsedMs": 100,
+      "minimumBlockRms": 0.35210698491551257,
+      "overdubs": [
+        {
+          "captureFrames": 34048,
+          "patchCount": 20,
+          "maxPatchFrames": 4608,
+          "overflowFrames": 0,
+          "overflowEvents": 0,
+          "gapFrames": 0,
+          "framesVerified": 17664,
+          "diagnostic": null
+        },
+        {
+          "captureFrames": 34943,
+          "patchCount": 22,
+          "maxPatchFrames": 3841,
+          "overflowFrames": 0,
+          "overflowEvents": 0,
+          "gapFrames": 0,
+          "framesVerified": 17792,
+          "diagnostic": null
+        }
+      ],
+      "durationMs": 5583,
+      "status": "passed"
+    },
+    {
+      "sampleRate": 44100,
+      "elapsedMs": 500,
+      "minimumBlockRms": 0.1778610812555812,
+      "overdubs": [
+        {
+          "captureFrames": 28544,
+          "patchCount": 19,
+          "maxPatchFrames": 16384,
+          "overflowFrames": 4096,
+          "overflowEvents": 1,
+          "gapFrames": 4096,
+          "framesVerified": 0,
+          "diagnostic": "Overdub buffer pool overflow dropped 4096 input frames across 1 bursts; the complete edit was rolled back to pre-overdub PCM and prior history was retained."
+        },
+        {
+          "captureFrames": 29952,
+          "patchCount": 17,
+          "maxPatchFrames": 16384,
+          "overflowFrames": 4352,
+          "overflowEvents": 1,
+          "gapFrames": 4352,
+          "framesVerified": 0,
+          "diagnostic": "Overdub buffer pool overflow dropped 4352 input frames across 1 bursts; the complete edit was rolled back to pre-overdub PCM and prior history was retained."
+        }
+      ],
+      "durationMs": 5622,
+      "status": "passed"
+    }
+  ]
+}

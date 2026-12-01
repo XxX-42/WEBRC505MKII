@@ -256,6 +256,57 @@ describe('browser track I/O AudioWorklets', () => {
     });
   });
 
+  it('reuses the same three transfer buffers over sustained delayed recycling', () => {
+    const { worklets, setCurrentFrame } = loadProcessors();
+    const OverdubProcessor = worklets.get('rc505-overdub-processor');
+    const capacity = 16384;
+    const processor = new OverdubProcessor!({ processorOptions: {
+      transferBufferFrames: capacity, transferBufferPoolSize: 3, batchPatchMessages: true, patchFlushFrames: 512,
+    } });
+    const buffers = makePool(3, capacity);
+    processor.port.receive({
+      type: 'OVERDUB_INIT', samples: new Float32Array(4096), buffers, startFrame: 0,
+    });
+    const input = new Float32Array(128).fill(0.002);
+    const output = new Float32Array(128);
+    const totalFrames = 128 * 3000;
+    let patchCount = 0;
+    let endInputFrame = 0;
+
+    function returnTransferredBuffers() {
+      for (const { message } of processor.port.posted.splice(0)) {
+        if (message.type !== 'OVERDUB_PATCH') continue;
+        const expected = buffers[message.slotIndex]!;
+        if (message.indices !== expected.indices || message.values !== expected.values
+          || message.oldValues !== expected.oldValues || message.sequence !== patchCount
+          || message.startInputFrame !== endInputFrame || message.endInputFrame - endInputFrame !== message.validFrames) {
+          throw new Error('Sustained recycling replaced a buffer or lost source-frame order.');
+        }
+        patchCount++;
+        endInputFrame = message.endInputFrame;
+        processor.port.receive({
+          type: 'RECYCLE_OVERDUB_BUFFER', slotIndex: message.slotIndex,
+          indices: message.indices, values: message.values, oldValues: message.oldValues,
+        });
+      }
+    }
+
+    for (let position = 0; position < totalFrames; position += input.length) {
+      setCurrentFrame(position);
+      processor.process([[input]], [[output]]);
+      // Block control-thread recycling for 48 render quanta per cycle.
+      if ((position / input.length + 1) % 48 === 0) returnTransferredBuffers();
+    }
+    processor.port.receive({ type: 'OVERDUB_STOP', stopFrame: totalFrames });
+    setCurrentFrame(totalFrames);
+    processor.process([[input]], [[output]]);
+    const ack = processor.port.posted.at(-1)?.message;
+    returnTransferredBuffers();
+
+    expect(endInputFrame).toBe(totalFrames);
+    expect(ack).toMatchObject({ type: 'OVERDUB_STOPPED', patchesSent: patchCount, overflowFrames: 0, overflowEvents: 0 });
+  });
+
   it('flushes staged samples when STOP arrives after its exact requested frame', () => {
     const { worklets, setCurrentFrame } = loadProcessors();
     const OverdubProcessor = worklets.get('rc505-overdub-processor');

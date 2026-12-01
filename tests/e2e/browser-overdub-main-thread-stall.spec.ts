@@ -1,5 +1,38 @@
 import { expect, test } from '@playwright/test';
 import { startBrowserAudio } from './uiHelpers';
+import type { BrowserAudioEngine } from '../../src/audio/BrowserAudioEngine';
+import type { TrackAudio } from '../../src/audio/TrackAudio';
+
+type OverdubProbeTrack = Pick<TrackAudio,
+  'recordingFramesCaptured' | 'recordingDroppedFrames' | 'recordingDiagnostic' | 'overdubDiagnostic'
+  | 'startRecording' | 'stopRecording' | 'triggerRecord' | 'state'
+> & {
+  readonly engine: BrowserAudioEngine;
+  readonly audioBuffer: AudioBuffer | null;
+  readonly overdubProcessor: AudioWorkletNode | null;
+  handleOverdubMessage(node: AudioWorkletNode, buffer: AudioBuffer, message: OverdubMessage): void;
+};
+
+type OverdubMessage = {
+  type: 'OVERDUB_PATCH';
+  sequence: number;
+  startInputFrame: number;
+  endInputFrame: number;
+  validFrames: number;
+  indices: Uint32Array;
+  values: Float32Array;
+  rightValues: Float32Array;
+  oldValues: Float32Array;
+  oldRightValues: Float32Array;
+} | {
+  type: 'OVERDUB_STOPPED';
+  overflowFrames: number;
+  overflowEvents: number;
+  patchesSent: number;
+  requestedStopFrame: number;
+} | {
+  type: 'OVERDUB_ERROR' | 'OVERDUB_FIRST_INPUT_FRAME';
+};
 
 for (const blockedMs of [50, 100, 500]) {
   test(`Browser overdub survives or rolls back a ${blockedMs} ms main-thread block`, async ({ page }, testInfo) => {
@@ -29,12 +62,11 @@ for (const blockedMs of [50, 100, 500]) {
         import('../../src/audio/AudioEngine'), import('../../src/core/types'),
       ]);
       const engine = AudioEngine.getInstance();
-      const tracks = engine.tracks.slice(0, 2) as import('../../src/audio/TrackAudio').TrackAudio[];
       // App and test code are served through Vite; use the mounted app's facade.
       const root = document.querySelector('.app-root') as HTMLElement & { __vueParentComponent?: { setupState?: { engine?: typeof engine } } };
       const appEngine = root?.__vueParentComponent?.setupState?.engine ?? engine;
-      const sessionTracks = appEngine.tracks.slice(0, tracks.length);
-      const runtime = sessionTracks[0]!.engine as import('../../src/audio/BrowserAudioEngine').BrowserAudioEngine;
+      const sessionTracks = appEngine.tracks.slice(0, 2) as unknown as OverdubProbeTrack[];
+      const runtime = sessionTracks[0]!.engine;
       const context = runtime.context;
       const assert = (ok: unknown, message: string) => { if (!ok) throw new Error(message); };
       const wait = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
@@ -63,6 +95,8 @@ for (const blockedMs of [50, 100, 500]) {
         await until(() => track.state === TrackState.PLAYING && track.audioBuffer !== null, 'recording completion');
         const buffer = track.audioBuffer!;
         assert(buffer.numberOfChannels === 2 && buffer.length > 7000, 'missing stereo capture');
+        assert(track.recordingDroppedFrames === 0 && !track.recordingDiagnostic, 'initial recording lost input frames');
+        assert(buffer.getChannelData(0).some((sample, index) => sample !== buffer.getChannelData(1)[index]), 'input channels were merged');
         tracksBefore.push([
           Float32Array.from(buffer.getChannelData(0)), Float32Array.from(buffer.getChannelData(1)),
         ]);
@@ -86,14 +120,12 @@ for (const blockedMs of [50, 100, 500]) {
         ack: null as null | { overflowFrames: number; overflowEvents: number; patchesSent: number; requestedStopFrame: number },
       }));
 
-      for (const track of sessionTracks) track.triggerRecord();
-      await until(() => sessionTracks.every(track => track.overdubProcessor !== null && track.state === TrackState.OVERDUBBING), 'overdub start');
       for (const [index, track] of sessionTracks.entries()) {
-        const node = track.overdubProcessor!;
-        const original = node.port.onmessage!;
+        const original = track.handleOverdubMessage.bind(track);
         const witness = observed[index]!;
-        node.port.onmessage = event => {
-          const data = event.data;
+        // Observe before triggerRecord so the precise startup patch cannot
+        // race instrumentation. The real handler still applies and recycles.
+        track.handleOverdubMessage = (node, buffer, data) => {
           if (data.type === 'OVERDUB_PATCH') {
             const frames: number = data.validFrames;
             witness.edits.push({
@@ -102,9 +134,11 @@ for (const blockedMs of [50, 100, 500]) {
               old: data.oldValues.slice(0, frames), oldRight: data.oldRightValues.slice(0, frames),
             });
           } else if (data.type === 'OVERDUB_STOPPED') witness.ack = data;
-          original.call(node.port, event);
+          original(node, buffer, data);
         };
       }
+      for (const track of sessionTracks) track.triggerRecord();
+      await until(() => sessionTracks.every(track => track.overdubProcessor !== null && track.state === TrackState.OVERDUBBING), 'overdub start');
       await until(() => observed.every(witness => witness.edits.length >= 3), 'overdub live patches');
       const elapsedMs = stall();
       await wait(140);
@@ -129,9 +163,8 @@ for (const blockedMs of [50, 100, 500]) {
         assert(ack && ack.patchesSent > 3 && ack.requestedStopFrame > 0, 'missing terminal ACK');
         const after = track.audioBuffer!;
         const expected = original.map(channel => channel.slice());
-        // The listener attaches while exact startup is staging. If a first
-        // patch raced listener installation, fail rather than invent its PCM.
-        assert(witness.edits[0]?.sequence === 0, 'missed first production patch');
+        assert(witness.edits[0]?.sequence === 0, 'production startup patch is missing');
+        assert(witness.edits.length === ack.patchesSent, 'terminal ACK patch count differs from observed production patches');
         let expectedNext = witness.edits[0]!.from;
         let framesVerified = 0;
         let gapFrames = 0;
