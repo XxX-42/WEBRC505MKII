@@ -9,7 +9,7 @@ The first-party project is licensed under GPL-3.0-or-later; see `LICENSE`. The c
 - Vite 7.2.4 is MIT-licensed. Its build injects a module-preload polyfill into the production entry point; the Vite license is included at `public/THIRD_PARTY/vite/LICENSE.md` and in built web distributions at `THIRD_PARTY/vite/LICENSE.md`.
 - `public/rc-loop.svg` is a first-party project favicon.
 - The Signalsmith WebAssembly module was built using Emscripten. The vendored notice documents upstream module provenance and the local ESM-wrapper patch. The exact Emscripten toolchain build has not yet been recovered, so the generated module's compiler-runtime provenance is not fully pinned in this manifest.
-- Google Fonts are fetched at runtime from Google Fonts; the application does not include font binaries. If font files are later self-hosted, include the exact upstream font license notices.
+- The Classic LCD ships the unmodified [VT323 Latin WOFF2](https://fonts.gstatic.com/s/vt323/v18/pxiKyp0ihIEF2isfFJU.woff2) from Google Fonts v18. It was designed by Peter Hull and is licensed under SIL Open Font License 1.1 by the [VT323 Project Authors](https://github.com/phoikoi/VT323/tree/9bd4b3f69887fd960d51d07602db60a28a789145). Its SHA-256 is `8ddbebcc1048154132e1d78eb9b1f7850bca1b7d857035ccf1cb4318ebc615b6`. The [exact upstream OFL text](https://github.com/google/fonts/blob/main/ofl/vt323/OFL.txt) ships alongside the web build at `THIRD_PARTY/vt323/OFL.txt`.
 
 ## Native build
 

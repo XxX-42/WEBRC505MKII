@@ -17,6 +17,7 @@ const pages: Array<{ page: DevicePanelPage; label: string }> = [
   { page: 'menu', label: 'PROJECT / TOOLS' }, { page: 'track', label: 'PITCH / HQ WAV' },
   { page: 'input-fx', label: 'INPUT FX' }, { page: 'track-fx', label: 'PRIVATE / SHARED FX' },
   { page: 'memory', label: 'PROJECT MEMORY' }, { page: 'settings', label: 'AUDIO DEVICE' },
+  { page: 'rhythm', label: 'RHYTHM TOOLS' },
 ];
 const fields = editor.fields;
 const status = editor.status;

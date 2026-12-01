@@ -23,6 +23,9 @@ test('replica keeps the physical control inventory and warns below readable view
     await expect(face.locator('button:visible')).toHaveCount(41);
     await expect(face.locator('.hardware-knob-wrapper:visible')).toHaveCount(7);
     await expect(face.locator('.hardware-fader')).toHaveCount(5);
+    await expect.poll(() => face.locator('.hardware-fader input').evaluateAll(inputs =>
+      inputs.map(element => (element as HTMLInputElement).value),
+    )).toEqual(Array(5).fill('200'));
     const undoLayer = face.getByRole('button', { name: 'Toggle Undo/Redo control layer', exact: true });
     const previewRecord = face.locator('.track-strip[data-track-id="1"] [data-panel-control="record-play"]');
     await expect(undoLayer).toBeEnabled();
@@ -108,9 +111,9 @@ test('hardware MENU, LOOP and RHYTHM controls navigate in the physical LCD witho
   await rhythmEdit.click();
   await expect(screen).toContainText(/RHYTHM/i);
   await expect(screen.locator('.lcd-name')).toHaveCount(0);
-  const rhythmVolumeLabel = screen.locator('[data-field-key="volume"] .lcd-field-label');
-  await expect(rhythmVolumeLabel).toHaveText('VOLUME');
-  const labelWidths = await rhythmVolumeLabel.evaluate((element) => ({ scroll: element.scrollWidth, client: element.clientWidth }));
+  const rhythmGenreLabel = screen.locator('[data-field-key="genre"] .lcd-field-label');
+  await expect(rhythmGenreLabel).toHaveText('GENRE');
+  const labelWidths = await rhythmGenreLabel.evaluate((element) => ({ scroll: element.scrollWidth, client: element.clientWidth }));
   expect(labelWidths.scroll).toBeLessThanOrEqual(labelWidths.client);
   await expect(screen.locator('[data-field-key="pattern"] .lcd-field-label')).toHaveText('PATTERN');
   await screen.screenshot({ path: testInfo.outputPath('lcd-editor-1920.png') });
@@ -119,7 +122,8 @@ test('hardware MENU, LOOP and RHYTHM controls navigate in the physical LCD witho
   const patternField = await findLcdField(page, 'pattern');
   const pattern = patternField.getByTestId('lcd-field-pattern');
   await expect(pattern).toBeEnabled();
-  await expect(JSON.parse((await pattern.getAttribute('data-option-labels')) ?? '[]')).toHaveLength(240);
+  expect(JSON.parse((await pattern.getAttribute('data-option-labels')) ?? '[]').length).toBeLessThan(240);
+  await selectLcdEnum(page, 'genre', 'USER');
   await selectLcdEnum(page, 'pattern', '240');
   await expect(pattern).toHaveAttribute('aria-valuetext', /240 ·/);
   await selectLcdEnum(page, 'variation', 'D');

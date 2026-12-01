@@ -62,6 +62,7 @@ function measureText(): void {
 watch(cards, async () => { await nextTick(); measureText(); });
 onMounted(() => {
   measureText();
+  void document.fonts?.ready.then(measureText);
   if (typeof ResizeObserver !== 'undefined' && grid.value) { observer = new ResizeObserver(measureText); observer.observe(grid.value); }
 });
 onUnmounted(() => observer?.disconnect());
@@ -154,7 +155,7 @@ function activateField(index: number): void {
         <template v-if="layout === 'parameter-dials'">
           <button v-if="hasDetails(field)" type="button" class="lcd-field-details" :data-testid="`lcd-details-${field.key}`"
             :aria-label="`Details for ${field.label}`" :title="textFor(field).fullText" @click.stop="emit('details', index)">…</button>
-          <output class="lcd-dial-value" :class="{ 'has-details': hasDetails(field) }" :data-lcd-text="field.key" :for="fieldId(field.key)" :title="textFor(field).fullText">{{ field.kind === 'action' ? '' : textFor(field).shortValue }}</output>
+          <output class="lcd-dial-value" :data-lcd-text="field.key" :for="fieldId(field.key)" :title="textFor(field).fullText">{{ field.kind === 'action' ? '' : textFor(field).shortValue }}</output>
           <div class="lcd-dial-control">
             <button v-if="field.kind === 'boolean'" type="button" class="lcd-field-toggle lcd-pixel-switch"
               :id="fieldId(field.key)" :data-testid="fieldId(field.key)" :disabled="!preview && field.disabled"
@@ -284,19 +285,26 @@ function activateField(index: number): void {
 
 .lcd-field-grid.lcd-parameter-columns { grid-template-columns: repeat(4, minmax(0, 1fr)); grid-template-rows: minmax(0, 1fr); gap: 2px; }
 .lcd-parameter-columns .lcd-field-card,
-.lcd-parameter-columns .lcd-field-card.is-number { display: grid; grid-template-rows: 12px 26px minmax(0, 1fr); align-content: start; justify-items: center; gap: 1px; padding: 0 1px; }
+.lcd-parameter-columns .lcd-field-card.is-number {
+  display: grid;
+  grid-template-rows: minmax(12px, 1fr) minmax(19px, 2.1fr) minmax(12px, .9fr);
+  justify-items: center;
+  align-items: center;
+  gap: 0;
+  padding: 0 1px;
+}
 .lcd-parameter-columns .lcd-field-card { position: relative; }
-.lcd-field-details { position: absolute; top: 0; right: 0; z-index: 2; width: 10px; height: 12px; margin: 0; padding: 0; border: 0; background: transparent; color: inherit; font: 12px/10px monospace; cursor: pointer; }
-.lcd-dial-value.has-details { box-sizing: border-box; padding-right: 10px; }
-.lcd-dial-value { display: block; width: 100%; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; text-align: center; font-size: 11px; line-height: 12px; }
-.lcd-dial-control { position: relative; display: flex; align-items: center; justify-content: center; width: 100%; height: 26px; }
-.lcd-dial-control :deep(.lcd-parameter-dial) { width: 26px; height: 26px; }
+.lcd-field-details { position: absolute; top: 40%; right: 0; z-index: 2; width: 10px; height: 12px; margin: 0; padding: 0; border: 0; background: transparent; color: inherit; font: 12px/10px monospace; cursor: pointer; opacity: 0; }
+.lcd-field-card:hover > .lcd-field-details, .lcd-field-details:focus-visible { opacity: 1; }
+.lcd-dial-value { display: -webkit-box; width: 100%; overflow: hidden; -webkit-box-orient: vertical; -webkit-line-clamp: 2; white-space: pre-line; overflow-wrap: normal; text-align: center; font-size: 10px; line-height: 10px; font-weight: 700; }
+.lcd-dial-control { position: relative; display: flex; align-items: center; justify-content: center; align-self: stretch; width: 100%; min-height: 0; }
+.lcd-dial-control :deep(.lcd-parameter-dial) { width: 27px; height: min(27px, 100%); max-width: 100%; }
 .lcd-dial-input { position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; opacity: 0; cursor: ew-resize; touch-action: none; }
 .lcd-parameter-columns .lcd-field-card:focus-within { outline: 1px solid currentColor; outline-offset: -1px; }
-.lcd-field-grid.lcd-parameter-columns .lcd-field-card .lcd-dial-label { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; align-self: start; max-width: 100%; max-height: 22px; text-align: center; white-space: normal; overflow-wrap: normal; word-break: normal; hyphens: none; font-size: 10px; line-height: 11px; letter-spacing: 0; }
+.lcd-field-grid.lcd-parameter-columns .lcd-field-card .lcd-dial-label { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; align-self: start; max-width: 100%; max-height: 18px; text-align: center; white-space: pre-line; overflow-wrap: normal; word-break: normal; hyphens: none; font-size: 9px; line-height: 9px; letter-spacing: 0; }
 .lcd-dial-placeholder { font-size: 18px; }
-.lcd-parameter-columns .lcd-pixel-switch { position: relative; min-width: 11px; width: 11px; min-height: 25px; height: 25px; padding: 0; border: 2px solid currentColor; }
-.lcd-switch-thumb { position: absolute; left: 1px; right: 1px; top: 13px; height: 6px; background: currentColor; }
+.lcd-parameter-columns .lcd-pixel-switch { position: relative; min-width: 9px; width: 9px; min-height: 18px; height: 21px; max-height: 100%; padding: 0; border: 1px solid currentColor; border-radius: 4px; }
+.lcd-switch-thumb { position: absolute; left: 1px; right: 1px; bottom: 2px; height: 5px; background: currentColor; border-radius: 50%; }
 .lcd-switch-thumb.is-on { top: 2px; }
 .lcd-parameter-columns .lcd-dial-action { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; justify-content: center; width: 100%; height: 26px; overflow: hidden; overflow-wrap: normal; word-break: normal; text-align: center; font-size: 10px; line-height: 11px; }
 
@@ -321,6 +329,7 @@ function activateField(index: number): void {
   color: var(--lcd-selection-ink, #e9f1ff);
   box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.24);
 }
+.lcd-parameter-columns .lcd-field-card.is-selected { border-color: transparent; background: transparent; color: var(--lcd-ink); }
 .lcd-field-card:has(.lcd-enum-control) { display: grid; grid-template-rows: 12px minmax(0, 1fr); gap: 0; padding: 1px 2px; }
 .lcd-field-card.is-number { flex-direction: column; align-items: stretch; justify-content: center; gap: 1px; padding: 1px 3px; }
 .lcd-field-card.is-number .lcd-field-label { font-size: 12px; letter-spacing: 0; }
@@ -446,6 +455,7 @@ function activateField(index: number): void {
 .lcd-field-card.is-action.is-selected { border-color: var(--lcd-selection, #313e55); }
 .lcd-field-card.is-disabled:not(.is-selected) { color: var(--lcd-muted, #4f607b); }
 .lcd-field-card.is-disabled.is-selected { color: var(--lcd-selection-ink, #d4deef); }
+.lcd-parameter-columns .lcd-field-card.is-disabled.is-selected { color: var(--lcd-muted, #c0c8e8); }
 
 .lcd-field-card :is(input, button):focus-visible {
   outline: 2px solid #273953;

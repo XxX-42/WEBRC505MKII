@@ -1,0 +1,12 @@
+@font-face {
+  font-family: 'Classic LCD VT323';
+  src: url('./assets/fonts/VT323-Regular-latin.woff2') format('woff2');
+  font-style: normal;
+  font-weight: 400;
+  font-display: swap;
+  size-adjust: 130%;
+}
+
+.classic-shell .lcd-display {
+  --font-lcd: 'Classic LCD VT323', 'Lucida Console', monospace;
+}

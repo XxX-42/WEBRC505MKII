@@ -1,6 +1,6 @@
 import path from 'node:path';
 import { expect, test } from '@playwright/test';
-import { closeDeviceDrawer, findLcdField, lcdField, lcdScreen, openAppSettingsMenu, openClassicFxEditor, openEnhancedTools, openFxEditor, openLcdPage, startBrowserAudio } from './uiHelpers';
+import { closeDeviceDrawer, lcdField, lcdScreen, openAppSettingsMenu, openClassicFxEditor, openEnhancedTools, openFxEditor, openLcdPage, startBrowserAudio } from './uiHelpers';
 
 const initScriptPath = path.join(process.cwd(), 'tests', 'e2e', 'initMocks.js');
 
@@ -586,13 +586,11 @@ test('exposes the full clean-room rhythm catalog and shared kit, variation, sect
   await expect(lcd).toContainText(/RHYTHM/i);
   await expect(lcdField(page, 'pattern')).toHaveAttribute('aria-valuetext', /^240 ·/);
   await expect(lcdField(page, 'kit')).toHaveAttribute('aria-valuetext', '16 · 808+909');
-  await findLcdField(page, 'variation');
   await expect(lcdField(page, 'variation')).toHaveAttribute('aria-valuetext', 'D');
-  await findLcdField(page, 'section');
-  await expect(lcdField(page, 'section')).toHaveAttribute('aria-valuetext', 'FILL');
-  await findLcdField(page, 'quantize');
-  await expect(lcdField(page, 'quantize')).toHaveAttribute('aria-valuetext', '1/8');
-  await findLcdField(page, 'swing');
-  await expect(lcdField(page, 'swing')).toHaveValue('67');
+  const rhythmTools = await openEnhancedTools(page, 'RHYTHM TOOLS');
+  await rhythmTools.getByRole('button', { name: 'NEXT', exact: true }).click();
+  await expect(rhythmTools.getByTestId('enhanced-field-section').locator('option:checked')).toHaveText('FILL');
+  await expect(rhythmTools.getByTestId('enhanced-field-quantize').locator('option:checked')).toHaveText('1/8');
+  await expect(rhythmTools.getByTestId('enhanced-field-swing')).toHaveValue('67');
   await expect(page.locator('.device-drawer-layer[data-open="true"]')).toHaveCount(0);
 });

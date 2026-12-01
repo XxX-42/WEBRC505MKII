@@ -74,10 +74,12 @@
       <div class="screen-shell" aria-label="RC-505 status display">
         <div class="lcd-display" :class="{ 'lcd-editor-active': isClassicEditor, 'lcd-parameter-active': isClassicEditor, 'lcd-root-active': classicRoot !== null, 'lcd-mixer-active': classicView.kind === 'mixer', 'lcd-fx-play-active': isFxPlayScreen || isPlayOverview || tempoScreen }" :data-classic-screen="classicScreenId" data-testid="rc505-lcd-screen" @keydown.esc.stop.prevent="exitPage">
           <div v-if="lcdDetail" ref="lcdDetailElement" class="lcd-detail" tabindex="-1" data-testid="lcd-details-view"><strong>{{ lcdDetail.label }}</strong><span>{{ lcdDetail.text }}</span><small>EXIT · BACK</small></div>
-          <div v-if="!lcdDetail && tempoScreen" class="tempo-display" data-testid="tempo-screen"><span>TEMPO</span><strong>{{ bpm.toFixed(1) }}</strong><small>KNOB 4 · BPM</small></div>
-          <div v-else-if="!lcdDetail && isPlayOverview" class="play-overview" :data-play-screen="playScreenId">
+          <div v-if="!lcdDetail && tempoScreen" class="tempo-overlay" data-testid="tempo-screen">
+            <div class="tempo-display"><span>TEMPO</span><strong>{{ bpm.toFixed(1).slice(0, -3) }}<u>{{ bpm.toFixed(1).slice(-3, -2) }}</u>{{ bpm.toFixed(1).slice(-2) }}</strong></div>
+          </div>
+          <div v-if="!lcdDetail && isPlayOverview" class="play-overview" :data-play-screen="playScreenId">
             <div class="play-tempo">♪={{ bpm.toFixed(1) }}</div>
-            <template v-if="playScreenId === 'memory-number'"><div class="play-memory-large">{{ playMemoryNumber }}</div><div class="play-memory-name">{{ memory.state.name || '—' }}<small>{{ playMemoryStatus }}</small></div></template>
+            <template v-if="playScreenId === 'memory-number'"><div class="play-memory-large">{{ playMemoryNumber }}</div><div class="play-memory-name" :title="memory.state.name">{{ memory.state.name || '—' }}</div></template>
             <template v-else><div class="play-memory-header"><b>{{ playMemoryNumber }}</b> {{ memory.state.name || '—' }}</div>
               <div v-if="playScreenId === 'track-status' || playScreenId === 'loop-tracks'" class="play-track-icons">
                 <div v-for="track in playTracks" :key="track.id" class="play-track" :data-track="track.id" :title="track.description">
@@ -85,18 +87,17 @@
                     <span v-if="track.progress !== null" class="play-progress" :style="{ width: `${track.progress * 100}%` }" aria-hidden="true"></span>
                     <span class="play-icon-mark" aria-hidden="true">{{ track.progressUnavailable ? '—' : track.state === 'unknown' ? '?' : track.state === 'empty' ? '–' : track.state === 'stopped' ? '▪' : '' }}</span>
                   </div>
-                  <small>{{ track.id }}</small>
                 </div>
               </div>
-              <div v-else-if="playScreenId === 'loop-status'" class="play-loop-status" title="Current track follows the selected track in this application">TRK {{ currentTrackId }}: {{ trackStateLabel(currentTrackId) }}</div>
+              <div v-else-if="playScreenId === 'loop-status'" class="play-loop-status">
+                <span>TRK</span><strong>{{ currentTrackId }}</strong>: {{ trackStateLabel(currentTrackId) === 'STOPPED' ? 'STOP' : trackStateLabel(currentTrackId) }}
+              </div>
               <div v-else class="play-meters">
                 <div v-for="meter in playMeters" :key="meter.id" class="play-meter" :data-track="meter.id"
                   :data-available="meter.segments !== null" :title="meter.description">
-                  <div v-if="meter.segments !== null" class="play-meter-scale" aria-hidden="true">
-                    <span v-for="segment in 8" :key="segment" :class="{ lit: segment <= meter.segments }"></span>
+                  <div class="play-meter-scale" aria-hidden="true">
+                    <template v-if="meter.segments !== null"><span v-for="segment in 8" :key="segment" :class="{ lit: segment <= meter.segments }"></span></template>
                   </div>
-                  <b v-else>—</b>
-                  <small>{{ meter.id }}</small>
                 </div>
               </div>
             </template><div v-if="playStatus" class="play-feedback" role="status" :title="statusDetail">{{ statusHint }}</div><div v-else class="play-knob-labels"><span>MEMORY</span><span></span><span></span><span>MFX REVERB</span></div>
@@ -116,9 +117,10 @@
             <div v-if="fxPlayError" class="fx-play-error" role="status" aria-live="polite" :title="fxPlayError">{{ conciseStatus(fxPlayError) }}</div>
             <div v-else class="fx-play-knob-labels"><span v-for="(control, index) in screenControls" :key="control.key" :data-fx-knob-label="index + 1">{{ control.disabled ? '' : control.label }}</span></div>
           </div>
-          <div v-if="!lcdDetail && !isFxPlayScreen && !isPlayOverview && !tempoScreen" class="lcd-row top" :class="{ 'lcd-color-header': isLoopStatusColorsPage }">
+          <div v-if="!lcdDetail && !isFxPlayScreen && !isPlayOverview && !tempoScreen" class="lcd-row top" :class="{ 'lcd-color-header': isLoopStatusColorsPage, 'lcd-hardware-header': hardwarePageArrows }">
             <span>{{ lcdContextLabel }}</span>{{ ' ' }}
-            <span>{{ isLoopStatusColorsPage ? pageCounter : `${pageLabel} ${pageCounter}` }}</span>
+            <span v-if="hardwarePageArrows" :aria-label="`Page ${pageCounter}`">{{ hardwarePageArrows }}</span>
+            <span v-else>{{ isLoopStatusColorsPage ? pageCounter : `${pageLabel} ${pageCounter}` }}</span>
           </div>
           <div v-if="!lcdDetail && !isClassicEditor && !isFxPlayScreen && !isPlayOverview && !tempoScreen && classicRoot === null && classicView.kind !== 'mixer'" class="lcd-name">{{ pageTitle }}</div>
           <div v-if="!lcdDetail && !isClassicEditor && !isFxPlayScreen && !isPlayOverview && !tempoScreen" class="lcd-data-rows" :class="{ 'lcd-category-columns': classicRoot !== null, 'lcd-mixer-columns': classicView.kind === 'mixer', 'lcd-write-columns': classicView.kind === 'memory-write' && classicView.operation === 'choose' }"
@@ -133,14 +135,27 @@
                   <div class="lcd-mixer-fader"><span v-if="row.gain !== undefined" :style="{ bottom: `${Math.max(0, Math.min(100, row.gain / 2))}%` }"></span><span v-else class="lcd-mixer-unknown">--</span></div>
                   <div class="lcd-mixer-meter" :data-meter-available="row.meter !== undefined"><span v-if="row.meter !== undefined" :style="{ height: `${row.meter * 100}%` }"></span><b v-else>--</b></div>
                 </div>
-                <span class="lcd-mixer-label">{{ row.label }}</span>
+                <span class="lcd-mixer-label">{{ row.label }}<template v-if="classicView.pageIndex !== 1 && classicView.pageIndex !== 2"><br>{{ classicView.pageIndex === 0 ? 'IN' : 'OUT' }}</template></span>
               </template>
-              <template v-else><span>{{ row.label }}</span><span v-if="classicRoot === null">{{ row.value }}</span></template>
+              <template v-else-if="classicRoot !== null">
+                <small v-if="classicRoot === 'loop' && row.key === 'track'" class="lcd-loop-target">TRK{{ currentTrackId }}</small>
+                <span v-if="lcdCategorySymbol[row.key]" class="lcd-root-symbol" aria-hidden="true">{{ lcdCategorySymbol[row.key] }}</span>
+                <span class="lcd-root-label">{{ row.label }}</span>
+              </template>
+              <template v-else>
+                <span>{{ row.label }}</span><span>{{ row.value }}</span>
+              </template>
             </div>
           </div>
-          <LcdFieldGrid v-if="isClassicEditor" v-show="!lcdDetail && !tempoScreen" layout="parameter-dials" :fields="screenFields" :selected-index="screenEditor.selectedFieldIndex.value"
+          <div v-if="isTrackInputPage && !lcdDetail && !tempoScreen" class="lcd-input-routing" role="group" aria-label="Track input routing">
+            <div v-for="field in screenFields" :key="field.key" :data-field-key="field.key" aria-disabled="true" :title="field.reason">
+              <span aria-hidden="true">–</span>
+              <b>{{ field.label }}</b>
+            </div>
+          </div>
+          <LcdFieldGrid v-if="isClassicEditor && !isTrackInputPage" v-show="!lcdDetail && !tempoScreen" layout="parameter-dials" :fields="screenFields" :selected-index="screenEditor.selectedFieldIndex.value"
             @select="screenEditor.selectField" @update="setScreenField" @activate="activateScreenField" @details="openLcdDetails" :preview="preview" />
-          <div v-if="!lcdDetail && !isFxPlayScreen && !isPlayOverview && !tempoScreen" class="lcd-status" role="status" aria-live="polite" :title="statusDetail">{{ statusHint }}</div>
+          <div v-if="!lcdDetail && !isFxPlayScreen && !isPlayOverview && !tempoScreen && showLcdStatus" class="lcd-status" role="status" aria-live="polite" :title="statusDetail">{{ statusHint }}</div>
           <div id="rc505-lcd-confirmations" class="lcd-confirmations"></div>
         </div>
       </div>
@@ -278,18 +293,18 @@
           data-testid="rhythm-edit-button"
           data-panel-control="rhythm-edit"
           data-hardware-control="button"
-          @press="openClassicEditor('rhythm', 'rhythm')"
+          @press="dispatchClassic({ type: 'RHYTHM_EDIT' })"
         />
         <HardwareButton
           shape="rect"
           size="sm"
           appearance="classic"
-          :color="isRhythmPlaying ? 'red' : 'white'"
-          :active="preview ? rhythmPreviewPlaying : isRhythmPlaying"
-          :led-color="'red'"
-          :led-on="preview ? rhythmPreviewPlaying : isRhythmPlaying"
-          :led-blink-period-ms="preview && rhythmPreviewPlaying ? rhythmPreviewBeatMs : 0"
-          :data-preview-light="preview && rhythmPreviewPlaying"
+          color="green"
+          :active="rhythmState === 'playing'"
+          led-color="green"
+          :led-on="rhythmLedOn"
+          :data-preview-light="rhythmLedOn"
+          :data-rhythm-state="rhythmState"
           :disabled="!preview && rhythmControlDisabled"
           :disabled-reason="rhythmControlDisabledReason"
           :label="'START/\nSTOP'"
@@ -305,9 +320,9 @@
           appearance="classic"
           color="blue"
           :active="tapActive"
-          :led-color="preview ? 'green' : undefined"
-          :led-on="preview && tapActive"
-          :data-preview-light="preview && tapActive"
+          :led-color="tapLedColor"
+          :led-on="tapActive"
+          :data-preview-light="tapActive"
           :label="'TAP\nTEMPO'"
           aria-label="Tap tempo"
           class="transport-key"
@@ -350,7 +365,7 @@ import { useLcdSoftwareMenu } from '../../composables/useLcdSoftwareMenu';
 import { Rc505NavigationChord, type Rc505NavigationKey } from '../../ui/rc505/Rc505NavigationChord';
 import { rhythmUiState, useRhythmUiControls } from '../../composables/rhythmUiState';
 import { getRc505RootPage, getRc505RootPageCount, getRc505RootPageStart } from '../../ui/rc505/Rc505DisplayStateMachine';
-import { RC505_MIXER_PAGES, RC505_PLAY_SCREENS, type Rc505DisplayAction, type Rc505DisplayEditorTarget, type Rc505DisplayRoot, type Rc505DisplayRootItem, type Rc505DisplayState, type Rc505DisplayView, type Rc505PlayScreenId } from '../../ui/rc505/rc505DisplayTypes';
+import { RC505_MIXER_PAGES, RC505_PLAY_SCREENS, type Rc505DisplayAction, type Rc505DisplayRoot, type Rc505DisplayRootItem, type Rc505DisplayState, type Rc505DisplayView, type Rc505PlayScreenId } from '../../ui/rc505/rc505DisplayTypes';
 import HardwareButton from '../ui/HardwareButton.vue';
 import HardwareKnob from '../ui/HardwareKnob.vue';
 import LcdFieldGrid from './LcdFieldGrid.vue';
@@ -373,7 +388,7 @@ const emit = defineEmits<{
 
 const engine = AudioEngine.getInstance();
 const transport = Transport.getInstance();
-const { state: focusState } = usePanelFocus();
+const { state: focusState, setCurrentTrack } = usePanelFocus();
 const device = useDevicePanel();
 const classicState = device.classicState;
 const controls = useRc505Controls();
@@ -402,8 +417,10 @@ const screenEditor = useDeviceScreenEditor({
 const confirmedBpm = ref(transport.bpm);
 const previewBpm = ref<number | null>(null);
 const bpm = computed(() => (props.preview ? previewBpm.value : null) ?? confirmedBpm.value);
-const tapActive = ref(false);
-const rhythmPreviewBeatMs = computed(() => 60_000 / bpm.value * 4 / transport.timeSignature[1]);
+const tapLedColor = ref<'off' | 'red' | 'green'>('off');
+const tapActive = computed(() => tapLedColor.value !== 'off');
+const TEMPO_SCREEN_IDLE_MS = 5000;
+const TAP_LED_PULSE_MS = 100;
 const isPlaying = ref(false);
 const outputLevel = ref(engine.getOutputLevel());
 const trackLevel = ref(engine.tracks[focusState.currentTrackId - 1]?.track.playLevel ?? 100);
@@ -418,7 +435,15 @@ const rhythmPreview = useClassicRhythmPreview({
   getTimeSignature: () => transport.timeSignature,
 });
 const { isPlaying: rhythmPreviewPlaying } = rhythmPreview;
+const rhythmArmed = ref(false);
+const rhythmState = computed(() => {
+  if (props.preview ? rhythmPreviewPlaying.value : isRhythmPlaying.value) return 'playing';
+  return !props.preview && rhythmArmed.value ? 'standby' : 'off';
+});
+const rhythmLedOn = computed(() => rhythmState.value === 'playing' || (rhythmState.value === 'standby' && tapActive.value));
 let tapFlashTimer: number | null = null;
+let tapBeatTimer: number | null = null;
+let tempoScreenTimer: number | null = null;
 let tapResetTimer: number | null = null;
 let tapHoldTimer: number | null = null;
 let tapSessionBpm: number | null = null;
@@ -475,6 +500,10 @@ const historyButtonDisabledReason = computed(() => !audioReady.value ? transport
 const undoLayerActive = computed(() => props.preview ? panelPreview.undoLayerActive.value : controls.state.controlLayer === 'UNDO_REDO');
 const classicView = computed(() => classicState.value.view);
 const classicRoot = computed(() => classicView.value.kind === 'menu-root' ? 'menu' : classicView.value.kind === 'loop-root' ? 'loop' : null);
+const lcdCategorySymbol: Readonly<Record<string, string>> = {
+  input: '⇥', output: '⇤', mixer: '☷', 'ctl-func': '⇅', assign: '↔', usb: '⌘', midi: '◌', setup: '⚙', 'factory-reset': '↺',
+  track: '⟳', rec: '●', play: '▶', 'input-fx': '▣', 'track-fx': '▣', rhythm: '♫', name: '▤',
+};
 const isClassicEditor = computed(() => classicView.value.kind === 'editor' && screenEditor.active.value);
 const fxPlayLocation = computed(() => classicView.value.kind === 'play'
   ? classicScreenId.value === 'input-fx' ? 'input' : classicScreenId.value === 'track-fx' ? 'track' : null
@@ -508,6 +537,9 @@ const isLoopStatusColorsPage = computed(() => {
 });
 const lcdContextLabel = computed(() => {
   const view = classicView.value;
+  if (view.kind === 'mixer') return 'MIXER';
+  if (view.kind === 'loop-root') return 'LOOP';
+  if (view.kind === 'menu-root') return 'MENU';
   if (view.kind !== 'editor') return 'BOSS RC-505mkII';
   if (view.target === 'track') return `TRACK ${currentTrackId.value}`;
   if (view.target === 'input-fx') return 'INPUT FX';
@@ -520,6 +552,16 @@ const lcdContextLabel = computed(() => {
 const menuRootSelected = computed(() => classicView.value.kind === 'menu-root');
 const loopRootSelected = computed(() => classicView.value.kind === 'loop-root');
 const isRhythmEditorSelected = computed(() => classicView.value.kind === 'editor' && classicView.value.target === 'rhythm');
+const isTrackInputPage = computed(() => classicView.value.kind === 'editor' && classicView.value.target === 'track' && classicView.value.pageIndex === 4);
+const hardwarePageArrows = computed(() => {
+  const view = classicView.value;
+  const count = view.kind === 'mixer' ? RC505_MIXER_PAGES.length
+    : view.kind === 'loop-root' ? getRc505RootPageCount('loop')
+      : view.kind === 'menu-root' ? getRc505RootPageCount('menu')
+        : view.kind === 'editor' && (view.target === 'rhythm' || view.target === 'track') ? view.pageCount : 0;
+  if (count < 2 || !('pageIndex' in view)) return '';
+  return (view.pageIndex > 0 ? '◀' : '') + (view.pageIndex + 1 < count ? '▶' : '');
+});
 const confirmationOpen = ref(false);
 const focusReturnStack: Array<HTMLElement | null> = [];
 watch(classicState, async (next, previous) => {
@@ -641,12 +683,16 @@ const statusDetail = computed(() => runtimeStatusPriority.value ||
   || device.actionStatus.error || device.actionStatus.pending || pageActionHint.value || (undoLayerActive.value ? 'UNDO/REDO CONTROLS ACTIVE' : '')
   || (rhythmPending.value ? 'RHYTHM COMMAND PENDING' : !audioReady.value ? uiStatus.value.message || 'AUDIO NOT READY'
     : rhythmMessage.value || (isPlaying.value ? 'TRANSPORT RUNNING' : 'READY')));
-const playStatus = computed(() => Boolean(!audioReady.value || runtimeStatusPriority.value || scopedControlError.value || classicState.value.notice || memory.state.error || memory.state.busy || device.actionStatus.error || device.actionStatus.pending || pageActionHint.value));
+const playStatus = computed(() => Boolean(runtimeStatusPriority.value || scopedControlError.value || classicState.value.notice || memory.state.error || memory.state.busy || device.actionStatus.error || device.actionStatus.pending || pageActionHint.value));
 const statusHint = computed(() => {
   const message = runtimeStatusPriority.value || scopedControlError.value || statusDetail.value;
   if (!uiStatus.value.lastError && !scopedControlError.value && /browser audio not initialized/i.test(message)) return 'AUDIO OFF';
   return conciseStatus(message);
 });
+// The hardware parameter pages end at their field labels. Routine browser
+// readiness is shown outside the LCD; real failures and action feedback stay.
+const showLcdStatus = computed(() => Boolean(runtimeStatusPriority.value || scopedControlError.value)
+  || !/^(?:AUDIO OFF(?: · PREVIEW)?|AUDIO NOT READY|READY|NATIVE READY|NATIVE AUDIO READY|TRANSPORT RUNNING)$/i.test(statusHint.value));
 
 type ScreenField = {
   key: string;
@@ -893,11 +939,11 @@ const lcdDataRows = computed<LcdDataRow[]>(() => {
   if (view.kind === 'mixer') {
     const page = RC505_MIXER_PAGES[view.pageIndex];
     if (!page) return [];
-    if (page.id === 'tracks') return page.channels.map((channel, index) => {
-      const trackId = index + 1;
+    if (page.id === 'tracks' || page.id === 'track-five') return page.channels.map((channel) => {
+      const trackId = Number(channel.slice('TRACK'.length));
       const mixer = engine.getMixerState?.();
       const capability = engine.getTrackCapabilities(trackId);
-      const readback = mixer?.available && capability.supportsTrackLevel ? mixer.tracks[index] : undefined;
+      const readback = mixer?.available && capability.supportsTrackLevel ? mixer.tracks[trackId - 1] : undefined;
       const gain = typeof readback === 'number' && Number.isFinite(readback) ? readback : undefined;
       const reading = engine.getTrackMeter?.(trackId);
       const meter = reading?.available && Number.isFinite(reading.peak) && reading.peak >= 0 ? Math.min(1, reading.peak) : undefined;
@@ -949,7 +995,10 @@ function closeLcdDetails(): void {
   void nextTick(() => { if (opener?.isConnected) opener.focus(); });
 }
 const screenControls = computed<ScreenControl[]>(() => {
-  if (tempoScreen.value) return [0, 1, 2, 3].map(index => index !== 3 ? infoControl(`tempo-empty-${index}`, '', '') : ({ key: 'tempo', label: 'TEMPO', value: bpm.value, min: 40, max: 300, step: 0.1, color: 'red' as const, disabled: memory.state.busy, reason: memory.state.busy ? 'Memory transaction is pending.' : '', display: bpm.value.toFixed(1), canRotate: true, previewEditable: true, onRotate: (delta: number, pressed: boolean) => setBpm(Math.max(40, Math.min(300, Math.round((bpm.value + delta * (pressed ? 0.1 : 1)) * 10) / 10))) }));
+  if (tempoScreen.value) return [0, 1, 2, 3].map(index => index !== 3 ? infoControl(`tempo-empty-${index}`, '', '') : ({ key: 'tempo', label: 'TEMPO', value: bpm.value, min: 40, max: 300, step: 0.1, color: 'red' as const, disabled: memory.state.busy, reason: memory.state.busy ? 'Memory transaction is pending.' : '', display: bpm.value.toFixed(1), canRotate: true, previewEditable: true, onRotate: (delta: number, pressed: boolean) => {
+    setBpm(Math.max(40, Math.min(300, Math.round((bpm.value + delta * (pressed ? 0.1 : 1)) * 10) / 10)));
+    scheduleTempoScreenDismiss();
+  } }));
   if (lcdDetail.value) return Array.from({ length: 4 }, (_, index) => infoControl(`detail-${index}`, '', '', 'Exit details to edit.'));
   capabilityRevision.value;
   const view = classicView.value;
@@ -1009,8 +1058,8 @@ const screenControls = computed<ScreenControl[]>(() => {
     const page = RC505_MIXER_PAGES[view.pageIndex];
     if (!page) return [];
     const controlsForChannels = page.channels.map((channel): ScreenControl => {
-      if (page.id === 'tracks') {
-        const trackId = (page.channels.indexOf(channel) + 1) as 1 | 2 | 3 | 4;
+      if (page.id === 'tracks' || page.id === 'track-five') {
+        const trackId = Number(channel.slice('TRACK'.length)) as 1 | 2 | 3 | 4 | 5;
         const mixer = engine.getMixerState?.();
         const capability = engine.getTrackCapabilities(trackId);
         const value = mixer?.tracks[trackId - 1];
@@ -1119,15 +1168,14 @@ function openRootEncoder(index: number): void {
 
 function openClassicRoot(root: Rc505DisplayRoot): void {
   tempoScreen.value = false;
+  const view = classicView.value;
+  if (root === 'loop' && view.kind === 'editor' && view.target === 'track') {
+    if (!memory.state.busy) setCurrentTrack(currentTrackId.value % 5 + 1);
+    return;
+  }
   const rootKind = root === 'loop' ? 'loop-root' : 'menu-root';
   if (classicView.value.kind === rootKind) return;
   dispatchClassic({ type: 'OPEN_ROOT', root });
-}
-
-function openClassicEditor(target: Rc505DisplayEditorTarget, category: string): void {
-  tempoScreen.value = false;
-  if (classicView.value.kind === 'editor' && classicView.value.target === target) return;
-  dispatchClassic({ type: 'OPEN_EDITOR', target, category });
 }
 
 function rotateScreenControl(index: number, delta: number, accelerated = false): void {
@@ -1237,6 +1285,7 @@ function syncPlaybackState(): void {
   isPlaying.value = engine.getMode() === 'browser'
     ? transport.state === TransportState.PLAYING
     : hasActiveTracks();
+  startArmedRhythmOnLoop();
 }
 
 function syncBpm(): void { confirmedBpm.value = transport.bpm; }
@@ -1270,12 +1319,30 @@ function setMixerLevel(channel: 'MAIN' | 'MASTER' | 1 | 2 | 3 | 4 | 5, value: nu
   }, () => { if (channel === 'MASTER') outputSyncRevision.value += 1; });
 }
 
+function hasRunningLoop(): boolean {
+  return engine.tracks.some(({ state }) => state === TrackState.RECORDING
+    || state === TrackState.PLAYING || state === TrackState.OVERDUBBING);
+}
+
+function startArmedRhythmOnLoop(): void {
+  if (rhythmState.value === 'standby' && !rhythmControlDisabled.value && hasRunningLoop()) {
+    // Consume the loop trigger once. The green steady light still comes from the runtime.
+    rhythmArmed.value = false;
+    void toggleRhythm();
+  }
+}
+
 function pressRhythmStart(): void {
   if (props.preview) {
     void rhythmPreview.toggle();
     return;
   }
-  if (!rhythmControlDisabled.value) void toggleRhythm();
+  if (rhythmControlDisabled.value) return;
+  if (rhythmState.value === 'off' && !hasRunningLoop()) {
+    rhythmArmed.value = true;
+    return;
+  }
+  void toggleRhythm();
 }
 
 function toggleAllTransport(): void {
@@ -1349,18 +1416,43 @@ function confirmedTapBpm(): number | null {
 function clearTapFlash(): void {
   if (tapFlashTimer !== null) window.clearTimeout(tapFlashTimer);
   tapFlashTimer = null;
-  tapActive.value = false;
+  tapLedColor.value = 'off';
 }
 
-function flashTap(): void {
+function restartTapBeat(): void {
+  if (tapBeatTimer !== null) window.clearTimeout(tapBeatTimer);
   clearTapFlash();
-  tapActive.value = true;
-  tapFlashTimer = window.setTimeout(clearTapFlash, 100);
+  const [beats, denominator] = transport.timeSignature;
+  const beatMs = 60_000 / bpm.value * 4 / denominator;
+  const origin = performance.now();
+  const renderBeat = () => {
+    const elapsed = Math.max(0, performance.now() - origin);
+    const beat = Math.floor(elapsed / beatMs);
+    const phase = elapsed - beat * beatMs;
+    clearTapFlash();
+    if (phase < TAP_LED_PULSE_MS) {
+      tapLedColor.value = beat % beats === 0 ? 'red' : 'green';
+      tapFlashTimer = window.setTimeout(clearTapFlash, TAP_LED_PULSE_MS - phase);
+    }
+    tapBeatTimer = window.setTimeout(renderBeat, Math.ceil(beatMs - phase));
+  };
+  renderBeat();
+}
+
+function clearTempoScreenTimer(): void {
+  if (tempoScreenTimer !== null) window.clearTimeout(tempoScreenTimer);
+  tempoScreenTimer = null;
+}
+
+function scheduleTempoScreenDismiss(): void {
+  clearTempoScreenTimer();
+  if (tempoScreen.value) tempoScreenTimer = window.setTimeout(() => { tempoScreen.value = false; }, TEMPO_SCREEN_IDLE_MS);
 }
 
 function beginTap(): void {
   if (confirmationOpen.value || classicView.value.kind === 'confirm' || memory.state.busy) return;
   tempoScreen.value = true;
+  clearTempoScreenTimer();
   if (tapHeld) return;
   if (tapSessionBpm !== null && (tapIdentity !== engine.getMixerControlIdentity() || tapExpectedRevision !== transport.tempoMutationRevision)) resetTapSession();
   if (tapResetTimer !== null) { window.clearTimeout(tapResetTimer); tapResetTimer = null; }
@@ -1379,26 +1471,32 @@ function endTap(): void {
   tapHeld = false;
   if (tapHoldTimer !== null) window.clearTimeout(tapHoldTimer);
   tapHoldTimer = null;
+  scheduleTempoScreenDismiss();
   if (tapHoldConsumed) { resetTapSession(); return; }
-  flashTap();
   tapTimes.push(tapPressedAt);
   if (tapTimes.length > 4) tapTimes.shift();
   if (tapTimes.length >= 2) {
     const intervals = tapTimes.slice(1).map((time, index) => time - tapTimes[index]!);
-    const nextBpm = Math.round(60000 / (intervals.reduce((sum, value) => sum + value, 0) / intervals.length));
+    const nextBpm = Math.round(600000 / (intervals.reduce((sum, value) => sum + value, 0) / intervals.length)) / 10;
     if (nextBpm >= 40 && nextBpm <= 300) { setBpm(nextBpm); tapExpectedRevision = transport.tempoMutationRevision; }
   }
   tapResetTimer = window.setTimeout(resetTapSession, 3000);
 }
 function cancelTap(): void {
   resetTapSession();
-  if (props.preview) clearTapFlash();
+  scheduleTempoScreenDismiss();
 }
+watch(tempoScreen, visible => { if (!visible) clearTempoScreenTimer(); }, { flush: 'sync' });
+watch(bpm, restartTapBeat);
 watch([() => props.preview, () => uiStatus.value.mode], () => {
   resetTapSession();
   clearTapFlash();
   previewBpm.value = null;
+  rhythmArmed.value = false;
   rhythmPreview.stop();
+}, { flush: 'sync' });
+watch([isRhythmPlaying, audioReady, rhythmDisabled, () => memory.state.busy], ([playing, ready, unavailable, busy]) => {
+  if (playing || !ready || unavailable || busy) rhythmArmed.value = false;
 }, { flush: 'sync' });
 watch([classicView, currentTrackId, () => focusState.activeInputFxSlot, () => focusState.activeTrackFxSlot], () => { tempoScreen.value = false; }, { flush: 'sync' });
 watch([() => uiStatus.value.mode, () => engine.getMixerControlIdentity(), currentTrackId, classicScreenId, () => 'pageIndex' in classicView.value ? classicView.value.pageIndex : 0, () => memory.state.busy], () => { resetTapSession(); if (lcdDetail.value) closeLcdDetails(); }, { flush: 'sync' });
@@ -1410,6 +1508,7 @@ function syncTrackLevel(): void {
   trackLevel.value = engine.getMixerState?.().tracks[currentTrackId.value - 1] ?? engine.tracks[currentTrackId.value - 1]?.track.playLevel ?? 100;
   capabilityRevision.value += 1;
   memory.refresh();
+  startArmedRhythmOnLoop();
 }
 
 let trackLevelTimer: number | null = null;
@@ -1417,6 +1516,8 @@ let trackLevelTimer: number | null = null;
 onMounted(() => {
   window.addEventListener('rc505-confirmation-state', handleClassicConfirmationState);
   transport.on('bpm-change', syncBpm);
+  transport.on('time-signature-change', restartTapBeat);
+  restartTapBeat();
   transport.on('start', syncPlaybackState);
   transport.on('stop', syncPlaybackState);
   syncPlaybackState();
@@ -1434,9 +1535,12 @@ onUnmounted(() => {
   navigationChord.cancel();
   window.removeEventListener('rc505-confirmation-state', handleClassicConfirmationState);
   transport.off('bpm-change', syncBpm);
+  transport.off('time-signature-change', restartTapBeat);
   transport.off('start', syncPlaybackState);
   transport.off('stop', syncPlaybackState);
   clearTapFlash();
+  if (tapBeatTimer !== null) window.clearTimeout(tapBeatTimer);
+  clearTempoScreenTimer();
   resetTapSession();
   if (trackLevelTimer !== null) window.clearInterval(trackLevelTimer);
   unsubscribeStatus?.();
@@ -1507,65 +1611,78 @@ onUnmounted(() => {
 }
 .lcd-display:not(.lcd-editor-active) { aspect-ratio: 2 / 1; }
 .lcd-display.lcd-editor-active { grid-template-rows: 12px minmax(0, 1fr) 24px; gap: 1px; }
-.lcd-display.lcd-parameter-active { grid-template-rows: 12px minmax(0, 1fr) 14px; }
+.lcd-display.lcd-parameter-active { grid-template-rows: 12px minmax(0, 1fr) 14px; padding-inline: 4px; }
 .lcd-parameter-active .lcd-status { -webkit-line-clamp: 1; }
 .lcd-display.lcd-root-active,
 .lcd-display.lcd-mixer-active { grid-template-rows: 12px minmax(0, 1fr) 14px; }
+.lcd-display:is(.lcd-parameter-active, .lcd-root-active, .lcd-mixer-active):not(:has(> .lcd-status)) { grid-template-rows: 12px minmax(0, 1fr); }
 .lcd-root-active .lcd-status,
 .lcd-mixer-active .lcd-status { -webkit-line-clamp: 1; }
 .lcd-write-columns { grid-template-columns: repeat(2, minmax(0, 1fr)) !important; grid-template-rows: 1fr; }
 .lcd-write-columns .lcd-data-row { flex-direction: column; justify-content: center; }
 .lcd-data-rows.lcd-category-columns,
 .lcd-data-rows.lcd-mixer-columns { grid-template-columns: repeat(4, minmax(0, 1fr)); grid-template-rows: minmax(0, 1fr); gap: 3px; }
-.lcd-category-columns .lcd-data-row { justify-content: center; padding: 2px; text-align: center; white-space: normal; }
-.lcd-category-columns .lcd-data-row span { white-space: normal; overflow-wrap: anywhere; font-size: 11px; line-height: 1.1; }
-.lcd-mixer-columns .lcd-data-row { display: grid; grid-template-rows: 12px minmax(0, 1fr) 20px; gap: 1px; justify-content: stretch; text-align: center; }
+.lcd-category-columns .lcd-data-row { position: relative; display: grid; grid-template-rows: minmax(0, 1fr) 18px; gap: 1px; justify-content: stretch; justify-items: center; padding: 0 1px; text-align: center; white-space: normal; }
+.lcd-category-columns .lcd-data-row.is-selected { background: transparent; color: var(--lcd-ink); }
+.lcd-category-columns .lcd-root-symbol { align-self: center; font-size: 25px; line-height: 1; }
+.lcd-category-columns .lcd-root-label { grid-row: 2; align-self: start; white-space: normal; overflow-wrap: normal; font-size: 9px; line-height: 9px; font-weight: 700; }
+.lcd-mixer-columns .lcd-data-row { display: grid; grid-template-rows: 12px minmax(0, 1fr) 18px; gap: 1px; justify-content: stretch; text-align: center; }
 .lcd-mixer-gain { font-size: 11px; line-height: 12px; }
-.lcd-mixer-strip { display: flex; justify-content: center; gap: 6px; height: 100%; min-height: 20px; padding: 2px 0; }
-.lcd-mixer-fader { position: relative; width: 9px; height: 100%; border-inline: 1px solid currentColor; }
+.lcd-mixer-strip { display: flex; justify-content: space-around; gap: 2px; height: 100%; min-height: 20px; padding: 2px 3px 3px; }
+.lcd-mixer-fader { position: relative; width: 1px; height: 100%; background: currentColor; }
 .lcd-mixer-fader > span:not(.lcd-mixer-unknown) { position: absolute; left: -3px; right: -3px; height: 3px; border: 1px solid currentColor; background: var(--lcd-selection-ink); transform: translateY(50%); }
-.lcd-mixer-unknown { position: absolute; inset: 0; display: grid; place-items: center; font-size: 10px; }
-.lcd-mixer-meter { position: relative; display: flex; align-items: center; justify-content: center; width: 12px; height: 100%; border-bottom: 1px solid currentColor; }
+.lcd-mixer-unknown { display: none; }
+.lcd-mixer-meter { position: relative; width: 8px; height: 100%; border-right: 1px solid currentColor; background: repeating-linear-gradient(to bottom, currentColor 0 1px, transparent 1px 10px) right / 3px 100% no-repeat; }
 .lcd-mixer-meter > span { position: absolute; bottom: 0; left: 0; right: 0; background: repeating-linear-gradient(to top, currentColor 0 3px, transparent 3px 5px); }
-.lcd-mixer-meter b { font-size: 10px; }
-.lcd-mixer-label { font-size: 10px; line-height: 10px; white-space: normal; overflow-wrap: anywhere; }
+.lcd-mixer-meter b { position: absolute; inset: auto 0 1px auto; opacity: .65; font-size: 8px; }
+.lcd-mixer-label { align-self: start; font-size: 9px; line-height: 9px; white-space: normal; overflow-wrap: normal; font-weight: 700; }
 .lcd-display.lcd-fx-play-active { display: block; padding: 3px 5px; }
-.tempo-display { height: 100%; display: flex; flex-direction: column; align-items: center; justify-content: space-around; color: var(--lcd-ink); }
+.tempo-overlay { position: absolute; z-index: 3; inset: 0; display: grid; place-items: center; }
+.tempo-display {
+  display: flex; flex-direction: column; align-items: center; justify-content: center;
+  gap: 2px; width: 82%; height: 73%; border: 1px solid var(--lcd-ink);
+  background: #35337d; color: var(--lcd-ink); line-height: 1;
+}
+.tempo-display span { font-size: 13px; font-weight: 700; }
 .tempo-display strong { font-size: 34px; }
-.play-overview { display: grid; grid-template-rows: 11px 22px minmax(0,1fr) 12px; height: 100%; min-height: 0; color: var(--lcd-ink); line-height: 1; }
+.tempo-display u { text-underline-offset: 2px; text-decoration-thickness: 2px; }
+.lcd-hardware-header { border-bottom: 1px solid var(--lcd-line); }
+.play-overview { display: grid; grid-template-rows: 8px 18px minmax(0,1fr) 20px; height: 100%; min-height: 0; color: var(--lcd-ink); line-height: 1; }
+.play-overview[data-play-screen="memory-number"] { grid-template-rows: 11px 22px minmax(0,1fr) 17px; }
 .play-tempo { text-align: right; font-size: 10px; }
-.play-memory-large { text-align: center; font-size: 20px; font-weight: bold; }
-.play-memory-name { text-align: center; font-size: 18px; }
-.play-memory-name small { display: block; font-size: 9px; margin-top: 3px; }
+.play-memory-large { align-self: start; text-align: center; font-size: 29px; font-weight: bold; }
+.play-memory-name { align-self: center; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-align: center; font-size: 16px; }
 .play-feedback { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-size: 9px; }
-.play-memory-header { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-size: 17px; }
+.play-memory-header { align-self: start; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-size: 16px; }
+.play-memory-header b, .fx-play-memory [data-fx-memory-number] { margin-right: 2px; padding: 0 1px; background: var(--lcd-ink); color: var(--lcd-selection-ink); }
 .play-track-icons, .play-meters { display: grid; grid-template-columns: repeat(5,1fr); gap: 4px; min-height: 0; }
-.play-track { display: flex; flex-direction: column; align-items: center; justify-content: center; }
-.play-icon { position: relative; box-sizing: border-box; width: 21px; height: 19px; border: 1px solid currentColor; border-radius: 4px; display: grid; place-items: center; overflow: hidden; font-size: 11px; }
-.play-icon.current { outline: 1px solid currentColor; outline-offset: 1px; }
+.play-track { display: flex; flex-direction: column; align-items: center; justify-content: flex-start; padding-top: 2px; }
+.play-icon { position: relative; box-sizing: border-box; width: 28px; max-width: 100%; height: 28px; border: 1px solid currentColor; border-radius: 6px; display: grid; place-items: center; overflow: hidden; font-size: 11px; }
+.play-icon.current { border-width: 2px; }
 .play-icon[data-state="active"] { background: rgb(215 225 255 / 26%); }
-.play-icon[data-state="empty"] { border-color: transparent; }
+.play-icon[data-state="empty"] > .play-icon-mark { visibility: hidden; }
 .play-icon[data-state="unknown"] { border-style: dashed; }
 .play-progress { position: absolute; inset: 0 auto 0 0; background: currentColor; }
 .play-icon-mark { z-index: 1; }
-.play-track small, .play-meter small { font-size: 9px; }
-.play-loop-status { align-self: center; font-size: 20px; font-weight: bold; white-space: nowrap; }
-.play-meter { min-height: 0; display: grid; grid-template-rows: minmax(0, 1fr) 9px; justify-items: center; align-items: end; }
-.play-meter-scale { width: 65%; height: 100%; min-height: 0; display: flex; flex-direction: column-reverse; gap: 1px; border-bottom: 1px solid currentColor; }
-.play-meter-scale > span { flex: 1; min-height: 0; background: currentColor; opacity: .2; }
+.play-loop-status { align-self: start; margin-top: 5px; font-size: 22px; font-weight: bold; white-space: nowrap; }
+.play-loop-status span { font-size: 14px; }
+.play-loop-status strong { font-size: 26px; }
+.play-meter { min-height: 0; display: grid; justify-items: center; align-items: end; }
+.play-meter-scale { width: 86%; height: 100%; min-height: 0; display: flex; flex-direction: column-reverse; gap: 1px; border-bottom: 1px solid currentColor; }
+.play-meter-scale > span { flex: 1; min-height: 0; background: currentColor; opacity: 0; }
 .play-meter-scale > .lit { opacity: 1; }
-.play-knob-labels { display: grid; grid-template-columns: repeat(4,1fr); font-size: 8px; align-items: end; }
-.fx-play-display { display: grid; grid-template-rows: 11px 20px 11px minmax(0, 1fr) 14px; height: 100%; min-height: 0; line-height: 1; }
+.play-knob-labels { display: grid; grid-template-columns: repeat(4,1fr); font-size: 8px; align-items: start; padding-top: 3px; text-align: center; }
+.fx-play-display { display: grid; grid-template-rows: 8px 18px 11px minmax(0, 1fr) 20px; height: 100%; min-height: 0; line-height: 1; }
 .fx-play-tempo { font-size: 10px; text-align: right; }
-.fx-play-memory { display: flex; align-items: center; gap: 5px; min-width: 0; font-size: 18px; }
-.fx-play-memory [data-fx-memory-number] { flex: none; border: 1px solid currentColor; }
+.fx-play-memory { display: flex; align-items: center; gap: 3px; min-width: 0; font-size: 16px; }
+.fx-play-memory [data-fx-memory-number] { flex: none; }
 .fx-play-memory [data-fx-memory-name] { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .fx-play-heading { font-size: 10px; }
 .fx-play-slots { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 3px; min-height: 0; align-items: stretch; }
 .fx-play-slot { display: flex; flex-direction: column; justify-content: center; align-items: center; min-width: 0; padding: 2px 1px; overflow: hidden; text-align: center; }
 .fx-play-slot.is-on { color: var(--lcd-selection-ink, #202d41); background: var(--lcd-selection, #e3e8ff); }
-.fx-play-type { max-width: 100%; font-size: 16px; line-height: 1; white-space: pre-line; overflow-wrap: anywhere; }
-.fx-play-knob-labels { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); align-items: end; font-size: 9px; }
+.fx-play-type { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; max-width: 100%; overflow: hidden; font-size: 12px; line-height: 12px; white-space: pre-line; overflow-wrap: anywhere; }
+.fx-play-knob-labels { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); align-items: start; padding-top: 3px; text-align: center; font-size: 8px; }
 .fx-play-error { align-self: end; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-size: 10px; }
 .lcd-editor-active .lcd-status { display: -webkit-box; line-height: 12px; white-space: normal; overflow-wrap: anywhere; text-overflow: clip; -webkit-line-clamp: 2; }
 .lcd-data-rows { display: grid; grid-template-columns: minmax(0, 1fr); grid-auto-rows: minmax(0, 1fr); gap: 1px; min-height: 0; overflow: hidden; color: #202d41; font-size: 11px; line-height: 1; }
@@ -1573,6 +1690,11 @@ onUnmounted(() => {
 .lcd-data-row span { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .lcd-data-row.is-selected { font-weight: 700; color: #0e2845; }
 .lcd-data-row.is-disabled { color: #627084; }
+.lcd-loop-target { position: absolute; top: 10%; font-size: 8px; }
+.lcd-input-routing { min-height: 0; display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 2px; }
+.lcd-input-routing > div { display: grid; min-width: 0; grid-template-rows: minmax(0, 1fr) 20px; justify-items: center; align-items: center; text-align: center; }
+.lcd-input-routing span { padding: 1px 3px; border: 1px solid var(--lcd-muted); border-radius: 3px; color: var(--lcd-muted); }
+.lcd-input-routing b { font-size: 8px; line-height: 9px; overflow-wrap: normal; }
 .lcd-confirmations { position: absolute; inset: 0; z-index: 8; pointer-events: none; }
 .lcd-confirmations:not(:empty) { pointer-events: auto; }
 .lcd-row { display: flex; justify-content: space-between; gap: 8px; min-width: 0; font-size: 12px; line-height: 1; letter-spacing: 0.03em; }
@@ -1694,15 +1816,27 @@ onUnmounted(() => {
 .transport-bank :deep([data-panel-control="menu"]::after),
 .transport-bank :deep([data-panel-control="loop"]::after) { content: ''; position: absolute; right: 5px; width: 28px; height: 28px; border-radius: 50%; border: 2px solid #080a0d; background: radial-gradient(circle at 40% 30%,#404650,#20252c); pointer-events: none; }
 .center-main-panel :deep(.transport-key.hardware-button.shape-rect) {
-  top: 196px;
+  top: 197px;
   width: 80px;
   min-width: 80px;
-  height: 42px;
+  height: 40px;
   padding: 0;
   border-radius: 24px;
-  border: 3px solid #b1c0d1;
+  border: 3px solid transparent;
   box-shadow: inset 0 0 0 3px #11151b, 0 0 0 3px #090b0f, 0 3px 4px #000;
 }
+.center-main-panel :deep(.transport-key.hardware-button.shape-rect::after) {
+  content: '';
+  position: absolute;
+  inset: -3px;
+  padding: 5px;
+  border-radius: inherit;
+  background: var(--classic-passive-rim);
+  mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
+  mask-composite: exclude;
+  pointer-events: none;
+}
+.center-main-panel :deep(.transport-key[data-preview-light="true"]::after) { visibility: hidden; }
 .center-main-panel :deep(.transport-key .button-label) {
   font-size: 13px;
   line-height: 13px;
@@ -1713,31 +1847,35 @@ onUnmounted(() => {
 .center-main-panel :deep([data-panel-control="all-transport"] .button-label) { transform: scaleX(.87); }
 .center-main-panel :deep(.transport-key .led-dot) {
   position: absolute;
-  left: 7px;
-  top: 8px;
-  width: 4px;
-  height: 4px;
-  margin: 0;
-}
-.center-main-panel :deep(.transport-key[data-preview-light="true"] .led-dot) {
-  position: absolute;
   inset: -3px;
   width: auto;
   height: auto;
-  border: 3px solid #a9fce1;
+  margin: 0;
   border-radius: inherit;
+  visibility: hidden;
+  transition: none;
+}
+.center-main-panel :deep(.transport-key[data-preview-light="true"] .led-dot) {
+  visibility: visible;
   background: transparent;
-  box-shadow: 0 0 6px rgb(20 195 126 / 60%);
+  box-shadow: inset 0 0 0 var(--transport-lit-rim, 5px) var(--transport-led-color, #a9fce1),
+    0 0 var(--transport-led-glow-radius, 6px) var(--transport-led-glow, rgb(20 195 126 / 60%));
   pointer-events: none;
 }
+.center-main-panel :deep(.transport-key[data-panel-control="all-transport"]) { --transport-lit-rim: 5.5px; }
 .center-main-panel :deep(.transport-key[data-preview-light="true"] .led-dot.led-red) {
-  border-color: #ffc0cf;
-  box-shadow: 0 0 6px rgb(232 55 84 / 70%);
+  --transport-led-color: #ffc0cf;
+  --transport-led-glow: rgb(232 55 84 / 70%);
 }
 .center-main-panel :deep(.transport-key[data-preview-light="true"] .led-dot.led-white) {
-  border-color: #d3e1f1;
-  box-shadow: 0 0 5px rgb(150 180 223 / 55%);
+  --transport-led-color: #d3e1f1;
+  --transport-led-glow: rgb(150 180 223 / 55%);
+  --transport-led-glow-radius: 5px;
 }
+.center-main-panel :deep(.transport-key:is([data-panel-control="tap-tempo"], [data-panel-control="rhythm-start"])[data-preview-light="true"] .led-dot) { --transport-led-color: #24f242; transition: none; }
+.center-main-panel :deep([data-panel-control="tap-tempo"][data-preview-light="true"] .led-dot.led-red) { --transport-led-color: #ff3333; }
+.center-main-panel :deep(.transport-key:is([data-panel-control="tap-tempo"], [data-panel-control="rhythm-start"])[data-preview-light="true"] .button-label) { color: #24f242; }
+.center-main-panel :deep([data-panel-control="tap-tempo"][data-preview-light="true"][data-led-color="red"] .button-label) { color: #ff3333; }
 
 
 /* Monochrome negative-polarity blue LCD; geometry and text sizes are unchanged. */

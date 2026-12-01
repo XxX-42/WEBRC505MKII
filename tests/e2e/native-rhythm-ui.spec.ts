@@ -1,62 +1,49 @@
 import path from 'node:path';
 import { expect, test } from '@playwright/test';
-import {
-  activateLcdAction,
-  findLcdField,
-  lcdField,
-  lcdScreen,
-  openLcdPage,
-  selectLcdEnum,
-  setLcdRange,
-} from './uiHelpers';
+import { lcdField, openEnhancedTools, openLcdPage } from './uiHelpers';
 
 test.beforeEach(async ({ page }) => {
   await page.addInitScript({ path: path.join(process.cwd(), 'tests', 'e2e', 'initMocks.js') });
 });
 
-test('Native rhythm reads host settings, sends every LCD setting, and survives a shell switch', async ({ page }) => {
+test('Native rhythm reads host settings in Classic and sends advanced settings from Enhanced', async ({ page }) => {
   test.setTimeout(60_000);
   await page.goto('/?audio=native&ui=tech&rhythmUiE2e=1');
-  const screen = await openLcdPage(page, 'rhythm-edit-button');
+  await openLcdPage(page, 'rhythm-edit-button');
   const pattern = lcdField(page, 'pattern');
-  const volume = lcdField(page, 'volume');
   const kit = lcdField(page, 'kit');
 
   await expect(pattern).toBeEnabled();
-  await expect(pattern).toHaveValue('197');
   await expect(pattern).toHaveAttribute('aria-valuetext', /198 ·/);
-  await expect(JSON.parse((await pattern.getAttribute('data-option-labels')) ?? '[]')).toHaveLength(240);
-  await expect(volume).toHaveValue('73');
   await expect(kit).toHaveValue('12');
   await expect(kit).toHaveAttribute('aria-valuetext', /13 ·/);
-  const variation = await findLcdField(page, 'variation');
-  await expect(lcdScreen(page).locator('.lcd-row.top')).toContainText('2/3');
-  await expect(variation.getByTestId('lcd-field-variation')).toHaveValue('2');
-  await expect(variation.getByTestId('lcd-field-variation')).toHaveAttribute('aria-valuetext', 'C');
-  await expect(lcdField(page, 'section')).toHaveValue('1');
-  await expect((await findLcdField(page, 'section')).getByTestId('lcd-field-section')).toHaveAttribute('aria-valuetext', 'INTRO');
-  await expect(lcdField(page, 'swing')).toHaveValue('67');
-  await expect(lcdField(page, 'quantize')).toHaveValue('1');
-  await expect((await findLcdField(page, 'quantize')).getByTestId('lcd-field-quantize')).toHaveAttribute('aria-valuetext', '1/8');
+  await expect(lcdField(page, 'variation')).toHaveAttribute('aria-valuetext', 'C');
   expect(await page.evaluate(() => (window as unknown as { __rc505NativeRhythmRequests: unknown[] }).__rc505NativeRhythmRequests.length)).toBe(0);
 
-  await page.getByRole('button', { name: 'Previous display page', exact: true }).click();
-  await expect(lcdScreen(page).locator('.lcd-row.top')).toContainText('1/3');
-  await selectLcdEnum(page, 'pattern', '240');
-  await selectLcdEnum(page, 'kit', '16');
-  await setLcdRange(page, 'volume', 84);
-  await setLcdRange(page, 'bpm', 94);
-  await page.getByRole('button', { name: 'Next display page', exact: true }).click();
-  await expect(lcdScreen(page).locator('.lcd-row.top')).toContainText('2/3');
-  await selectLcdEnum(page, 'variation', 'D');
-  await selectLcdEnum(page, 'section', 'FILL');
-  await setLcdRange(page, 'swing', 75);
-  await selectLcdEnum(page, 'quantize', '1/4');
-  const playStop = await findLcdField(page, 'play-stop');
-  await expect(lcdScreen(page).locator('.lcd-row.top')).toContainText('3/3');
+  const tools = await openEnhancedTools(page, 'RHYTHM TOOLS');
+  const setting = (key: string) => tools.getByTestId(`enhanced-field-${key}`);
+  const next = tools.getByRole('button', { name: 'NEXT', exact: true });
+  const setNumber = async (key: string, value: string) => {
+    await setting(key).fill(value);
+    await setting(key).press('Enter');
+  };
+  await expect(setting('pattern').locator('option')).toHaveCount(240);
+  await expect(setting('volume')).toHaveValue('73');
+  await setting('pattern').selectOption('240');
+  await setting('kit').selectOption('16');
+  await setNumber('volume', '84');
+  await setNumber('bpm', '94');
+  await next.click();
+  await expect(setting('swing')).toHaveValue('67');
+  await setting('variation').selectOption('3');
+  await setting('section').selectOption({ label: 'FILL' });
+  await setNumber('swing', '75');
+  await setting('quantize').selectOption({ label: '1/4' });
+  await next.click();
+  const playStop = setting('play-stop');
   await expect(playStop).toContainText('START RHYTHM');
 
-  await activateLcdAction(page, 'play-stop');
+  await playStop.click();
   await expect.poll(() => page.evaluate(() => {
     const requests = (window as unknown as { __rc505NativeRhythmRequests: unknown[] }).__rc505NativeRhythmRequests;
     return requests.at(-1);
@@ -64,7 +51,7 @@ test('Native rhythm reads host settings, sends every LCD setting, and survives a
   await expect(playStop).toContainText('STOP RHYTHM');
   await expect(page.locator('.device-drawer-layer[data-open="true"]')).toHaveCount(0);
 
-  await activateLcdAction(page, 'play-stop');
+  await playStop.click();
   await expect.poll(() => page.evaluate(() => {
     const requests = (window as unknown as { __rc505NativeRhythmRequests: unknown[] }).__rc505NativeRhythmRequests;
     return requests.at(-1);
@@ -85,8 +72,8 @@ test('Native rhythm LCD fields fail closed for incomplete or unavailable bridge 
   await expect(pattern).toBeDisabled();
   await expect(screen.locator('.lcd-status')).toContainText('This Native bridge does not report the suppor');
   await expect(screen.locator('.lcd-status')).toHaveAttribute('title', /does not report the supported rhythm settings/);
-  const playStop = await findLcdField(page, 'play-stop');
-  await expect(playStop.getByTestId('lcd-field-play-stop')).toBeDisabled();
+  const playStop = page.locator('[data-panel-control="rhythm-start"]');
+  await expect(playStop).toBeDisabled();
 
   await page.evaluate(() => {
     const state = (window as unknown as { __rc505NativeRhythmState: Record<string, unknown> }).__rc505NativeRhythmState;
@@ -96,11 +83,8 @@ test('Native rhythm LCD fields fail closed for incomplete or unavailable bridge 
   await page.evaluate(() => {
     (window as unknown as { __rc505NativeRhythmState: Record<string, unknown> }).__rc505NativeRhythmState.available = true;
   });
-  await page.getByRole('button', { name: 'Previous display page', exact: true }).click();
-  await page.getByRole('button', { name: 'Previous display page', exact: true }).click();
   await expect(pattern).toBeEnabled();
-  const readyAction = await findLcdField(page, 'play-stop');
-  await expect(readyAction.getByTestId('lcd-field-play-stop')).toBeEnabled();
+  await expect(playStop).toBeEnabled();
   await expect(page.locator('.device-drawer-layer[data-open="true"]')).toHaveCount(0);
 });
 
@@ -109,19 +93,23 @@ test('Native rhythm LCD action shows request failures and lights playback only a
   const screen = await openLcdPage(page, 'rhythm-edit-button');
   await page.evaluate(() => { (window as unknown as { __rc505RejectNativeRhythmConfig: boolean }).__rc505RejectNativeRhythmConfig = true; });
 
-  const playStop = await activateLcdAction(page, 'play-stop');
+  const playStop = page.locator('[data-panel-control="rhythm-start"]');
+  await playStop.click();
+  await expect(playStop).toHaveAttribute('data-rhythm-state', 'standby');
+  await playStop.click();
   await expect(screen.locator('.lcd-status')).toContainText('Native rhythm configuration rejected');
   await expect(screen.locator('.lcd-status')).toHaveAttribute('title', 'Native rhythm configuration rejected by test bridge');
   await expect(playStop).toBeEnabled();
-  await expect(playStop).toContainText('START RHYTHM');
+  await expect(playStop).toHaveAttribute('data-rhythm-state', 'standby');
 
   await page.evaluate(() => { (window as unknown as { __rc505RejectNativeRhythmConfig: boolean }).__rc505RejectNativeRhythmConfig = false; });
-  await activateLcdAction(page, 'play-stop');
+  await playStop.click();
   await expect.poll(() => page.evaluate(() => {
     const requests = (window as unknown as { __rc505NativeRhythmRequests: Array<{ enabled?: boolean }> }).__rc505NativeRhythmRequests;
     return requests.at(-1)?.enabled;
   })).toBe(true);
-  await expect(playStop).toContainText('STOP RHYTHM');
-  await expect(screen.locator('.lcd-status')).not.toContainText('Native rhythm configuration rejected by test bridge');
+  await expect(playStop).toHaveAttribute('data-led-on', 'true');
+  await expect(playStop).toHaveAttribute('data-led-color', 'green');
+  await expect(screen.locator('.lcd-status')).toHaveCount(0);
   await expect(page.locator('.device-drawer-layer[data-open="true"]')).toHaveCount(0);
 });

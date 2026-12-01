@@ -55,7 +55,8 @@ async function mountNativeControls(initial = nativeRhythmStatus({ patternIndex: 
   };
   vi.doMock('../../src/audio/AudioEngine', () => ({ AudioEngine: { getInstance: () => audio } }));
   const { ref } = await import('vue');
-  vi.doMock('../../src/composables/useDeviceScreenEditor', () => ({ useDeviceScreenEditor: () => ({ active: ref(true), status: ref('FX APPLIED'), fields: ref([]), pageIndex: ref(0), pageCount: ref(1), pageTitle: ref('FX'), selectedFieldIndex: ref(0), selectField: vi.fn(), stepPage: vi.fn(), enter: vi.fn() }) }));
+  const editorStatus = ref('FX APPLIED');
+  vi.doMock('../../src/composables/useDeviceScreenEditor', () => ({ useDeviceScreenEditor: () => ({ active: ref(true), status: editorStatus, fields: ref([]), pageIndex: ref(0), pageCount: ref(1), pageTitle: ref('FX'), selectedFieldIndex: ref(0), selectField: vi.fn(), stepPage: vi.fn(), enter: vi.fn() }) }));
   const Center = (await import('../../src/components/panel/CenterMainPanel.vue')).default;
   const center = mount(Center, {
     props: {
@@ -69,11 +70,25 @@ async function mountNativeControls(initial = nativeRhythmStatus({ patternIndex: 
   const { useDevicePanel } = await import('../../src/composables/useDevicePanel');
   useDevicePanel().classicDispatch({ type: 'OPEN_EDITOR', target: 'input-fx', category: 'input-fx' });
   await nextTick();
-  return { center, setUiStatus: async (next: typeof uiStatus) => { uiStatus = next; notify(); await nextTick(); } };
+  return { center, editorStatus, setUiStatus: async (next: typeof uiStatus) => { uiStatus = next; notify(); await nextTick(); } };
 }
 
 
 describe('Classic LCD runtime status priority', () => {
+  it('omits routine readiness on edit pages while retaining actual failures and action feedback', async () => {
+    const { center, editorStatus, setUiStatus } = await mountNativeControls();
+    editorStatus.value = '';
+    await setUiStatus({ ready: false, engineRunning: false, message: 'Browser audio not initialized', lastError: '' });
+    expect(center.find('.lcd-status').exists()).toBe(false);
+    await setUiStatus({ ready: true, engineRunning: true, message: 'READY', lastError: '' });
+    expect(center.find('.lcd-status').exists()).toBe(false);
+    await setUiStatus({ ready: true, engineRunning: true, message: 'READY', lastError: 'Native rhythm configuration rejected' });
+    expect(center.get('.lcd-status').text()).toBe('Native rhythm configuration rejected');
+    editorStatus.value = 'WAIT FOR ACK';
+    await setUiStatus({ ready: true, engineRunning: true, message: 'READY', lastError: '' });
+    expect(center.get('.lcd-status').text()).toBe('WAIT FOR ACK');
+  }, 15_000);
+
   it.each([
     [{ available: true, main: 73, reason: '' }, '73%', 'Independent software MAIN gain scales loop playback and rhythm; monitoring bypasses MAIN.', false],
     [{ available: false, main: 100, reason: 'Host does not expose mixer readback.' }, 'UNAVAILABLE', 'Host does not expose mixer readback.', true],
@@ -83,6 +98,7 @@ describe('Classic LCD runtime status priority', () => {
     const panel = useDevicePanel();
     panel.classicDispatch({ type: 'EXIT' });
     panel.classicDispatch({ type: 'ENTER' });
+    panel.classicDispatch({ type: 'PAGE', direction: 1 });
     panel.classicDispatch({ type: 'PAGE', direction: 1 });
     panel.classicDispatch({ type: 'PAGE', direction: 1 });
     await nextTick();

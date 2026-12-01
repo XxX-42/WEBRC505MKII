@@ -31,6 +31,10 @@ test('seven Play screens stop at both ends and retain the returning page', async
   await button(page, 'page-next').click();
   await expect(lcd(page)).toHaveAttribute('data-classic-screen', 'mixer-tracks');
   await button(page, 'page-next').click();
+  await expect(lcd(page)).toHaveAttribute('data-classic-screen', 'mixer-track-five');
+  await expect(lcd(page).locator('[data-mixer-channel]')).toHaveCount(1);
+  await expect(lcd(page).locator('[data-mixer-channel="TRACK5"]')).toHaveAttribute('data-mixer-encoder', '1');
+  await button(page, 'page-next').click();
   await expect(lcd(page)).toHaveAttribute('data-classic-screen', 'mixer-outputs');
   await button(page, 'page-next').click();
   await expect(lcd(page)).toHaveAttribute('data-classic-screen', 'mixer-master');
@@ -46,7 +50,7 @@ test('LOOP and MENU expose hardware roots; encoder push and EXIT retain context'
   await expect(lcd(page)).toContainText('REC');
   await button(page, 'screen-encoder-1').click();
   await expect(lcd(page)).toHaveAttribute('data-classic-screen', 'editor-track');
-  await expect(lcd(page)).toContainText('TRACK LEVEL');
+  await expect(lcd(page)).toContainText('PLAY LEVEL');
   await button(page, 'exit').click();
   await expect(lcd(page)).toHaveAttribute('data-classic-screen', 'loop-root');
   await button(page, 'exit').click();
@@ -283,7 +287,8 @@ test('virtual input records, plays, overdubs, stops and uses the Undo secondary 
   await stop.click();
   await expect(strip.locator('.track-state')).toHaveText('STOP', { timeout: 15_000 });
   await expect(track).toHaveAttribute('data-led-on', 'true');
-  await expect(rec).toHaveAttribute('data-led-on', 'false');
+  await expect(rec).toHaveAttribute('data-led-on', 'true');
+  await expect(rec).toHaveAttribute('data-led-color', 'red');
   await expect(indicator).toHaveAttribute('data-indicator-pattern', 'steady');
   await expectHaloLight(97, 97);
   await rec.click();
@@ -309,9 +314,9 @@ test('virtual input records, plays, overdubs, stops and uses the Undo secondary 
   await lcd(page).screenshot({ path: info.outputPath('loop-level-playing.png') });
   await rec.click();
   await expect(rec).toHaveAttribute('data-led-color', 'yellow', { timeout: 10_000 });
-  await expect(indicator).toHaveAttribute('data-indicator-pattern', 'tempo-blink');
-  await captureHaloLight('overdub-yellow', 97, 97);
-  await expectHaloLight(0, 0);
+  await expect(indicator).toHaveAttribute('data-indicator-pattern', 'measure-position');
+  await expectHaloLight(16, 48);
+  await captureHaloLight('overdub-yellow', 55, 91);
   await stop.click();
   await expect(strip.locator('.track-state')).toHaveText('STOP', { timeout: 15_000 });
   await button(page, 'page-prev').click();
@@ -376,7 +381,7 @@ for (const viewport of [{ width: 1920, height: 1080 }, { width: 1366, height: 76
       }));
     }
     for (const cap of centers) {
-      expect([cap.width, cap.height, cap.top]).toEqual([80, 42, centers[0]!.top]);
+      expect([cap.width, cap.height, cap.top]).toEqual([80, 40, centers[0]!.top]);
       expect(cap.horizontalError).toBeLessThanOrEqual(1);
     }
     const buttonAlignment = await page.locator('.rc505-face').evaluate(face => {

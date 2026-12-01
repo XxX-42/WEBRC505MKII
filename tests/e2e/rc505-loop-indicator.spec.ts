@@ -5,6 +5,82 @@ const indicatorModeKey = 'webrc505_classic_loop_indicator_mode';
 const statusColorsKey = 'webrc505_classic_loop_status_colors_v1';
 const lcd = (page: Page) => page.getByTestId('rc505-lcd-screen');
 
+test('the bottom slider retimes the active clear flash without delaying the outer ring', async ({ page }) => {
+  await page.clock.install();
+  await page.goto('/?audio=browser&ui=classic');
+  const slider = page.getByTestId('clear-flash-interval');
+  await expect(slider).toHaveValue('120');
+  await slider.press('End');
+  await expect(slider).toHaveValue('700');
+  const strip = page.locator('[data-track-id="1"]');
+  const rec = strip.locator('[data-panel-control="record-play"]');
+  const outer = strip.locator('.loop-halo-container');
+  await rec.evaluate(button => button.click());
+  await rec.evaluate(button => button.click());
+  await expect(outer).not.toHaveAttribute('data-indicator-pattern', 'off');
+  const now = await page.evaluate(() => Date.now());
+  await page.clock.pauseAt(new Date(now + 1000));
+  await strip.locator('.stop-disc').dispatchEvent('dblclick');
+  await page.clock.runFor(150);
+  await expect(rec).toHaveAttribute('data-led-color', 'off');
+  await expect(outer).toHaveAttribute('data-indicator-pattern', 'off');
+  await slider.press('Home');
+  await expect(slider).toHaveValue('10');
+  await page.clock.runFor(1);
+  await expect(rec).toHaveAttribute('data-led-color', 'red');
+  await page.clock.runFor(10);
+  await expect(rec).toHaveAttribute('data-led-color', 'off');
+  await page.clock.runFor(10);
+  await expect(rec).not.toHaveClass(/clear-flashing/);
+});
+
+test('double STOP flashes REC/PLAY red and immediately shuts off the outer ring', async ({ page }) => {
+  await page.clock.install();
+  await page.setViewportSize({ width: 1920, height: 1080 });
+  await page.addInitScript(key => localStorage.setItem(key, JSON.stringify({
+    blank: 'cyan',
+  })), statusColorsKey);
+  await page.goto('/?audio=browser&ui=classic');
+  const strip = page.locator('[data-track-id="1"]');
+  const rec = strip.locator('[data-panel-control="record-play"]');
+  const stop = strip.locator('.stop-disc');
+  const fx = strip.locator('[data-track-control="fx"]');
+  const trackRed = 'rgb(255, 51, 51)';
+  const expectRedRecordKey = async () => {
+    await expect(rec.locator('.led-ring')).toHaveCSS('border-top-color', trackRed);
+    await expect(rec.locator('.rec-play-symbols')).toHaveCSS('color', trackRed);
+  };
+  await expect(stop).toHaveCSS('border-top-width', '6px');
+  await rec.evaluate(button => button.click());
+  await expectRedRecordKey();
+  await rec.evaluate(button => button.click());
+  await stop.evaluate(button => button.click());
+  await expectRedRecordKey();
+  await expect(strip.locator('[data-track-control="select"] .led-dot')).toHaveCSS('border-top-width', '7px');
+  await fx.evaluate(button => button.click());
+  await expect(fx.locator('.led-dot')).toHaveCSS('border-top-color', trackRed);
+  await rec.evaluate(button => button.click());
+  await expect(rec).toHaveAttribute('data-led-color', 'green');
+  const ring = strip.locator('.loop-halo-container');
+  await expect(ring).toHaveAttribute('data-indicator-pattern', 'measure-position');
+  const bounds = (await stop.boundingBox())!;
+  const now = await page.evaluate(() => Date.now());
+  await page.clock.pauseAt(new Date(now + 5000));
+  await page.mouse.dblclick(bounds.x + bounds.width / 2, bounds.y + bounds.height / 2);
+  expect(await ring.getAttribute('data-indicator-pattern')).toBe('off');
+  await expect(rec.locator('.led-ring')).toHaveCSS('transition-duration', '0s');
+
+  for (const [current, next] of [['off', 'red'], ['red', 'off'], ['off', 'cyan']]) {
+    expect(await rec.getAttribute('data-led-color')).toBe(current);
+    await page.clock.runFor(119);
+    expect(await rec.getAttribute('data-led-color')).toBe(current);
+    await page.clock.runFor(1);
+    expect(await rec.getAttribute('data-led-color')).toBe(next);
+    if (next === 'red') await expectRedRecordKey();
+    expect(await ring.getAttribute('data-indicator-pattern')).toBe('off');
+  }
+});
+
 async function openSetup(page: Page): Promise<void> {
   await page.locator('[data-panel-control="menu"]').click();
   await page.locator('[data-panel-control="page-next"]').click();
@@ -178,7 +254,27 @@ test('SETUP previews all five REC/PLAY colors locally, restores saved colors at 
   })).toBe(true);
   await rec.click();
   await expect(rec).toHaveAttribute('data-led-color', 'cyan');
-  await expect(ring).toHaveAttribute('data-indicator-pattern', 'tempo-blink');
+  await expect(ring).toHaveAttribute('data-indicator-pattern', 'measure-position');
+  await expect.poll(() => ring.locator('canvas').evaluate(element => {
+    const ctx = (element as HTMLCanvasElement).getContext('2d')!;
+    let bright = false;
+    let fadingSamples = 0;
+    for (let degrees = 126; degrees < 417; degrees += 2) {
+      const radians = degrees * Math.PI / 180;
+      const [red, green, blue] = ctx.getImageData(
+        Math.round(64 + 49 * Math.cos(radians)), Math.round(64 + 49 * Math.sin(radians)), 1, 1,
+      ).data;
+      const chroma = red! - Math.max(green!, blue!);
+      if (chroma > 140) { bright = true; fadingSamples = 0; }
+      else if (bright && chroma > 12 && chroma < 130) fadingSamples++;
+      else if (chroma <= 12) {
+        if (fadingSamples >= 4) return true;
+        bright = false;
+        fadingSamples = 0;
+      }
+    }
+    return false;
+  })).toBe(true);
   await stop.click();
   await expect(rec).toHaveAttribute('data-led-color', 'red');
   await expect(ring).toHaveAttribute('data-indicator-pattern', 'steady');

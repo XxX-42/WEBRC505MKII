@@ -503,6 +503,7 @@ export class BrowserAudioEngine implements IAudioEngine {
         // Initialize 5 tracks
         for (let i = 0; i < 5; i++) {
             const trackData = new Track(i + 1);
+            trackData.playLevel = 200;
             const track = new TrackAudio(this, trackData, i, this.trackStates, this.trackPositions, historyBudget, trackTransport);
             track.installSharedTrackFxRouting(this.sharedTrackFxInputBus, this.dryTrackFxMixBus, true);
             const bank = new BrowserTrackFxChain(this.context, () => this.ensureFxWorkletModule(), () => this.emitStatus(), () => trackTransport.bpm, () => trackTransport.quarterNotesPerMeasure, (trackId) => this.tracks[trackId - 1]?.playbackSourceOutput ?? null);

@@ -185,6 +185,8 @@ function setTrackFxParameter(group: string, key: string, value: number): void {
 
 <style scoped>
 .rc505-face {
+  --classic-passive-rim: linear-gradient(160deg,
+    rgb(204 222 241 / 70%), rgb(188 208 229 / 70%) 50%, rgb(165 182 208 / 70%));
   --face-light-x: 45%;
   --face-light-y: 26%;
   --face-sheen: radial-gradient(ellipse 85% 76% at var(--face-light-x) var(--face-light-y),

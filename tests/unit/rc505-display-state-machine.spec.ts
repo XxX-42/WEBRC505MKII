@@ -18,16 +18,17 @@ describe('RC-505 Classic LCD state machine', () => {
     expect(send(state, { type: 'EDITOR_PAGE_COUNT', count: 3 })).toBe(state);
   });
   it('clamps PLAY and MIXER paging at both ends', () => {
-    expect(RC505_MIXER_PAGES.map(page => page.id)).toEqual(['inputs', 'tracks', 'outputs', 'master']);
+    expect(RC505_MIXER_PAGES.map(page => page.id)).toEqual(['inputs', 'tracks', 'track-five', 'outputs', 'master']);
     expect(RC505_MIXER_PAGES[1]!.channels).toEqual(['TRACK1', 'TRACK2', 'TRACK3', 'TRACK4']);
+    expect(RC505_MIXER_PAGES[2]!.channels).toEqual(['TRACK5']);
     let state = createRc505DisplayState();
     state = send(state, { type: 'PAGE', direction: -1 });
     expect(state.view).toEqual({ kind: 'play', pageIndex: 0 });
 
     state = send(state, { type: 'ENTER' }, { type: 'PAGE', direction: 1 });
     expect(state.view).toEqual({ kind: 'mixer', pageIndex: 1 });
-    state = send(state, { type: 'PAGE', direction: 1 }, { type: 'PAGE', direction: 1 }, { type: 'PAGE', direction: 1 });
-    expect(state.view).toEqual({ kind: 'mixer', pageIndex: 3 });
+    state = send(state, { type: 'PAGE', direction: 1 }, { type: 'PAGE', direction: 1 }, { type: 'PAGE', direction: 1 }, { type: 'PAGE', direction: 1 });
+    expect(state.view).toEqual({ kind: 'mixer', pageIndex: 4 });
   });
 
   it('enters MIXER from PLAY, leaves MIXER ENTER in place, and exits to the saved PLAY index', () => {

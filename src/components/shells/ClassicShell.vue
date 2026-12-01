@@ -29,15 +29,24 @@
         </div>
       </div>
     </div>
+    <label class="clear-flash-slider">
+      <span>清轨闪烁间隔</span>
+      <input v-model.number="clearFlashStepMs" type="range" min="10" max="700" step="5"
+        :aria-valuetext="clearFlashStepMs + ' 毫秒／阶段'" data-testid="clear-flash-interval">
+      <output>{{ clearFlashStepMs }} ms／阶段</output>
+    </label>
   </section>
 </template>
 
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue';
+import { computed, nextTick, onBeforeUnmount, onMounted, provide, readonly, ref } from 'vue';
+import { classicClearFlashTiming, DEFAULT_CLEAR_FLASH_STEP_MS } from '../../ui/rc505/Rc505ClearFlashTiming';
 import Rc505Face from '../panel/Rc505Face.vue';
 
 const viewportRef = ref<HTMLElement | null>(null);
 const stageRef = ref<HTMLElement | null>(null);
+const clearFlashStepMs = ref(DEFAULT_CLEAR_FLASH_STEP_MS);
+provide(classicClearFlashTiming, readonly(clearFlashStepMs));
 const zoom = ref(0.8);
 const availableSize = ref({ width: 0, height: 0 });
 const faceplateInset = ref(24);
@@ -178,6 +187,19 @@ onBeforeUnmount(() => {
 }
 
 .classic-viewport:focus-visible { outline: 2px solid #6ec7ff; outline-offset: -3px; }
+.clear-flash-slider {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 9px;
+  flex: 0 0 auto;
+  min-height: 29px;
+  color: #e1e5ee;
+  font-size: 12px;
+  white-space: nowrap;
+}
+.clear-flash-slider input { width: clamp(58px, 22vw, 270px); margin: 0; accent-color: #b9d4ef; }
+.clear-flash-slider output { min-width: 86px; font-variant-numeric: tabular-nums; }
 .classic-fit { position: relative; overflow: clip; margin: var(--faceplate-gutter) auto; }
 .classic-stage { position: absolute; top: 0; left: 0; transform-origin: top left; }
 

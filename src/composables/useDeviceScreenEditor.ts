@@ -703,14 +703,18 @@ export function useDeviceScreenEditor(options: DeviceScreenEditorOptions = {}) {
   }
 
   function rhythmFields(): DeviceScreenField[][] {
-    const patternOptions = RHYTHM_PATTERN_CATALOG.map((pattern) => ({ label: `${pattern.globalIndex} · ${pattern.genre} / ${pattern.pattern}`, value: pattern.globalIndex }));
+    const selectedPattern = RHYTHM_PATTERN_CATALOG.find(pattern => pattern.globalIndex === rhythmUiState.patternIndex);
+    const matchingPatterns = classic && selectedPattern
+      ? RHYTHM_PATTERN_CATALOG.filter(pattern => pattern.genre === selectedPattern.genre)
+      : RHYTHM_PATTERN_CATALOG;
+    const patternOptions = matchingPatterns.map((pattern) => ({ label: `${pattern.globalIndex} · ${pattern.genre} / ${pattern.pattern}`, value: pattern.globalIndex }));
     const kitOptions = DRUM_KIT_CATALOG.map((kit) => ({ label: `${kit.index} · ${kit.officialName}`, value: kit.index }));
     const base: DeviceScreenField[] = [
       makeNumberField('bpm', 'TEMPO', Transport.getInstance().bpm, (value) => { Transport.getInstance().setBpm(Math.max(40, Math.min(300, Math.round(value)))); }, { min: 40, max: 300, step: 1, disabled: rhythm.disabled.value, reason: rhythm.message.value }),
       makeNumberField('volume', 'VOLUME', rhythm.volume.value, async (value) => { rhythm.volume.value = Math.max(0, Math.min(100, value)); await rhythm.updateVolume(); }, { min: 0, max: 100, step: 1, disabled: rhythm.disabled.value, reason: rhythm.message.value }),
       makeEnumField('pattern', 'PATTERN', rhythmUiState.patternIndex, patternOptions, (value) => { void rhythm.updateSelection({ patternIndex: value }); }, {
         disabled: rhythm.disabled.value, reason: rhythm.message.value,
-        ...(classic ? { shortValue: RHYTHM_PATTERN_CATALOG.find(pattern => pattern.globalIndex === rhythmUiState.patternIndex)?.pattern ?? '--' } : {}),
+        ...(classic ? { shortValue: selectedPattern?.pattern ?? '--' } : {}),
       }),
       makeEnumField('kit', 'KIT', rhythmUiState.kitIndex, kitOptions, (value) => { void rhythm.updateSelection({ kitIndex: value }); }, {
         disabled: rhythm.disabled.value, reason: rhythm.message.value,
@@ -722,7 +726,30 @@ export function useDeviceScreenEditor(options: DeviceScreenEditorOptions = {}) {
       makeEnumField('quantize', 'QUANTIZE', RHYTHM_QUANTIZE_GRIDS.indexOf(rhythmUiState.quantizeGrid), fieldOptions(RHYTHM_QUANTIZE_GRIDS), (value) => { void rhythm.updateSelection({ quantizeGrid: RHYTHM_QUANTIZE_GRIDS[value] ?? '1/16' }); }, { disabled: rhythm.disabled.value, reason: rhythm.message.value }),
       makeActionField('play-stop', rhythm.isPlaying.value ? 'STOP RHYTHM' : 'START RHYTHM', async () => { await rhythm.toggleRhythm(); }, { disabled: rhythm.disabled.value || rhythm.pending.value, reason: rhythm.message.value }),
     ];
-    return chunks(base);
+    if (!classic) return chunks(base);
+
+    const genres = Array.from(new Set(RHYTHM_PATTERN_CATALOG.map(pattern => pattern.genre)));
+    const availability = { disabled: rhythm.disabled.value, reason: rhythm.message.value };
+    const genre = makeEnumField('genre', 'GENRE', selectedPattern ? genres.indexOf(selectedPattern.genre) : -1, fieldOptions(genres), (value) => {
+      const firstPattern = RHYTHM_PATTERN_CATALOG.find(pattern => pattern.genre === genres[value]);
+      if (firstPattern) void rhythm.updateSelection({ patternIndex: firstPattern.globalIndex });
+    }, availability);
+    const unsupported = (key: string, label: string, value = '--') =>
+      makeEnumField(key, label, 0, [{ label: value, value: 0 }], () => {}, {
+        disabled: true, reason: 'This rhythm parameter is unavailable in the current engine.',
+      });
+    const firstPage = [genre, ...['pattern', 'variation', 'kit'].map(key => {
+      const field = base.find(item => item.key === key)!;
+      return key === 'variation' ? { ...field, shortLabel: 'VARI-\nATION' } : field;
+    })];
+    return [
+      firstPage,
+      [unsupported('rhythm-beat', 'BEAT', Transport.getInstance().timeSignature.join('/')),
+        unsupported('rhythm-start-trigger', 'START TRIG'), unsupported('rhythm-stop-trigger', 'STOP TRIG'),
+        unsupported('rhythm-intro-rec', 'INTRO REC')],
+      [unsupported('rhythm-intro-play', 'INTRO PLAY'), unsupported('rhythm-ending', 'ENDING'),
+        unsupported('rhythm-fill', 'FILL'), unsupported('rhythm-variation-change', 'VARI CHANGE')],
+    ];
   }
 
   function trackFields(): DeviceScreenField[][] {
@@ -743,7 +770,7 @@ export function useDeviceScreenEditor(options: DeviceScreenEditorOptions = {}) {
     const bounceTarget = currentTrackId.value;
     const bounceBusy = bounceSettingsBusy();
     const fields: DeviceScreenField[] = [
-      makeNumberField('track-level', 'TRACK LEVEL', controller.playLevel.value, (value) => controller.handleLevelChange(value), { min: 0, max: 200, step: 1, encoderValue: controller.levelTarget.value, disabled: !controller.levelControlEnabled.value, reason: controller.trackLevelUnavailableReason.value }),
+      makeNumberField('track-level', classic ? 'PLAY LEVEL' : 'TRACK LEVEL', controller.playLevel.value, (value) => controller.handleLevelChange(value), { min: 0, max: 200, step: 1, encoderValue: controller.levelTarget.value, disabled: !controller.levelControlEnabled.value, reason: controller.trackLevelUnavailableReason.value }),
       makeBooleanField('track-reverse', 'REVERSE', engine.getMode() === 'native'
         ? engine.getNativeReverse?.(currentTrackId.value) === true : audioTrack?.isReverse === true, async (enabled) => {
         if (!audioTrack || currentTrackId.value !== bounceTarget) throw new Error('Track changed; select it again.');
@@ -897,7 +924,36 @@ export function useDeviceScreenEditor(options: DeviceScreenEditorOptions = {}) {
         ? oneShotUnavailable ? 'This Native bridge does not provide callback-acknowledged 1SHOT.'
           : nativeOneShotBusy ? 'Stop the track before changing 1SHOT.' : ''
         : oneShotBusy ? 'Stop the track before changing 1SHOT.' : '' }));
-    return chunks(classic ? fields.filter((field) => ['track-level', 'track-reverse', 'track-fx-apply', 'track-pan', 'track-dub-mode', 'track-bounce-in', 'track-loop-sync', 'track-one-shot'].includes(field.key)) : fields);
+    if (!classic) return chunks(fields);
+    const setting = (id: string, label: string, readback?: string): DeviceScreenField => {
+      const key = 'track-' + id;
+      const field = fields.find(item => item.key === key)
+        ?? makeEnumField(key, label, 0, [{ value: 0, label: readback ?? '--' }], () => {}, {
+          disabled: true, reason: 'The current audio runtime does not expose this RC-505 track control.',
+        });
+      switch (id) {
+        case 'start-mode':
+        case 'stop-mode':
+          return readback === 'IMMEDIATE' ? { ...field, shortValue: 'IMME-\nDIATE' } : field;
+        case 'tempo-sync': return { ...field, shortLabel: 'TEMPO\nSYNC SW' };
+        case 'loop-sync': return { ...field, shortLabel: 'LOOP\nSYNC SW' };
+        case 'loop-sync-mode': return { ...field, shortLabel: 'SYNC\nMODE' };
+        default: return field;
+      }
+    };
+    const browserSettings = engine.getMode() === 'browser' ? audioTrack?.track : undefined;
+    const measure = browserSettings?.measure;
+    return [
+      [setting('reverse', 'REVERSE'), setting('one-shot', '1SHOT'), setting('pan', 'PAN'), setting('level', 'PLAY LEVEL')],
+      [setting('start-mode', 'START MODE', browserSettings?.startMode), setting('stop-mode', 'STOP MODE', browserSettings?.stopMode),
+        setting('dub-mode', 'DUB MODE'), setting('fx-apply', 'FX')],
+      [setting('play-mode', 'PLAY MODE'), setting('measure', 'MEASURE', measure?.type === 'NOTE' ? String(measure.value) : measure?.type),
+        setting('loop-sync', 'LOOP SYNC SW'), setting('loop-sync-mode', 'LOOP SYNC MODE')],
+      [setting('tempo-sync', 'TEMPO SYNC SW', browserSettings?.tempoSyncSw), setting('tempo-sync-mode', 'MODE'),
+        setting('tempo-sync-speed', 'SPEED'), setting('bounce-in', 'BOUNCE IN')],
+      [setting('input-mic1', 'MIC 1'), setting('input-mic2', 'MIC 2'), setting('input-inst1-l', 'INST1 L'),
+        setting('input-inst1-r', 'INST1 R'), setting('input-inst2', 'INST2'), setting('input-rhythm', 'RHYTHM')],
+    ];
   }
 
   function deviceOptions(devices: readonly AudioDeviceInfo[]): DeviceScreenOption[] {

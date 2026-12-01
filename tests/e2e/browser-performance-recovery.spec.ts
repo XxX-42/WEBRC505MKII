@@ -22,7 +22,11 @@ test('a closed Browser graph retains the rendered rhythm take across recovery an
     const { AudioEngine } = await import(path);
     await AudioEngine.getInstance().startPerformanceRecording();
   });
-  await page.locator('[data-panel-control="rhythm-start"]').click();
+  const rhythm = page.locator('[data-panel-control="rhythm-start"]');
+  await rhythm.click();
+  await expect(rhythm).toHaveAttribute('data-rhythm-state', 'standby');
+  await rhythm.click();
+  await expect(rhythm).toHaveAttribute('data-rhythm-state', 'playing');
   const readStatus = () => page.evaluate(async () => {
     const path = '/src/audio/AudioEngine.ts';
     return (await import(path)).AudioEngine.getInstance().getPerformanceRecordingStatus();

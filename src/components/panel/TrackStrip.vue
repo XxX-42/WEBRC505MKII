@@ -106,16 +106,17 @@
     <div class="main-button-column">
       <div class="halo-wrapper">
         <LoopHalo :track-id="trackId" appearance="classic" :indicator-mode="loopIndicatorMode"
-          :status="preview || (audioReady && trackAvailable) ? displayedTrackState : null" :has-phrase="hasDisplayedPhrase === true"
+          :status="indicatorState" :has-phrase="hasDisplayedPhrase === true"
           :read-position="readLoopIndicatorPosition" :level="loopIndicatorLevel"
-          :read-level="preview ? readPreviewLoopLevel : undefined" :simulated="preview" class="halo-layer" />
+          :read-level="preview ? readPreviewLoopLevel : undefined"
+          :simulated="preview" class="halo-layer" />
         <HardwareButton
           shape="circle"
           size="lg"
-          :led-color="resolvedControls.record.ledColor"
-          :led-on="resolvedControls.record.ledOn"
-          :led-blink-period-ms="resolvedControls.record.ledBlinkPeriodMs ?? 0"
-          :data-led-blink-period-ms="resolvedControls.record.ledBlinkPeriodMs ?? 0"
+          :led-color="recordLed.ledColor"
+          :led-on="recordLed.ledOn"
+          :led-blink-period-ms="recordLed.ledBlinkPeriodMs ?? 0"
+          :data-led-blink-period-ms="recordLed.ledBlinkPeriodMs ?? 0"
           :disabled="!preview && !resolvedControls.record.enabled"
           :busy="recordOperationBusy"
           :disabled-reason="resolvedControls.record.unavailableReason || recordActionDisabledReason"
@@ -125,7 +126,7 @@
           label="▶ / ●"
           data-panel-control="record-play"
           data-hardware-control="button"
-          :class="{ 'rec-play-pointer-focus': recPlayPointerFocus }"
+          :class="{ 'rec-play-pointer-focus': recPlayPointerFocus, 'clear-flashing': clearFeedback !== null }"
           @pointerdown.capture="recPlayPointerFocus = true"
           @keydown.capture="recPlayPointerFocus = false"
           @blur="recPlayPointerFocus = false"
@@ -154,7 +155,7 @@
 
 <script setup lang="ts">
 import { assertTrackFxApplyConfirmed } from '../../audio/TrackFxApplyStatus';
-import { computed, onMounted, onUnmounted, ref, watch } from 'vue';
+import { computed, inject, onMounted, onUnmounted, ref, shallowRef, watch } from 'vue';
 import { registerDeviceTrackController } from '../../composables/deviceTrackControllers';
 import { AudioEngine } from '../../audio/AudioEngine';
 import { TrackState } from '../../core/types';
@@ -164,6 +165,7 @@ import { useRc505Memory } from '../../composables/useRc505Memory';
 import { latestMixerWrites } from '../../composables/latestMixerWrites';
 import { useClassicPanelLoopIndicator, useClassicPanelLoopStatusColors, useClassicPanelPreview } from '../../composables/useClassicPanelPreview';
 import { resolveRc505TrackControls } from '../../ui/rc505/Rc505ControlStateResolver';
+import { classicClearFlashTiming, DEFAULT_CLEAR_FLASH_STEP_MS } from '../../ui/rc505/Rc505ClearFlashTiming';
 import { useTrackStripState } from '../../composables/useTrackStripState';
 import HardwareButton from '../ui/HardwareButton.vue';
 import HardwareFader from '../ui/HardwareFader.vue';
@@ -233,7 +235,14 @@ const {
 } = trackController;
 
 function handleStopDoubleClick(): void {
-  if (!stopPressActive.value && resolvedControls.value.stop.enabled) trackController.clearTrackFromStop();
+  if (stopPressActive.value || !resolvedControls.value.stop.enabled) return;
+  const id = Symbol();
+  trackController.clearTrackFromStop({
+    start: () => playClearFeedback(id),
+    cancel: () => {
+      if (clearFeedback.value?.id === id) cancelClearFeedback();
+    },
+  });
 }
 
 function handleStopClick(event: MouseEvent): void {
@@ -255,13 +264,13 @@ function readLoopIndicatorPosition() {
   if (props.preview) return panelPreview.readPosition(props.trackId, measureOnly);
   return measureOnly ? audioEngine.getTrackPlaybackMeasurePosition(props.trackId) : audioEngine.getTrackPlaybackProgress(props.trackId);
 }
-const readPreviewLoopLevel = () => panelPreview.readLevel(props.trackId);
 const loopIndicatorLevel = computed(() => {
   runtimeRevision.value;
   if (props.preview || loopIndicatorMode.value !== 'LEVEL') return null;
   const meter = audioEngine.getTrackMeter(props.trackId);
   return meter.available && Number.isFinite(meter.peak) ? Math.max(0, Math.min(1, meter.peak)) : null;
 });
+const readPreviewLoopLevel = () => panelPreview.readLevel(props.trackId);
 const captureWarmupBlocksAction = computed(() => {
   audioStatusRevision.value;
   const status = audioEngine.getUiStatus();
@@ -312,14 +321,61 @@ function resolveControls(operationPending: boolean) {
   });
 }
 const resolvedControls = computed(() => resolveControls(controlOperationPending.value || semanticMemory.state.busy));
+const configuredClearFlashStep = inject(classicClearFlashTiming, null);
+const clearFlashStepMs = computed(() => configuredClearFlashStep?.value ?? DEFAULT_CLEAR_FLASH_STEP_MS);
+const clearFeedback = shallowRef<{ id: symbol; phase: number; phaseStartedAt: number } | null>(null);
+let clearFeedbackTimer: number | null = null;
+
+const indicatorState = computed(() => {
+  if (clearFeedback.value) return TrackState.EMPTY;
+  return props.preview || (audioReady.value && trackAvailable.value) ? displayedTrackState.value : null;
+});
+const recordLed = computed(() => {
+  const feedback = clearFeedback.value;
+  if (!feedback) return resolvedControls.value.record;
+  const flashOn = feedback.phase === 1;
+  return { ledColor: flashOn ? 'red' : 'off', ledOn: flashOn, ledBlinkPeriodMs: 0 } as const;
+});
+
+function cancelClearFeedback(): void {
+  if (clearFeedbackTimer !== null) window.clearTimeout(clearFeedbackTimer);
+  clearFeedbackTimer = null;
+  clearFeedback.value = null;
+}
+
+function playClearFeedback(id: symbol): void {
+  cancelClearFeedback();
+  clearFeedback.value = { id, phase: 0, phaseStartedAt: performance.now() };
+  scheduleClearFlashPhase();
+}
+
+function scheduleClearFlashPhase(): void {
+  const feedback = clearFeedback.value;
+  if (!feedback) return;
+  if (clearFeedbackTimer !== null) window.clearTimeout(clearFeedbackTimer);
+  const elapsed = performance.now() - feedback.phaseStartedAt;
+  clearFeedbackTimer = window.setTimeout(() => {
+    if (feedback.phase === 2) {
+      cancelClearFeedback();
+    } else {
+      clearFeedback.value = { ...feedback, phase: feedback.phase + 1, phaseStartedAt: performance.now() };
+      scheduleClearFlashPhase();
+    }
+  }, Math.max(0, clearFlashStepMs.value - elapsed));
+}
+
+watch(clearFlashStepMs, scheduleClearFlashPhase, { flush: 'sync' });
+
 const controlsWithoutOperation = computed(() => resolveControls(semanticMemory.state.busy));
 const recordOperationBusy = computed(() => controlOperationPending.value && !resolvedControls.value.record.enabled && controlsWithoutOperation.value.record.enabled);
 const stopOperationBusy = computed(() => controlOperationPending.value && !resolvedControls.value.stop.enabled && controlsWithoutOperation.value.stop.enabled);
 const trackFxDisabledReason = computed(() => resolvedControls.value.fx.unavailableReason);
 watch(() => resolvedControls.value.stop.enabled, (enabled) => { if (!enabled && !props.preview) cancelStopPress(); }, { flush: 'sync' });
 watch([() => props.preview, undoLayer, displayedTrackState], () => cancelStopPress(), { flush: 'sync' });
+watch([() => props.preview, undoLayer, () => semanticMemory.state.busy], cancelClearFeedback);
 async function handleTrackRecPlay(): Promise<void> {
   if (!resolvedControls.value.record.enabled) return;
+  cancelClearFeedback();
   if (props.preview) { panelPreview.pressRecord(props.trackId); return; }
   if (!undoLayer.value) { handleRecPlay(); return; }
   controlOperationPending.value = true;
@@ -362,9 +418,13 @@ function openTrackEditor(): void {
     if (!props.preview) void performMark('set');
     return;
   }
+  const sameTrack = device.currentTrackId.value === props.trackId;
   handleTrackSelect();
-  device.classicDispatch({ type: 'OPEN_EDITOR', target: 'track', category: 'track' });
-  device.openSelectedTrack();
+  const { view } = device.classicDispatch({ type: 'TRACK_EDIT', sameTrack });
+  if (view.kind === 'editor' && view.target === 'track') {
+    if (device.state.page !== 'track') device.openPage('track');
+    device.setEditorPageIndex(view.pageIndex);
+  }
 }
 
 watch([trackDrawerOpen, isHqExporting, hqExportError, livePitchError], ([open, exporting, exportError, pitchError]) => {
@@ -385,7 +445,7 @@ onMounted(() => {
   unregisterTrackController = registerDeviceTrackController(props.trackId, trackController);
   unsubscribeAudioStatus = audioEngine.onStatusChange(() => { audioStatusRevision.value += 1; });
 });
-onUnmounted(() => { unsubscribeAudioStatus?.(); unregisterTrackController?.(); });
+onUnmounted(() => { cancelClearFeedback(); unsubscribeAudioStatus?.(); unregisterTrackController?.(); });
 
 const stateLabel = computed(() => {
   switch (displayedTrackState.value) {
@@ -411,6 +471,7 @@ const stateLabel = computed(() => {
 
 <style scoped>
 .track-strip {
+  --classic-track-red: #ff3333;
   --track-button-axis: 74px;
   --track-function-width: 88px;
   box-sizing: border-box;
@@ -981,7 +1042,7 @@ const stateLabel = computed(() => {
 .track-button-stack > :deep([data-track-control="fx"]),
 .track-button-stack > :deep([data-track-control="select"]) { border-radius: 22px !important; background: linear-gradient(#35363c,#17181d) !important; }
 .clear-note { top: 179px; left: calc(var(--track-button-axis) - 40px); font-size: 10px; letter-spacing: 0; }
-.track-button-stack > .stop-disc { top: 200px; left: calc(var(--track-button-axis) - 42px); width: 84px; height: 84px; border-width: 7px; }
+.track-button-stack > .stop-disc { top: 202px; left: calc(var(--track-button-axis) - 40px); width: 80px; height: 80px; border-width: 6px; }
 .stop-disc .stop-square { width: 17px; height: 17px; background: #aebfd7; }
 .slider-column { top: 29px; left: 166px; width: 73px; height: 248px; background: linear-gradient(90deg,#292b30,#08090b 15% 85%,#34363c); border-top: 6px solid #0a0b0d; border-bottom: 9px solid #33353b; }
 :deep(.slider-column .hardware-fader) { height: 233px; min-height: 233px; }
@@ -997,8 +1058,8 @@ const stateLabel = computed(() => {
 .track-strip:first-child .track-strip-header { margin-left: 13px; }
 
 .halo-wrapper > :deep([data-panel-control="record-play"][data-led-color="red"]) {
-  --record-ink: #fbd0d8;
-  --record-glow: #e63858;
+  --record-ink: var(--classic-track-red);
+  --record-glow: var(--classic-track-red);
 }
 .halo-wrapper > :deep([data-panel-control="record-play"][data-led-color="green"]) {
   --record-ink: #b0fce0;
@@ -1028,6 +1089,7 @@ const stateLabel = computed(() => {
   inset: 7px;
   border-width: 5px;
 }
+.halo-wrapper > :deep(.clear-flashing .led-ring) { transition: none; }
 .halo-wrapper > :deep([data-panel-control="record-play"][data-led-on="true"] .led-ring) {
   border-color: var(--record-ink, #d3d7df);
   box-shadow: 0 0 3px 1px color-mix(in srgb, var(--record-glow, #8d96a3) 65%, transparent),
@@ -1039,8 +1101,8 @@ const stateLabel = computed(() => {
 .track-button-stack > :deep(.track-function-button.hardware-button.is-selected:not(:focus-visible)) { outline: none; }
 .track-button-stack > :deep(.track-function-button.hardware-button:focus-visible) { outline-offset: -4px; }
 .track-button-stack > :deep(.track-function-button[data-led-color="red"]) {
-  --track-lens-core: #ffc1cf;
-  --track-lens-glow: #e83754;
+  --track-lens-core: var(--classic-track-red);
+  --track-lens-glow: var(--classic-track-red);
 }
 .track-button-stack > :deep(.track-function-button[data-led-color="green"]) {
   --track-lens-core: #aafde0;
@@ -1048,14 +1110,21 @@ const stateLabel = computed(() => {
 }
 .track-button-stack > :deep(.track-function-button .led-dot) {
   position: absolute; inset: 2px; width: auto; height: auto; margin: 0;
-  border: 4px solid #a0aaba; border-radius: inherit;
+  border-radius: inherit;
   background: transparent; box-shadow: inset 0 0 1px #15161b; pointer-events: none;
+}
+.track-button-stack > :deep(.track-function-button[data-led-on="false"] .led-dot) {
+  padding: 4px;
+  background: var(--classic-passive-rim);
+  mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
+  mask-composite: exclude;
 }
 .track-button-stack > :deep(.track-function-button[data-led-on="true"] .led-dot) {
   border: 5px solid var(--track-lens-core, #d0d8e4);
   box-shadow: 0 0 3px 1px color-mix(in srgb, var(--track-lens-glow, #9ca6b4) 65%, transparent),
     0 0 8px color-mix(in srgb, var(--track-lens-glow, #9ca6b4) 32%, transparent);
 }
+.track-button-stack > :deep([data-track-control="select"][data-led-on="true"] .led-dot) { border-width: 7px; }
 .track-button-stack > :deep(.track-function-button .button-label) {
   position: relative; z-index: 1; font-size: 15px; letter-spacing: .09em;
   color: #d6d9de;

@@ -147,7 +147,7 @@ test('PLAY FX and MIXER remain their existing layouts', async ({ page }) => {
     }
     if (index + 1 < RC505_MIXER_PAGES.length) await nextPage(page).click();
   }
-  expect(RC505_MIXER_PAGES.map((item) => item.id)).toEqual(['inputs', 'tracks', 'outputs', 'master']);
+  expect(RC505_MIXER_PAGES.map((item) => item.id)).toEqual(['inputs', 'tracks', 'track-five', 'outputs', 'master']);
   expect(RC505_MIXER_PAGES[1]!.channels).toEqual(['TRACK1', 'TRACK2', 'TRACK3', 'TRACK4']);
   await exit(page).click();
 });
@@ -211,6 +211,7 @@ test('long enum values keep their full accessible detail inside the compact LCD'
   await page.goto('/?audio=browser&ui=classic');
   await startBrowserAudio(page);
   await page.getByTestId('rhythm-edit-button').click();
+  await selectLcdEnum(page, 'genre', 'USER');
   await selectLcdEnum(page, 'pattern', '240');
   const field = await findLcdField(page, 'pattern');
   const input = field.getByTestId('lcd-field-pattern');

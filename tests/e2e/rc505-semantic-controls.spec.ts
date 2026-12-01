@@ -92,7 +92,7 @@ test('Classic WRITE chord, NAME and encoder recall preserve real stereo PCM and 
   expect(await playLevel()).toBe(23);
   await requestRecall();
   await lcd(page).getByTestId('lcd-field-project-discard').click();
-  await expect.poll(playLevel).toBe(100);
+  await expect.poll(playLevel).toBe(200);
   await expect(lcd(page)).toContainText('PROJECT LOADED');
   await button(page, 'exit').click();
   await expect(lcd(page)).toContainText('SAVED');
@@ -106,7 +106,7 @@ test('Classic WRITE chord, NAME and encoder recall preserve real stereo PCM and 
     return { left: pcm.channelData[0][0], right: pcm.channelData[1][0], level: facade.tracks[0].track.playLevel,
       recoveryLevel: recovery.extensions.WEBRC.browserMemory.tracks[0].settings.playLevel };
   });
-  expect(result).toEqual({ left: .25, right: -.5, level: 100, recoveryLevel: 23 });
+  expect(result).toEqual({ left: .25, right: -.5, level: 200, recoveryLevel: 23 });
 });
 
 test('MOMENT pointer, keyboard, cancel, capture loss and blur all release the original FX', async ({ page }) => {

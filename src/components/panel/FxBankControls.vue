@@ -416,10 +416,10 @@ onUnmounted(() => { cancelAll(); controls.setFxBusy(props.location, false); wind
 .bank-actions :deep(.fx-edit-button) {
   position: absolute;
   z-index: 4;
-  top: 109px;
-  width: 38px !important;
-  min-width: 38px !important;
-  height: 38px !important;
+  top: 106px;
+  width: 44px !important;
+  min-width: 44px !important;
+  height: 44px !important;
   padding: 0 !important;
   border-radius: 50% !important;
 }
@@ -436,8 +436,8 @@ onUnmounted(() => { cancelAll(); controls.setFxBusy(props.location, false); wind
 
 .fx-bank-input :deep(.hardware-knob-wrapper.fx-bank-knob) { left: 70px; }
 .fx-bank-track :deep(.hardware-knob-wrapper.fx-bank-knob) { left: 145px; }
-.fx-bank-input .bank-actions :deep(.fx-edit-button) { left: 261px; }
-.fx-bank-track .bank-actions :deep(.fx-edit-button) { top: 107px; left: 58px; }
+.fx-bank-input .bank-actions :deep(.fx-edit-button) { left: 258px; }
+.fx-bank-track .bank-actions :deep(.fx-edit-button) { top: 104px; left: 55px; }
 .fx-bank-track .fx-slot-row :deep(.fx-slot-button:nth-of-type(1)) { left: 59px; }
 .fx-bank-track .fx-slot-row :deep(.fx-slot-button:nth-of-type(2)) { left: 129px; }
 .fx-bank-track .fx-slot-row :deep(.fx-slot-button:nth-of-type(3)) { left: 199px; }
@@ -496,7 +496,7 @@ onUnmounted(() => { cancelAll(); controls.setFxBusy(props.location, false); wind
 
 /* Passive ring and printing; edit handlers and LED-off contract are retained. */
 .bank-actions :deep(.fx-edit-button) { border: 4px solid #bcc8d9; background: #23262e; box-shadow: 0 0 0 3px #090c11,inset 0 0 0 2px #0b0e14; }
-.bank-actions :deep(.fx-edit-button .button-label) { position: absolute; top: -46px; border: 1px solid #c7ccd5; border-radius: 9px; padding: 0 8px; font-size: 12px; line-height: 15px; }
+.bank-actions :deep(.fx-edit-button .button-label) { position: absolute; top: -43px; border: 1px solid #c7ccd5; border-radius: 9px; padding: 0 8px; font-size: 12px; line-height: 15px; }
 .bank-actions :deep(.fx-edit-button .led-dot) { display: none; }
 .fx-edit-hold { position: absolute; z-index: 4; top: 87px; width: 100px; text-align: center; color: #d6dce5; font: 8px/10px Arial,sans-serif; pointer-events: none; }
 .fx-bank-input .fx-edit-hold { left: 230px; }

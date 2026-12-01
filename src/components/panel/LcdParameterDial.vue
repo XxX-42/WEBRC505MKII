@@ -15,8 +15,10 @@ const silhouette = 'M10 0 h12 v2 h4 v2 h2 v4 h2 v16 h-2 v4 h-2 v2 h-4 v2 H10 v-2
   <svg class="lcd-parameter-dial" viewBox="0 0 32 32" aria-hidden="true" shape-rendering="crispEdges"
     :data-normalized="bounded" :data-angle="angle">
     <defs><mask :id="maskId"><path :d="silhouette" fill="white" /><path d="M15 5h2v12h-2z" fill="black" :transform="`rotate(${angle} 16 16)`" /></mask></defs>
-    <path :d="silhouette" fill="currentColor" :mask="`url(#${maskId})`" />
-    <path d="M0 28h2v2H0z M30 28h2v2h-2z" fill="currentColor" />
+    <g transform="translate(2.5 1.5) scale(.84)">
+      <path :d="silhouette" fill="currentColor" :mask="`url(#${maskId})`" />
+      <path d="M-2 31h3v3H-2z M31 31h3v3h-3z" fill="currentColor" />
+    </g>
   </svg>
 </template>
 

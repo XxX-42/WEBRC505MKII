@@ -13,7 +13,7 @@ export type Rc505LoopStatusState = 'rec' | 'play' | 'dub' | 'stop' | 'blank';
 export type Rc505LoopStatusColor = typeof RC505_LOOP_STATUS_PALETTE[number]['color'];
 export type Rc505LoopStatusColors = Readonly<Record<Rc505LoopStatusState, Rc505LoopStatusColor>>;
 export const DEFAULT_RC505_LOOP_STATUS_COLORS: Rc505LoopStatusColors = {
-  rec: 'red', play: 'green', dub: 'yellow', stop: 'off', blank: 'off',
+  rec: 'red', play: 'green', dub: 'yellow', stop: 'red', blank: 'off',
 };
 
 export type Rc505ControlLayer = 'NORMAL' | 'UNDO_REDO';

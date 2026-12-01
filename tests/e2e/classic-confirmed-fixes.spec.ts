@@ -25,6 +25,106 @@ test('TAP exposes tempo on encoder four, including decimals, and EXIT restores t
   await expect(screen(page).locator('[data-classic-root="menu"]')).toBeVisible();
 });
 
+test('TAP keeps flashing after the framed tempo popup returns to the original page', async ({ page }) => {
+  await page.clock.install();
+  await page.goto('/?audio=browser&ui=classic');
+  for (let index = 0; index < 6; index += 1) await control(page, 'page-next').evaluate(el => el.click());
+  await expect(screen(page)).toHaveAttribute('data-classic-screen', 'track-fx');
+  const tap = control(page, 'tap-tempo');
+  const popup = page.getByTestId('tempo-screen');
+  const now = await page.evaluate(() => Date.now());
+  await page.clock.pauseAt(new Date(now + 3000));
+  await tap.evaluate(el => el.click());
+  await page.clock.runFor(455);
+  await tap.evaluate(el => el.click());
+  await expect(popup).toContainText('131.9');
+  await expect(tap).toHaveAttribute('data-led-color', 'red');
+  const rim = tap.locator('.led-dot');
+  await expect(rim).toHaveCSS('visibility', 'visible');
+  await expect(rim).toHaveCSS('transition-duration', '0s');
+  const rimBounds = await rim.boundingBox();
+  await page.clock.runFor(100);
+  await expect(rim).toHaveCSS('visibility', 'hidden');
+  expect(await rim.boundingBox()).toEqual(rimBounds);
+  await page.clock.runFor(356);
+  await expect(tap).toHaveAttribute('data-led-color', 'green');
+  await page.clock.fastForward(4444);
+  expect(await popup.count()).toBe(1);
+  await page.clock.runFor(115);
+  expect(await popup.count()).toBe(0);
+  await expect(screen(page)).toHaveAttribute('data-classic-screen', 'track-fx');
+  await expect(tap).toHaveAttribute('data-led-color', 'green');
+});
+
+test('Classic rhythm advances from off to beat-flashing standby, steady playback and off', async ({ page }) => {
+  await page.goto('/?audio=browser&ui=classic');
+  await startBrowserAudio(page);
+  const rhythm = control(page, 'rhythm-start');
+  await expect(rhythm).toHaveAttribute('data-rhythm-state', 'off');
+  await rhythm.click();
+  await expect(rhythm).toHaveAttribute('data-rhythm-state', 'standby');
+  await expect(rhythm).toHaveAttribute('data-led-on', 'true');
+  await expect(rhythm).toHaveAttribute('data-led-on', 'false');
+  await rhythm.click();
+  await expect(rhythm).toHaveAttribute('data-rhythm-state', 'playing');
+  await expect(rhythm).toHaveAttribute('data-led-on', 'true');
+  await rhythm.click();
+  await expect(rhythm).toHaveAttribute('data-rhythm-state', 'off');
+  await expect(rhythm).toHaveAttribute('data-led-on', 'false');
+  await rhythm.click();
+  await expect(rhythm).toHaveAttribute('data-rhythm-state', 'standby');
+  await page.locator('.track-strip').first().locator('[data-panel-control="record-play"]').click();
+  await expect(rhythm).toHaveAttribute('data-rhythm-state', 'playing');
+});
+
+test('TRACK cycles five pages and LOOP switches tracks without leaving the editor', async ({ page }) => {
+  await page.goto('/?audio=browser&ui=classic');
+  const tracks = page.locator('.track-strip [data-track-control="select"]');
+  await expect(tracks).toHaveCount(5);
+  const track3 = tracks.nth(2);
+  const readKeys = () => screen(page).locator('[data-field-key]').evaluateAll(items => items.map(item => item.getAttribute('data-field-key')));
+  await control(page, 'loop').click();
+  const pages = [
+    ['track-reverse', 'track-one-shot', 'track-pan', 'track-level'],
+    ['track-start-mode', 'track-stop-mode', 'track-dub-mode', 'track-fx-apply'],
+    ['track-play-mode', 'track-measure', 'track-loop-sync', 'track-loop-sync-mode'],
+    ['track-tempo-sync', 'track-tempo-sync-mode', 'track-tempo-sync-speed', 'track-bounce-in'],
+    ['track-input-mic1', 'track-input-mic2', 'track-input-inst1-l', 'track-input-inst1-r', 'track-input-inst2', 'track-input-rhythm'],
+  ];
+  for (const keys of pages) {
+    await track3.click();
+    await expect.poll(readKeys).toEqual(keys);
+  }
+  await control(page, 'page-next').click();
+  await expect.poll(readKeys).toEqual(pages[4]);
+  await track3.click();
+  await expect.poll(readKeys).toEqual(pages[0]);
+  for (const id of [4, 5, 1, 2, 3]) {
+    await control(page, 'loop').click();
+    await expect(screen(page).locator('.lcd-row.top')).toContainText('TRACK ' + id);
+    await expect.poll(readKeys).toEqual(pages[0]);
+  }
+  await control(page, 'exit').click();
+  await expect(screen(page)).toHaveAttribute('data-classic-screen', 'loop-root');
+  await expect(screen(page).locator('[data-root-item="track"]')).toContainText('TRK3');
+});
+
+test('RHYTHM EDIT advances the three hardware pages and EXIT returns to Play', async ({ page }) => {
+  await page.goto('/?audio=browser&ui=classic');
+  const edit = control(page, 'rhythm-edit');
+  const readKeys = () => screen(page).locator('[data-field-key]').evaluateAll(items => items.map(item => item.getAttribute('data-field-key')));
+  await edit.evaluate(el => el.click());
+  await expect.poll(readKeys).toEqual(['genre', 'pattern', 'variation', 'kit']);
+  await edit.evaluate(el => el.click());
+  await expect.poll(readKeys).toEqual(['rhythm-beat', 'rhythm-start-trigger', 'rhythm-stop-trigger', 'rhythm-intro-rec']);
+  await edit.evaluate(el => el.click());
+  await expect.poll(readKeys).toEqual(['rhythm-intro-play', 'rhythm-ending', 'rhythm-fill', 'rhythm-variation-change']);
+  await edit.evaluate(el => el.click());
+  await expect.poll(readKeys).toEqual(['genre', 'pattern', 'variation', 'kit']);
+  await control(page, 'exit').evaluate(el => el.click());
+  await expect(screen(page)).toHaveAttribute('data-classic-screen', 'memory-number');
+});
+
 test('NAME encoders edit character, case, cursor, delete and insert without replacing other fields', async ({ page }) => {
   await page.goto('/?audio=browser&ui=classic');
   await startBrowserAudio(page);
@@ -114,7 +214,7 @@ test('Classic preview accepts input and opens LCD pages without changing audio o
   await expect(ring).toHaveAttribute('data-indicator-pattern', 'measure-position');
   await record.click();
   await expect(record).toHaveAttribute('data-led-color', 'yellow');
-  await expect(ring).toHaveAttribute('data-indicator-pattern', 'tempo-blink');
+  await expect(ring).toHaveAttribute('data-indicator-pattern', 'measure-position');
   const fx = track.locator('[data-track-control="fx"]');
   await fx.click();
   await expect(fx).toHaveAttribute('data-led-color', 'red');
@@ -131,7 +231,8 @@ test('Classic preview accepts input and opens LCD pages without changing audio o
   await expect(record).toHaveAttribute('data-led-color', 'green');
   await expect(all).toHaveAttribute('data-led-on', 'true');
   await all.click();
-  await expect(record).toHaveAttribute('data-led-on', 'false');
+  await expect(record).toHaveAttribute('data-led-color', 'red');
+  await expect(ring).toHaveAttribute('data-indicator-pattern', 'steady');
   await stop.focus();
   await page.keyboard.down('Space');
   await expect(ring).toHaveAttribute('data-indicator-pattern', 'off');
@@ -140,10 +241,12 @@ test('Classic preview accepts input and opens LCD pages without changing audio o
   const rhythm = control(page, 'rhythm-start');
   await rhythm.click();
   await expect(rhythm).toHaveAttribute('data-led-on', 'true');
+  await expect(rhythm).toHaveAttribute('data-led-color', 'green');
+  await expect(rhythm).not.toHaveClass(/led-blinking/);
   const fader = track.locator('.fader-input');
   const level = await fader.inputValue();
-  await fader.press('ArrowUp');
-  await expect(fader).toHaveValue(String(Number(level) + 1));
+  await fader.press('ArrowDown');
+  await expect(fader).toHaveValue(String(Number(level) - 1));
   const master = control(page, 'output-level');
   const output = await master.getAttribute('aria-valuenow');
   await master.press('ArrowDown');

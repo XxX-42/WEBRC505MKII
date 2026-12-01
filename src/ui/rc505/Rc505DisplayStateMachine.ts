@@ -211,6 +211,17 @@ export function reduceRc505DisplayState(state: Rc505DisplayState, action: Rc505D
       }
       return pushView(state, { kind: 'editor', target: action.target, category: action.category, pageIndex: 0, pageCount: 1 });
     }
+    case 'RHYTHM_EDIT':
+      if (state.view.kind === 'editor' && state.view.target === 'rhythm') {
+        return withView(state, { ...state.view, pageIndex: (state.view.pageIndex + 1) % state.view.pageCount });
+      }
+      return reduceRc505DisplayState(state, { type: 'OPEN_EDITOR', target: 'rhythm', category: 'rhythm' });
+    case 'TRACK_EDIT':
+      if (state.view.kind === 'editor' && state.view.target === 'track') {
+        const pageIndex = action.sameTrack ? (state.view.pageIndex + 1) % state.view.pageCount : 0;
+        return withView(state, { ...state.view, pageIndex });
+      }
+      return reduceRc505DisplayState(state, { type: 'OPEN_EDITOR', target: 'track', category: 'track' });
     case 'ENCODER_ROTATE':
       return navigateRoot(state, action.delta);
     case 'ENCODER_PRESS':

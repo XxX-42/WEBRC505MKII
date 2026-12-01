@@ -1,6 +1,7 @@
 import { createApp } from 'vue'
 import App from './App.vue'
 import './style.css'
+import './classic-lcd-font.css'
 import { inspectBrowserAudioCapabilities } from './audio/browserAudioCapabilities'
 import { resolveInitialMode } from './audio/audioModePreference'
 
