@@ -1,17 +1,20 @@
 import assert from 'node:assert/strict';
-import { mkdir, readFile, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, stat, writeFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { chromium } from 'playwright';
 import { createServer } from 'vite';
 
 const [operation, baselineDirectory, candidateDirectory] = process.argv.slice(2);
-if (!['record', 'compare'].includes(operation) || !baselineDirectory ||
-    (operation === 'compare' && (!candidateDirectory || resolve(candidateDirectory) === resolve(baselineDirectory)))) {
-  throw new Error('Usage: node scripts/check-frozen-panel.mjs record|compare BASELINE_DIR [CANDIDATE_DIR]');
+if (!['record', 'compare'].includes(operation) || !baselineDirectory || (operation === 'compare' && !candidateDirectory)) {
+  throw new Error('Usage: check-frozen-panel.mjs record BASELINE_DIR or compare BASELINE_DIR CANDIDATE_DIR');
 }
 
 const output = resolve(operation === 'record' ? baselineDirectory : candidateDirectory);
 await mkdir(output, { recursive: true });
+if (operation === 'compare') {
+  const [baseline, candidate] = await Promise.all([stat(baselineDirectory, { bigint: true }), stat(output, { bigint: true })]);
+  assert(baseline.dev !== candidate.dev || baseline.ino !== candidate.ino, 'Choose a candidate directory distinct from the frozen baseline.');
+}
 const server = await createServer({
   cacheDir: resolve(output, '.vite'),
   server: { host: '127.0.0.1', port: 5210, strictPort: true },
