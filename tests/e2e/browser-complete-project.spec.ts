@@ -56,6 +56,11 @@ test('complete Browser project restores five independent stereo loops in a fresh
       if (performance.now() >= deadline) throw new Error(runtime.canSwitch().reason);
       await new Promise(resolve => setTimeout(resolve, 15));
     }
+    const { useRc505FxSwitchSettings } = await load('/src/composables/useRc505FxSwitchSettings.ts');
+    const bankB = useRc505FxSwitchSettings('browser', 'input', 'B');
+    if (!bankB.update({ mode: 'SINGLE', switchModes: { A: 'TOGGLE', B: 'MOMENT', C: 'TOGGLE', D: 'TOGGLE' } })) {
+      throw new Error(bankB.state.error);
+    }
     memory.setName('STEREO SET');
     await memory.save(4);
     const wasSaved = !memory.state.dirty;
@@ -116,10 +121,13 @@ test('complete Browser project restores five independent stereo loops in a fresh
       });
       const configuration = engine.captureMemoryConfiguration();
       const saved = envelope.extensions.WEBRC.browserMemory;
+      const { useRc505FxSwitchSettings } = await load('/src/composables/useRc505FxSwitchSettings.ts');
+      const bankB = useRc505FxSwitchSettings('browser', 'input', 'B').state.settings;
       const fx = configuration.fx;
       return { before, pcm, after: engine.tracks.map((track: any) => track.state), name: memory.state.name,
         slot: memory.state.number, dirty: memory.state.dirty, monitoring: engine.monitoringEnabled,
         hasBankSidecar: !!envelope.extensions.WEBRC.rc505FxUi,
+        bankBMode: bankB.mode, bankBSlotB: bankB.switchModes.B,
         bpm: transport.bpm, meter: [...transport.timeSignature], masterTrackId: transport.masterTrackId,
         exactTiming: transport.masterLoopLengthSamples === archive.transport.masterLoopLengthSamples
           && transport.measureLength === archive.transport.measureLengthSeconds,
@@ -134,7 +142,7 @@ test('complete Browser project restores five independent stereo loops in a fresh
     }, source.dataUrl);
     expect(result).toEqual({ before: Array(5).fill('EMPTY'), pcm: Array(5).fill(true),
       after: Array(5).fill('STOPPED'), name: 'STEREO SET', slot: 4, dirty: false, monitoring: false,
-      hasBankSidecar: true, bpm: 99.73, meter: [6, 8], masterTrackId: 1, exactTiming: true,
+      hasBankSidecar: true, bankBMode: 'SINGLE', bankBSlotB: 'MOMENT', bpm: 99.73, meter: [6, 8], masterTrackId: 1, exactTiming: true,
       pan: 'L23', pitch: 3, privateCutoff: 731, inputFrequency: 0.44,
       gates: [false, true, true, true, true], kit: 2, volume: Math.fround(0.38) * 100, rhythmPlaying: false, mixer: true });
   } finally {
