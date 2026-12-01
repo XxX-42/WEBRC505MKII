@@ -244,7 +244,7 @@ test('Browser engine records connected stereo input through its shared tap', asy
   expect(recorded.diagnostic).toBeNull();
 });
 
-test('Clear followed by immediate REC waits for the old shared capture pool release', async ({ page }) => {
+test('Clear followed by immediate REC waits for the old shared capture pool release', async ({ page }, testInfo) => {
   await page.goto('/?audio=browser');
   await startBrowserAudio(page);
 
@@ -259,29 +259,74 @@ test('Clear followed by immediate REC waits for the old shared capture pool rele
     source.connect(gain).connect(browser.inputFxChain.input);
     source.start();
 
+    const captureNode = browser.inputCaptureNode as AudioWorkletNode | null;
+    if (!captureNode) throw new Error('Expected the production input capture node before starting the take');
+    const port = captureNode.port as any;
+    const originalHandler = port.onmessage;
+    const originalPost = port.postMessage.bind(port);
+    const heldChunks: MessageEvent[] = [];
+    let oldSessionId: number | null = null;
+    const observedEvents: Record<string, unknown>[] = [];
+    const contextStartFrame = Math.round(context.currentTime * context.sampleRate);
+    const captureStatus = () => ({
+      contextState: context.state,
+      sampleRate: context.sampleRate,
+      audioFramesAdvanced: Math.round(context.currentTime * context.sampleRate) - contextStartFrame,
+      sharedRequestFrame: browser.getInputCaptureRequestFrame(),
+      sharedReady: browser.inputCaptureReady,
+      observedEvents,
+      reservedStart: track.recordingCaptureSession?.startFrame,
+      startAcknowledged: track.recordingCaptureStartAcknowledged,
+      mediaTracks: browser.currentMediaStream?.getAudioTracks().map((input: MediaStreamTrack) => ({
+        readyState: input.readyState, muted: input.muted, enabled: input.enabled,
+      })),
+      lastCaptureError: browser.lastInputCaptureError,
+    });
+    const describeCapture = () => JSON.stringify(captureStatus());
+    const observeCapture = (event: MessageEvent) => {
+      if (observedEvents.length >= 24) observedEvents.shift();
+      const { type, sessionId, captureStartFrame, validFrames, latestAvailableFrame, reason } = event.data;
+      observedEvents.push({ type, sessionId, captureStartFrame, validFrames, latestAvailableFrame, reason });
+    };
+    // Select the old take from its outbound reservation. Install both listeners
+    // before posting START_CAPTURE so early Worklet messages cannot be missed.
+    port.addEventListener('message', observeCapture);
+    port.postMessage = (message: any, ...args: unknown[]) => {
+      if (message.type === 'START_CAPTURE' && message.trackIndex === 0) oldSessionId = message.sessionId;
+      originalPost(message, ...args);
+    };
+    port.onmessage = (event: MessageEvent) => {
+      if (event.data?.type === 'RECORD_CHUNK' && oldSessionId !== null && event.data.sessionId === oldSessionId) {
+        heldChunks.push(event);
+        return;
+      }
+      originalHandler?.call(port, event);
+    };
+
     const waitFor = async (predicate: () => boolean, label: string, timeoutMs = 8_000) => {
       const deadline = performance.now() + timeoutMs;
       while (performance.now() < deadline) {
         if (predicate()) return;
         await new Promise((resolve) => setTimeout(resolve, 10));
       }
-      throw new Error(`Timed out waiting for ${label}; state=${track.state}; diagnostic=${track.recordingDiagnostic ?? 'none'}`);
+      throw new Error(`Timed out waiting for ${label}; state=${track.state}; diagnostic=${track.recordingDiagnostic ?? 'none'}; capture=${describeCapture()}`);
     };
 
-    await track.startRecording();
+    try {
+      await browser.waitForInputCaptureReady();
+      await track.startRecording();
+    } finally {
+      port.postMessage = originalPost;
+    }
     const oldSession = track.recordingCaptureSession;
-    if (!oldSession) throw new Error('The old take did not reserve the production shared capture worklet');
-    const port = oldSession.node.port as any;
-    const originalHandler = port.onmessage;
-    const heldChunks: MessageEvent[] = [];
-    port.onmessage = (event: MessageEvent) => {
-      if (event.data?.type === 'RECORD_CHUNK' && event.data.sessionId === oldSession.sessionId) {
-        heldChunks.push(event);
-        return;
-      }
-      originalHandler?.call(port, event);
-    };
+    if (!oldSession || oldSession.node !== captureNode || oldSession.sessionId !== oldSessionId) {
+      throw new Error('The old take did not reserve the observed production shared capture worklet: ' + describeCapture());
+    }
     await waitFor(() => heldChunks.length > 0, 'a real shared-capture chunk in flight to the main thread');
+    const captureBeforeClear = captureStatus();
+    if (!captureBeforeClear.startAcknowledged || captureBeforeClear.audioFramesAdvanced <= 0) {
+      throw new Error('Worklet delivered PCM without a confirmed start or advancing audio clock: ' + JSON.stringify(captureBeforeClear));
+    }
 
     track.clear();
     const immediateStart = track.startRecording();
@@ -349,11 +394,13 @@ test('Clear followed by immediate REC waits for the old shared capture pool rele
     await waitFor(() => track.recordingCaptureSession === null && !track.recordingStarting,
       'canceled REC to remain canceled after pool reclamation');
     const canceledState = { recording: track.isRecording, state: track.state, hasBuffer: !!track.audioBuffer };
+    port.removeEventListener('message', observeCapture);
     source.stop();
     return { oldSessionId: oldSession.sessionId, newSessionId: newSession.sessionId,
-      heldChunkCount, frames, canceledState };
+      heldChunkCount, frames, canceledState, captureBeforeClear, observedEvents };
   });
 
+  await testInfo.attach('shared-capture-timeline.json', { body: JSON.stringify(result), contentType: 'application/json' });
   expect(result.newSessionId).not.toBe(result.oldSessionId);
   expect(result.heldChunkCount).toBeGreaterThan(0);
   expect(result.frames).toBeGreaterThan(2_000);
