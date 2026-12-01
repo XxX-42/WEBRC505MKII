@@ -30,7 +30,7 @@ export function nativeAudioLoadBoundary(input: NativeAudioLoadBoundaryInput): Na
 
   function classifyLoad(): NativeAudioLoadBoundaryStatus {
     if (callbackBudgetMs === null || (sampleRate !== 44_100 && sampleRate !== 48_000)
-      || (bufferFrames !== 64 && bufferFrames !== 128)
+      || (bufferFrames !== 64 && bufferFrames !== 128 && bufferFrames !== 256)
       || activeTrackCount !== 5 || sharedFxTypes === null || privateFxTypes === null || pitchMode === null) {
       return 'OUTSIDE_MEASURED_PROFILE';
     }
@@ -40,8 +40,8 @@ export function nativeAudioLoadBoundary(input: NativeAudioLoadBoundaryInput): Na
     // and twenty private-slot configurations. Matching these counts describes
     // a comparable topology. The actual processing time also depends on the
     // slot types/settings, routing, pitch assignment, and the user's machine.
-    const measuredClassic = bufferFrames === 64 && privateFxTypes.length === 0;
-    const measuredPrivate = sampleRate === 48_000 && privateFxTypes.length === 20;
+    const measuredClassic = privateFxTypes.length === 0 && (bufferFrames === 64 || sampleRate === 48_000);
+    const measuredPrivate = sampleRate === 48_000 && bufferFrames <= 128 && privateFxTypes.length === 20;
     if (sharedFxTypes.length === 8 && (measuredClassic || measuredPrivate) && pitchMode !== 'OFF') {
       return 'MEASURED_PROFILE_MISSED';
     }

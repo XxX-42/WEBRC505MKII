@@ -15,4 +15,14 @@
 
 All unit-of-work callbacks returned successfully with zero allocations in the harness's C++ `new` tracker. The deadline is 1.333 ms at 48 kHz/64, 2.667 ms at 48 kHz/128, and 1.451 ms at 44.1 kHz/64. Every profile exceeded its deadline in at least one pass. The host was running other applications and showed high scheduling variability. These observations justify warnings and leave the supported-load gate open.
 
-Physical latency, XRUNs and device endurance are **HARDWARE_BLOCKED** in this device-free harness. No audio device, driver, application, effect configuration or audio session was changed for the measurements.
+### Dedicated measurement window
+
+The team paused concurrent builds and Chromium tests during this [second sweep](quiet-classic-matrix.json). Desktop applications remained active. The same binary again reported zero tracked allocations, but all six runs exceeded the deadline at least once.
+
+| Classic shared FX | Transport, Pitch | P99 ms, passes 1 and 2 | P99.9 ms, passes 1 and 2 | Deadline misses, passes 1 and 2 |
+| --- | --- | ---: | ---: | ---: |
+| 44.1 kHz, 64 | Overdub, LIVE_POLY | 0.426, 1.317 | 0.731, 2.554 | 2, 27 |
+| 48 kHz, 128 | Playback, LIVE_MONO | 1.204, 1.722 | 2.583, 6.768 | 3, 18 |
+| 48 kHz, 256 | Playback, LIVE_MONO | 2.483, 2.316 | 5.166, 4.065 | 3, 2 |
+
+Physical latency, XRUNs and device endurance are **HARDWARE_BLOCKED** in this device-free harness. A read-only Windows inventory found 23 present MEDIA and AudioEndpoint devices and 10 sound adapters with OK status. No device matched the RC-505, BOSS or Roland names, and no Native host listened on port 17755. No audio device, driver, application, effect configuration or audio session was changed for the measurements.

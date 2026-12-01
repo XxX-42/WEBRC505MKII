@@ -41,7 +41,8 @@ int main(int argc,char** argv){
  if(sharedProfile!="mixed"&&sharedProfile!="preamp"&&sharedProfile!="robot")return 21;
  const bool extras=supplement!="none";
  const unsigned count=argc>5?std::stoul(argv[5]):3000;
- if((rate!=44100&&rate!=48000)||(frames!=64&&frames!=128&&frames!=256)||(tracks!=1&&tracks!=5)||!count||channels<1||channels>2||fxMode>2||(transport!="playback"&&transport!="record"&&transport!="overdub")||(boundaries!="none"&&boundaries!="batch"&&boundaries!="pan")||((boundaries=="batch"||boundaries=="pan")&&(tracks!=5||transport!="playback"))) return 1;
+ const bool supportedFrames=frames==64||frames==128||frames==256||frames==512||frames==1024;
+ if((rate!=44100&&rate!=48000)||!supportedFrames||(tracks!=1&&tracks!=5)||!count||channels<1||channels>2||fxMode>2||(transport!="playback"&&transport!="record"&&transport!="overdub")||(boundaries!="none"&&boundaries!="batch"&&boundaries!="pan")||((boundaries=="batch"||boundaries=="pan")&&(tracks!=5||transport!="playback"))) return 1;
  NativeAudioCore core; if(!NativeAudioCoreTestAccess::prepare(core,rate,frames,channels,transport=="record"?60:1))return 2;
  std::vector<float> input(frames*2),output(frames*2);
  for(unsigned t=0;t<tracks;++t){
