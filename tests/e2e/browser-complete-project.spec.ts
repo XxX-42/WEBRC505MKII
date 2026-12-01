@@ -149,3 +149,72 @@ test('complete Browser project restores five independent stereo loops in a fresh
     await target.close();
   }
 });
+
+test('IndexedDB slot survives reload and legacy project rejection preserves all incumbent PCM', async ({ page }) => {
+  await page.goto('/?audio=browser&ui=classic');
+  await startBrowserAudio(page);
+  await page.evaluate(async () => {
+    const load = (path: string) => (new Function('path', 'return import(path)') as (path: string) => Promise<any>)(path);
+    const { AudioEngine } = await load('/src/audio/AudioEngine.ts');
+    const { TrackAudio } = await load('/src/audio/TrackAudio.ts');
+    const { useRc505Memory } = await load('/src/composables/useRc505Memory.ts');
+    const engine = AudioEngine.getInstance().tracks[0].engine;
+    const buffer = engine.context.createBuffer(2, 4096, engine.context.sampleRate);
+    buffer.getChannelData(0).fill(0.375);
+    buffer.getChannelData(1).fill(-0.625);
+    const installed = TrackAudio.restoreProjectBuffersAtomically(engine.tracks, [buffer, null, null, null, null]);
+    if (!installed.ok) throw new Error(installed.reason);
+    const memory = useRc505Memory();
+    memory.setName('RELOAD TEST');
+    await memory.save(19);
+  });
+
+  await page.reload();
+  await startBrowserAudio(page);
+  const result = await page.evaluate(async () => {
+    const load = (path: string) => (new Function('path', 'return import(path)') as (path: string) => Promise<any>)(path);
+    const { AudioEngine } = await load('/src/audio/AudioEngine.ts');
+    const { useRc505Memory } = await load('/src/composables/useRc505Memory.ts');
+    const { encodeProjectArchive } = await load('/src/audio/projectArchive.ts');
+    const memory = useRc505Memory();
+    const engine = AudioEngine.getInstance().tracks[0].engine;
+    const track = engine.tracks[0];
+    const snapshot = () => {
+      const pcm = track.getProjectPcmSnapshot();
+      return { name: memory.state.name, number: memory.state.number,
+        frames: pcm.frameCount, left: pcm.channelData[0][0], right: pcm.channelData[1][0], state: track.state };
+    };
+    const stateBefore = track.state;
+    await memory.load(19, { decision: 'discard' });
+    const fromStorage = snapshot();
+    await engine.setMixerLevel(1, 42);
+    const frames = 4096;
+    const data = new Float32Array(frames * 2);
+    for (let i = 0; i < frames; i++) { data[i * 2] = 0.25; data[i * 2 + 1] = -0.75; }
+    const archive = await encodeProjectArchive({ name: 'LEGACY', bpm: 122.5,
+      tracks: [{ pcm: data, frameCount: frames, channels: 2, sampleRate: engine.context.sampleRate }, null, null, null, null] });
+    const damaged = archive.slice();
+    damaged[damaged.length - 1] ^= 0x01;
+    let failure = '';
+    try { await memory.importProject(damaged, { decision: 'discard' }); }
+    catch (error) { failure = String(error); }
+    const afterDamage = snapshot();
+    await memory.importProject(archive, { decision: 'discard' });
+    const form = snapshot();
+    const dirtyAfterLegacy = memory.state.dirty;
+    const recovery = await memory.hasRecovery();
+    await memory.restoreBeforeSwitch({ decision: 'discard' });
+    return { stateBefore, fromStorage, afterDamage, failure, form, dirtyAfterLegacy,
+      recovery, restored: snapshot(), level: track.track.playLevel };
+  });
+  const expectedSaved = { name: 'RELOAD TEST', number: 19, frames: 4096, left: 0.375, right: -0.625, state: 'STOPPED' };
+  expect(result.stateBefore).toBe('EMPTY');
+  expect(result.fromStorage).toEqual(expectedSaved);
+  expect(result.afterDamage).toEqual(expectedSaved);
+  expect(result.failure).toContain('hash');
+  expect(result.form).toEqual({ name: 'LEGACY', number: null, frames: 4096, left: 0.25, right: -0.75, state: 'STOPPED' });
+  expect(result.dirtyAfterLegacy).toBe(true);
+  expect(result.recovery).toBe(true);
+  expect(result.restored).toEqual(expectedSaved);
+  expect(result.level).toBe(42);
+});
