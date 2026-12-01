@@ -1,7 +1,7 @@
 import { expect, test } from '@playwright/test';
 import { ensureClassicStyle, startBrowserAudio } from './uiHelpers';
 
-test('continuing stereo playback renders committed overdubs and their Undo/Redo', async ({ page }) => {
+test('continuing stereo playback renders committed overdubs and their Undo/Redo', async ({ page }, testInfo) => {
   await page.addInitScript(() => {
     navigator.mediaDevices.getUserMedia = async () => {
       const context = new AudioContext();
@@ -45,14 +45,91 @@ test('continuing stereo playback renders committed overdubs and their Undo/Redo'
       }
     };
 
-    // Sample stereo output downstream of the normal playback and mixing graph.
-    const splitter = context.createChannelSplitter(2);
-    const analysers = [context.createAnalyser(), context.createAnalyser()];
-    browser.masterGainNode.connect(splitter);
-    analysers.forEach((analyser, channel) => {
-      analyser.fftSize = 4096;
-      splitter.connect(analyser, channel);
-    });
+    // Capture one complete output cycle rather than short analyser windows,
+    // which can miss a portion of the loop with more overdub passes.
+    const processorSource = `
+      class RoiLoopOutputProbe extends AudioWorkletProcessor {
+        constructor(options) {
+          super();
+          const length = options.processorOptions.frames;
+          this.left = new Float32Array(length);
+          this.right = new Float32Array(length);
+          this.offset = 0;
+        }
+        process(inputs) {
+          const channels = inputs[0];
+          if (!channels || channels.length !== 2) return true;
+          const count = Math.min(channels[0].length, this.left.length - this.offset);
+          this.left.set(channels[0].subarray(0, count), this.offset);
+          this.right.set(channels[1].subarray(0, count), this.offset);
+          this.offset += count;
+          if (this.offset < this.left.length) return true;
+          this.port.postMessage([this.left, this.right], [this.left.buffer, this.right.buffer]);
+          return false;
+        }
+      }
+      registerProcessor('roi-loop-output-probe', RoiLoopOutputProbe);
+    `;
+    const probeUrl = URL.createObjectURL(new Blob([processorSource], { type: 'text/javascript' }));
+    try { await context.audioWorklet.addModule(probeUrl); }
+    finally { URL.revokeObjectURL(probeUrl); }
+    const quiet = context.createGain();
+    quiet.gain.value = 0;
+    quiet.connect(context.destination);
+
+    const frequenciesByChannel = [[375, 937.5, 1500], [562.5, 1125, 1875]];
+    const amplitudes = (samples: Float32Array, channel: number, periodic: boolean) =>
+      frequenciesByChannel[channel]!.map(frequency => {
+        const cycles = frequency * samples.length / context.sampleRate;
+        // Whole-loop DFT bins have the same amplitude after a circular shift.
+        const frequencyBins = periodic ? [Math.round(cycles) - 1, Math.round(cycles), Math.round(cycles) + 1] : [cycles];
+        let energy = 0;
+        for (const bin of frequencyBins) {
+          let re = 0;
+          let im = 0;
+          for (let frame = 0; frame < samples.length; frame += 1) {
+            const phase = 2 * Math.PI * bin * frame / samples.length;
+            re += samples[frame]! * Math.cos(phase);
+            im += samples[frame]! * Math.sin(phase);
+          }
+          energy += re * re + im * im;
+        }
+        return 2 * Math.sqrt(energy) / samples.length;
+      });
+    const readOutput = async () => {
+      const frames = track.audioBuffer.length as number;
+      const probe = new AudioWorkletNode(context, 'roi-loop-output-probe', {
+        channelCount: 2, channelCountMode: 'explicit', outputChannelCount: [2],
+        processorOptions: { frames },
+      });
+      browser.masterGainNode.connect(probe);
+      probe.connect(quiet);
+      try {
+        const channels = await new Promise<Float32Array[]>((resolve, reject) => {
+          const timeout = window.setTimeout(() => reject(new Error('Master output did not render a complete stereo loop')), 4000);
+          probe.port.onmessage = event => { window.clearTimeout(timeout); resolve(event.data); };
+          probe.onprocessorerror = () => { window.clearTimeout(timeout); reject(new Error('Master probe processor failed')); };
+        });
+        if (channels.length !== 2 || channels.some(channel => channel.length !== frames)) {
+          throw new Error('Master output did not contain an entire stereo loop');
+        }
+        return channels.map((samples, channel) => amplitudes(samples, channel, true));
+      } finally {
+        browser.masterGainNode.disconnect(probe);
+        probe.disconnect();
+        probe.port.close();
+      }
+    };
+
+    const pcmDigest = async () => {
+      const pcm = track.getProjectPcmSnapshot();
+      if (!pcm || pcm.channels !== 2) throw new Error('Expected complete stereo PCM');
+      const stereo = new Float32Array(pcm.frameCount * 2);
+      stereo.set(pcm.channelData[0], 0);
+      stereo.set(pcm.channelData[1], pcm.frameCount);
+      const bytes = new Uint8Array(await crypto.subtle.digest('SHA-256', stereo));
+      return Array.from(bytes, byte => byte.toString(16).padStart(2, '0')).join('');
+    };
     const input = await browser.getProcessedInputNode() as AudioNode;
     const inputSplitter = context.createChannelSplitter(2);
     const inputAnalysers = [context.createAnalyser(), context.createAnalyser()];
@@ -61,30 +138,11 @@ test('continuing stereo playback renders committed overdubs and their Undo/Redo'
       analyser.fftSize = 4096;
       inputSplitter.connect(analyser, channel);
     });
-    const readOutput = async (source = analysers) => {
-      // Each measurement spans a steady section of the short loop.
-      const maxima = [[0, 0, 0], [0, 0, 0]];
-      for (let attempt = 0; attempt < 6; attempt += 1) {
-        for (let channel = 0; channel < 2; channel += 1) {
-          const samples = new Float32Array(4096);
-          source[channel]!.getFloatTimeDomainData(samples);
-          const frequencies = channel === 0 ? [375, 937.5, 1500] : [562.5, 1125, 1875];
-          frequencies.forEach((frequency, index) => {
-            let re = 0;
-            let im = 0;
-            for (let frame = 0; frame < samples.length; frame += 1) {
-              const phase = 2 * Math.PI * frequency * frame / context.sampleRate;
-              re += samples[frame]! * Math.cos(phase);
-              im += samples[frame]! * Math.sin(phase);
-            }
-            const amplitude = 2 * Math.hypot(re, im) / samples.length;
-            maxima[channel]![index] = Math.max(maxima[channel]![index]!, amplitude);
-          });
-        }
-        await sleep(45);
-      }
-      return maxima;
-    };
+    const readInput = () => inputAnalysers.map((analyser, channel) => {
+      const samples = new Float32Array(4096);
+      analyser.getFloatTimeDomainData(samples);
+      return amplitudes(samples, channel, false);
+    });
     const levels = (window as unknown as { testInputToneLevels: GainNode[][] }).testInputToneLevels;
     try {
       browser.setMonitoring(false);
@@ -93,6 +151,7 @@ test('continuing stereo playback renders committed overdubs and their Undo/Redo'
       await track.stopRecording();
       await waitFor(() => track.audioBuffer && track.state === 'PLAYING', 'the first loop to play');
       const original = await readOutput();
+      const originalPcm = await pcmDigest();
       for (const gain of levels[0]!) gain.gain.value = 0;
       for (const gain of levels[1]!) gain.gain.value = 0.15;
       await sleep(100);
@@ -108,30 +167,35 @@ test('continuing stereo playback renders committed overdubs and their Undo/Redo'
         return readOutput();
       };
       const firstOverdub = await overdub();
+      const firstOverdubPcm = await pcmDigest();
       if (!await audio.undoTrack(1)) throw new Error('Undo was rejected');
       await sleep(100);
       const undo = await readOutput();
+      const undoPcm = await pcmDigest();
       if (!await audio.redoTrack(1)) throw new Error('Redo was rejected');
       await sleep(100);
       const redo = await readOutput();
+      const redoPcm = await pcmDigest();
       for (const gain of levels[1]!) gain.gain.value = 0;
       for (const gain of levels[2]!) gain.gain.value = 0.15;
       await sleep(250);
-      const inputBeforeSecond = await readOutput(inputAnalysers);
-      if (!inputBeforeSecond.every(channel => channel[2]! > 0.06 && channel[1]! < channel[2]! * 0.04)) {
-        throw new Error('Virtual input did not switch to the second overdub stimulus: ' + JSON.stringify(inputBeforeSecond));
-      }
+      await waitFor(() => readInput().every(channel => channel[2]! > 0.06 && channel[1]! < channel[2]! * 0.04), 'the second overdub input tone');
       const secondOverdub = await overdub();
-      return { original, thruDisabled, firstOverdub, secondOverdub, undo, redo };
+      return { original, thruDisabled, firstOverdub, secondOverdub, undo, redo, originalPcm, firstOverdubPcm, undoPcm, redoPcm };
     } finally {
       track.stop();
-      browser.masterGainNode.disconnect(splitter);
-      splitter.disconnect();
+      quiet.disconnect();
       input.disconnect(inputSplitter);
       inputSplitter.disconnect();
     }
   });
 
+  await testInfo.attach('rendered-master-and-pcm-history.json', {
+    body: JSON.stringify(rendered, null, 2), contentType: 'application/json',
+  });
+  expect(rendered.firstOverdubPcm).not.toBe(rendered.originalPcm);
+  expect(rendered.undoPcm).toBe(rendered.originalPcm);
+  expect(rendered.redoPcm).toBe(rendered.firstOverdubPcm);
   for (let channel = 0; channel < 2; channel += 1) {
     const original = rendered.original[channel]!;
     const thruDisabled = rendered.thruDisabled[channel]!;
