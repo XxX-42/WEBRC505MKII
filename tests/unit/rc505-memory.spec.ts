@@ -45,10 +45,10 @@ describe('independent RC505 semantic Memory envelope', () => {
 
 async function harness() {
   const live = await document(); const target = await encodeRc505Memory(await document(3));
-  let epoch = 1; let allowed = true;
+  let epoch = 1; let content = 1; let allowed = true;
   const order: string[] = [];
   const runtime: Rc505MemoryRuntime = {
-    revision: () => String(epoch), canSwitch: () => ({ allowed, reason: 'Stop all tracks and return to Play.' }),
+    revision: () => String(epoch), contentRevision: () => String(content), canSwitch: () => ({ allowed, reason: 'Stop all tracks and return to Play.' }),
     capture: vi.fn(async () => { order.push('capture'); return live; }),
     prepare: vi.fn(async () => { order.push('prepare'); return {
       commit: vi.fn(async () => { order.push('commit'); epoch++; }),
@@ -58,9 +58,10 @@ async function harness() {
   const store: Rc505MemoryPersistence = {
     read: vi.fn(async () => target), write: vi.fn(async () => {}), clear: vi.fn(async () => {}),
     recovery: vi.fn(async () => { order.push('recovery'); }),
+    readRecovery: vi.fn(async () => target),
   };
   const memory = new Rc505Memory(runtime, store);
-  return { runtime, store, memory, order, mutate: () => epoch++, forbid: () => { allowed = false; } };
+  return { runtime, store, memory, order, transport: () => epoch++, mutate: () => { epoch++; content++; }, forbid: () => { allowed = false; } };
 }
 describe('Memory switch transaction guard', () => {
   it('keeps installed identity dirty when prepared resource cleanup fails', async () => {
@@ -132,5 +133,108 @@ describe('Memory switch transaction guard', () => {
     vi.mocked(h.runtime.prepare).mockResolvedValue({ commit: async () => { throw new Error('revision mismatch'); }, dispose });
     await expect(h.memory.load(3)).rejects.toThrow('revision mismatch');
     expect(h.memory.currentNumber).toBeNull(); expect(dispose).toHaveBeenCalledOnce();
+  });
+});
+
+describe('portable semantic projects', () => {
+  it('learns a clean initial identity only once from a known empty backend', async () => {
+    const h = await harness();
+    h.runtime.isPristine = vi.fn(() => null);
+    h.memory.initializeCleanBaseline();
+    expect(h.memory.dirty).toBe(true);
+    vi.mocked(h.runtime.isPristine).mockReturnValue(true);
+    h.memory.initializeCleanBaseline();
+    expect(h.memory.dirty).toBe(false);
+    h.mutate();
+    h.memory.initializeCleanBaseline();
+    expect(h.memory.dirty).toBe(true);
+
+    const active = await harness();
+    active.runtime.isPristine = vi.fn(() => false);
+    active.memory.initializeCleanBaseline();
+    vi.mocked(active.runtime.isPristine).mockReturnValue(true);
+    active.memory.initializeCleanBaseline();
+    expect(active.memory.dirty).toBe(true);
+  });
+  it('uses a content identity for Dirty and a separate changing transaction epoch', async () => {
+    const h = await harness();
+    await h.memory.save(4, 'SAVED');
+    const before = h.runtime.revision();
+    h.transport();
+    expect(h.runtime.revision()).not.toBe(before);
+    expect(h.memory.dirty).toBe(false);
+    h.mutate();
+    expect(h.memory.dirty).toBe(true);
+  });
+  it('exports a content envelope without modifying a saved slot and restores it in another session', async () => {
+    const source = await harness();
+    await source.memory.save(4, 'MY LOOP');
+    const exported = await source.memory.exportProject();
+    const document = await decodeRc505Memory(exported);
+    expect(document.memoryNumber).toBe(4);
+    expect(document.name).toBe('MY LOOP');
+    expect((await decodeProjectArchive(document.archive)).tracks[0]?.pcm).toEqual(Float32Array.from([0.5, -0.25, 0.125, -0.75]));
+    expect(source.store.write).toHaveBeenCalledOnce();
+
+    const target = await harness();
+    await target.memory.importProject(exported, { decision: 'discard' });
+    expect(target.runtime.prepare).toHaveBeenCalledWith(document, '1');
+    expect(target.memory.currentNumber).toBe(4);
+    expect(target.memory.currentName).toBe('MY LOOP');
+    expect(target.memory.dirty).toBe(false);
+    expect(target.store.write).not.toHaveBeenCalled();
+  });
+  it('uses the exact legacy PCM file while keeping compatible incumbent semantics', async () => {
+    const h = await harness();
+    const original = await document();
+    await h.memory.importProject(original.archive, { decision: 'discard' });
+    expect(h.runtime.prepare).toHaveBeenCalledWith(expect.objectContaining({
+      archive: original.archive, name: 'Legacy archi', memoryNumber: null, semantics: original.semantics,
+    }), '1');
+    expect(h.memory.dirty).toBe(true);
+  });
+  it('leaves incumbent and recovery unchanged on corrupt input or CANCEL', async () => {
+    const h = await harness();
+    await h.memory.save(4, 'KEEP');
+    h.memory.setName('UNSAVED');
+    await expect(h.memory.importProject(Uint8Array.of(1, 2, 3), { decision: 'discard' })).rejects.toThrow(/supported RC505/);
+    await h.memory.load(3, { decision: 'cancel' });
+    expect(h.store.read).not.toHaveBeenCalled();
+    expect(h.store.recovery).not.toHaveBeenCalled();
+    expect(h.runtime.prepare).not.toHaveBeenCalled();
+    expect(h.memory.currentName).toBe('UNSAVED');
+  });
+  it('checks that a save slot does not replace the target Memory or another project', async () => {
+    const h = await harness();
+    await expect(h.memory.load(3, { decision: 'save', saveSlot: 3 })).rejects.toThrow(/other than/);
+    await expect(h.memory.load(3, { decision: 'save', saveSlot: 4 })).rejects.toThrow(/already occupied/);
+    expect(h.store.write).not.toHaveBeenCalled();
+    expect(h.runtime.prepare).not.toHaveBeenCalled();
+  });
+  it('aborts replacement if saving the incumbent fails and loads only after save succeeds', async () => {
+    const h = await harness();
+    await h.memory.save(4, 'KEEP');
+    h.memory.setName('UNSAVED');
+    vi.mocked(h.store.write).mockRejectedValueOnce(new Error('Quota'));
+    await expect(h.memory.load(3, { decision: 'save' })).rejects.toThrow('Quota');
+    expect(h.runtime.prepare).not.toHaveBeenCalled();
+    expect(h.memory.currentName).toBe('UNSAVED');
+    await h.memory.load(3, { decision: 'save' });
+    const [slot, bytes] = vi.mocked(h.store.write).mock.lastCall!;
+    expect(slot).toBe(4);
+    expect((await decodeRc505Memory(bytes)).name).toBe('UNSAVED');
+    expect(h.memory.currentNumber).toBe(3);
+  });
+  it('keeps the stored recovery available across failed and successful recovery attempts', async () => {
+    const h = await harness();
+    expect(await h.memory.hasRecovery()).toBe(true);
+    vi.mocked(h.runtime.prepare).mockRejectedValueOnce(new Error('Incompatible host'));
+    await expect(h.memory.restoreBeforeSwitch()).rejects.toThrow('Incompatible host');
+    expect(h.memory.currentNumber).toBeNull();
+    await h.memory.restoreBeforeSwitch();
+    expect(h.memory.currentNumber).toBe(3);
+    expect(h.memory.dirty).toBe(true);
+    expect(h.store.recovery).not.toHaveBeenCalled();
+    expect(await h.memory.hasRecovery()).toBe(true);
   });
 });

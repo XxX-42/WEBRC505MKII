@@ -1,4 +1,4 @@
-import { Rc505MemoryCommittedError, type Rc505Json, type Rc505MemoryDocument, type Rc505MemoryRuntime } from '../audio/Rc505Memory';
+import { Rc505MemoryCommittedError, rc505MemoryContentKey, type Rc505Json, type Rc505MemoryDocument, type Rc505MemoryRuntime } from '../audio/Rc505Memory';
 import { nativeCatalogEffectId, nativeCatalogMacroParameters } from '../audio/nativeFxCatalog';
 import { FX_PRESET_BANK_IDS, fxPresetBankStorageKey, parseFxPresetBankDocument,
   type FxPresetBankDocument, type FxPresetLocation, type FxPresetRuntime } from '../ui/rc505/Rc505FxBankStore';
@@ -33,11 +33,7 @@ const locations: FxPresetLocation[] = ['input', 'track'];
 const sidecarKey = 'rc505FxUi';
 const keyFor = (runtime: FxPresetRuntime, location: FxPresetLocation) => `${runtime}:${location}`;
 const switchKey = (runtime: FxPresetRuntime, location: FxPresetLocation, bank: string) => `webrc505_fx_switch_v1_${runtime}_${location}_${bank}`;
-const stable = (value: unknown): string => {
-  if (value === null || typeof value !== 'object') return JSON.stringify(value) ?? 'undefined';
-  if (Array.isArray(value)) return `[${value.map(stable).join(',')}]`;
-  return `{${Object.keys(value).sort().map((key) => `${JSON.stringify(key)}:${stable((value as Record<string, unknown>)[key])}`).join(',')}}`;
-};
+const stable = rc505MemoryContentKey;
 export function registerRc505MemoryBankUiPort(runtime: FxPresetRuntime, location: FxPresetLocation, port: Rc505MemoryBankUiPort): () => void {
   const key = keyFor(runtime, location), ports = bankPorts.get(key) ?? new Set(); ports.add(port); bankPorts.set(key, ports);
   return () => { ports.delete(port); if (!ports.size) bankPorts.delete(key); };
@@ -145,7 +141,10 @@ export function wrapRc505MemoryUiRuntime(base: Rc505MemoryRuntime, runtime: FxPr
   if (afterCommit) { const callbacks = afterCommitCallbacks.get(base) ?? new Map(); callbacks.set(runtime, afterCommit); afterCommitCallbacks.set(base, callbacks); }
   const cache = wrapped.get(base) ?? new Map(); wrapped.set(base, cache);
   const existing = cache.get(runtime); if (existing) return existing;
-  const revision = () => JSON.stringify([base.revision(), locations.map((location) => [...(bankPorts.get(keyFor(runtime, location)) ?? [])].map((port) => port.revision())), switchPorts.get(runtime)?.revision() ?? 'uninitialized']);
+  const uiRevision = () => JSON.stringify([locations.map((location) =>
+    [...(bankPorts.get(keyFor(runtime, location)) ?? [])].map(port => port.revision())),
+    switchPorts.get(runtime)?.revision() ?? 'uninitialized']);
+  const revision = () => JSON.stringify([base.revision(), uiRevision()]);
   const captureUi = (): UiSnapshot => {
     const ports = requirePorts(runtime);
     const banks = Object.fromEntries(locations.map((location) => {
@@ -155,8 +154,28 @@ export function wrapRc505MemoryUiRuntime(base: Rc505MemoryRuntime, runtime: FxPr
     })) as UiSnapshot['banks'];
     return validateSnapshot({ version: 1, runtime, banks, switches: ports.switches.capture() }, runtime);
   };
+  let lastUiRevision = '';
+  let lastUiContent = '';
+  const contentRevision = () => {
+    const ui = uiRevision();
+    if (ui !== lastUiRevision) {
+      try {
+        lastUiContent = stable(captureUi());
+        lastUiRevision = ui;
+      } catch {
+        // Keep the last confirmed sidecar if a panel is absent or awaiting an acknowledgement.
+      }
+    }
+    return JSON.stringify([base.contentRevision?.() ?? base.revision(), lastUiContent]);
+  };
   const result: Rc505MemoryRuntime = {
     revision,
+    contentRevision,
+    isPristine: () => {
+      const pristine = base.isPristine?.();
+      if (pristine !== true) return pristine ?? null;
+      try { captureUi(); return true; } catch { return null; }
+    },
     canSwitch: () => {
       const readiness = base.canSwitch(); if (!readiness.allowed) return readiness;
       try { const ports = requirePorts(runtime); if (locations.some((location) => ports.banks[location].some((port) => !port.canCapture()))) throw new Error('Finish pending FX bank operations before switching Memory.'); ports.switches.capture(); }

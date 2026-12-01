@@ -1,6 +1,6 @@
 import { Transport } from '../core/Transport';
 import { decodeProjectArchive } from './projectArchive';
-import { Rc505MemoryCommittedError, encodeRc505Memory, type Rc505Json, type Rc505MemoryDocument, type Rc505MemoryField, type Rc505MemoryRuntime } from './Rc505Memory';
+import { Rc505MemoryCommittedError, encodeRc505Memory, rc505MemoryContentKey, type Rc505Json, type Rc505MemoryDocument, type Rc505MemoryField, type Rc505MemoryRuntime } from './Rc505Memory';
 import { isNativeHostIncarnationId, nativeProjectArchiveSha256, type NativeBridgeClient, type NativeCatalogSlotStatus, type NativeDubMode, type NativeStatus } from './NativeBridgeClient';
 import { ProjectMemoryStore } from './projectMemoryStore';
 
@@ -219,9 +219,44 @@ export function createNativeRc505MemoryRuntime(port: NativeMemoryPort): Rc505Mem
     const status = port.status();
     return `${status?.hostIncarnationId ?? 'unknown'}:${status?.projectContentRevision ?? 'unknown'}:${Transport.getInstance().projectMutationRevision}:${port.editRevision()}:${JSON.stringify(status?.nativeTracks?.map((track) => (track as typeof track & { pan?: unknown }).pan) ?? null)}`;
   };
+  let contentHost: string | undefined;
+  let contentSettings = '';
+  let contentStatus: NativeStatus | null = null;
+  const contentRevision = () => {
+    const status = port.status();
+    if (status?.hostIncarnationId !== contentHost) {
+      contentHost = status?.hostIncarnationId;
+      contentStatus = null;
+      contentSettings = '';
+    }
+    if (status && status !== contentStatus) {
+      try {
+        const settings = nativeSettings(status, panSnapshot(port, status)?.values);
+        const rhythm = settings.rhythm as Record<string, Rc505Json>;
+        const { enabled: _running, ...authoredRhythm } = rhythm;
+        contentSettings = rc505MemoryContentKey({ ...settings, rhythm: authoredRhythm, output: outputSettings(status) });
+        contentStatus = status;
+      } catch {
+        // A pending or invalid readback is never substituted for confirmed authored settings.
+      }
+    }
+    const transport = Transport.getInstance();
+    const pcm = status?.nativeTracks?.map(track => [track.trackId, track.contentRevision, track.loopLengthSamples]);
+    const knownPcm = pcm?.length === 5 && pcm.every(track => Number.isSafeInteger(track[1]));
+    return rc505MemoryContentKey([contentHost, transport.bpm, transport.timeSignature, transport.masterTrackId,
+      transport.masterLoopLengthSamples, knownPcm ? pcm : status?.projectContentRevision, contentSettings]);
+  };
   const assertStopped = (status: NativeStatus | null) => { const result = stopped(status); if (!result.allowed) throw new Error(result.reason); };
   return {
     revision,
+    contentRevision,
+    isPristine: () => {
+      const status = port.status();
+      if (!status?.engineRunning || status.nativeTracks?.length !== 5 ||
+          status.projectContentRevisionSnapshotStable !== true) return null;
+      return status.nativeTracks.every(track => track.state === 'Empty' && track.loopLengthSamples === 0
+        && Number.isSafeInteger(track.contentRevision) && track.contentRevision! <= 1);
+    },
     canSwitch: () => {
       if (port.pendingEdits?.()) return { allowed: false, reason: 'Wait for pending Native FX or PAN edits before switching Memory.' };
       const status = port.status();
