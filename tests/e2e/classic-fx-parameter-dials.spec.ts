@@ -161,7 +161,9 @@ for (const root of ['menu', 'loop'] as const) {
     await page.locator(`[data-panel-control="${root}"]`).click();
     await expect(screen).toHaveAttribute('data-classic-screen', `${root}-root`);
     const items = root === 'menu' ? RC505_MENU_ROOT_ITEMS : RC505_LOOP_ROOT_ITEMS;
-    const expectedIds = root === 'loop' ? [['track', 'rec', 'play'], ['input-fx', 'track-fx', 'rhythm', 'name']] : [['input', 'output', 'mixer'], ['ctl-func', 'assign', 'usb', 'midi'], ['setup', 'factory-reset']];
+    const expectedIds = root === 'loop'
+      ? [['track', 'rec', 'play'], ['input-fx', 'track-fx', 'rhythm', 'name']]
+      : [['input', 'output', 'mixer'], ['ctl-func', 'assign', 'usb', 'midi'], ['setup', 'factory-reset'], ['start-here', 'project', 'performance', 'native-load']];
     const pages = expectedIds.length;
     expect(items.length).toBe(expectedIds.flat().length);
     for (let pageIndex = 0; pageIndex < pages; pageIndex += 1) {
