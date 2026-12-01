@@ -25,4 +25,16 @@ The team paused concurrent builds and Chromium tests during this [second sweep](
 | 48 kHz, 128 | Playback, LIVE_MONO | 1.204, 1.722 | 2.583, 6.768 | 3, 18 |
 | 48 kHz, 256 | Playback, LIVE_MONO | 2.483, 2.316 | 5.166, 4.065 | 3, 2 |
 
+### Lowest passing tested playback block
+
+The [large-block sweep](large-classic-matrix.json) used 48 kHz, five stereo playback tracks, all shared Track FX gates on, no private FX, default Rhythm enabled, and Pitch off. Input slots were LPF, Manual Pan, Dynamics and Radio. Shared Track slots were Chorus, Reverb, Tape Echo and Stereo Enhance. All FX used their factory algorithm defaults with no parameter overrides. Each block size was measured twice for 3000 callbacks, with the second pass in the opposite order.
+
+| Frames | Deadline ms | P99 ms, passes 1 and 2 | P99.9 ms, passes 1 and 2 | Max ms, passes 1 and 2 | Deadline misses, passes 1 and 2 |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| 256 | 5.333 | 1.542, 0.949 | 4.945, 1.033 | 20.207, 1.064 | 3, 0 |
+| 512 | 10.667 | 3.025, 1.846 | 5.485, 3.186 | 11.485, 5.178 | 1, 0 |
+| 1024 | 21.333 | 6.561, 3.103 | 11.432, 5.885 | 14.730, 11.048 | 0, 0 |
+
+The allocation tracker reported zero across all rows. The PCM hash matched within each repeated block size. 1024 frames is the lowest passing block in this repeat series for the specified software playback profile. The LCD compares confirmed configuration to the benchmark case. The observed timing depends on current host load and the chosen settings. Timing tails much higher than the median persisted across block sizes. The callback wall timer includes scheduler interruptions, and these measurements do not identify the source of an individual interruption.
+
 Physical latency, XRUNs and device endurance are **HARDWARE_BLOCKED** in this device-free harness. A read-only Windows inventory found 23 present MEDIA and AudioEndpoint devices and 10 sound adapters with OK status. No device matched the RC-505, BOSS or Roland names, and no Native host listened on port 17755. No audio device, driver, application, effect configuration or audio session was changed for the measurements.
