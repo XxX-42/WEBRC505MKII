@@ -26,6 +26,7 @@ function makeEngine(contextState: AudioContextState, label: string) {
     isRecoverySnapshotCurrent: vi.fn(() => true),
     assertRetirableAfterRecoveryAdoption: vi.fn(),
     retireAfterRecoveryAdoption: vi.fn(),
+    inheritPerformanceRecording: vi.fn(),
     prepareRecoveryAdoption: vi.fn(() => { adoptionState = 'prepared'; }),
     claimRecoveryAdoption: vi.fn(() => {
       if (adoptionState !== 'prepared') return false;
@@ -135,6 +136,7 @@ describe('Browser recovery facade adoption', () => {
     expect(candidate.attachTransportBpmChangeSubscription).toHaveBeenCalledOnce();
     expect(oldEngine.detachTransportBpmChangeSubscription).toHaveBeenCalledOnce();
     expect(oldEngine.retireAfterRecoveryAdoption).toHaveBeenCalledOnce();
+    expect(candidate.inheritPerformanceRecording).toHaveBeenCalledExactlyOnceWith(oldEngine);
     expect(statuses).toEqual(['old closed engine', 'recovered candidate']);
 
     oldEngine.emitStatus({ ...oldEngine.status, message: 'late old event' });
@@ -162,6 +164,7 @@ describe('Browser recovery facade adoption', () => {
     expect(candidate.getRecoveryAdoptionState()).toBe('prepared');
     expect(candidate.detachTransportBpmChangeSubscription).toHaveBeenCalledOnce();
     expect(oldEngine.detachTransportBpmChangeSubscription).not.toHaveBeenCalled();
+    expect(candidate.inheritPerformanceRecording).not.toHaveBeenCalled();
     unsubscribe();
   });
 

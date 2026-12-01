@@ -8,6 +8,7 @@ import { BROWSER_OFFICIAL_PARAMETER_KEYS } from './fx/official/browserBindings';
 import { BROWSER_OFFICIAL_PARAMETER_KEYS as BROWSER_OFFICIAL_STREAM_KEYS } from './fx/dsp/OfficialBrowserParameters';
 import { findOfficialRuntimeParameter, resolveOfficialEffect, isOfficialRuntimeValueValid, mergeOfficialParameterEdit } from './fx/official/parameters';
 import { TrackAudio } from './TrackAudio';
+import { BrowserPerformanceRecorder, unavailablePerformanceRecorderStatus } from './export/BrowserPerformanceRecorder';
 import { createBrowserRc505MemoryRuntime, type BrowserMemoryConfiguration } from './BrowserRc505Memory';
 import type { Rc505MemoryRuntime } from './Rc505Memory';
 import { Track, TrackState } from '../core/types';
@@ -339,6 +340,44 @@ export class BrowserAudioEngine implements IAudioEngine {
     }
     public mainGainNode: GainNode;
     public masterGainNode: GainNode;
+    private performanceRecorder: BrowserPerformanceRecorder | null = null;
+
+    private getPerformanceRecorder(): BrowserPerformanceRecorder {
+        return this.performanceRecorder ??= new BrowserPerformanceRecorder(
+            this.context, this.masterGainNode, url => this.loadAudioWorkletModule(url), () => this.emitStatus(),
+        );
+    }
+
+    public getPerformanceRecordingStatus() {
+        if (!this.performanceRecorder && !this.getUiStatus().ready) {
+            return unavailablePerformanceRecorderStatus('Start Browser audio before recording the Master output.');
+        }
+        return this.getPerformanceRecorder().getStatus();
+    }
+
+    public async startPerformanceRecording(): Promise<void> {
+        if (!this.getUiStatus().ready) throw new Error('Start Browser audio before recording the Master output.');
+        await this.getPerformanceRecorder().start();
+    }
+
+    public async stopPerformanceRecording(): Promise<void> {
+        if (!this.performanceRecorder) throw new Error('No performance recording is running.');
+        await this.performanceRecorder.stop();
+    }
+
+    public async exportPerformanceWav(): Promise<Blob> {
+        if (!this.performanceRecorder) throw new Error('Finish a performance recording before exporting WAV.');
+        return this.performanceRecorder.exportWav();
+    }
+
+    /** Keep the confirmed software Master take available after a closed-context recovery. */
+    public inheritPerformanceRecording(previous: BrowserAudioEngine): void {
+        const source = previous.performanceRecorder;
+        if (!source) return;
+        source.interrupt('Browser output closed. Saved all confirmed performance frames.');
+        this.getPerformanceRecorder().adoptTakeFrom(source);
+    }
+
     /** Shared Track FX wet sum; each track gates its post-fader signal into this bus. */
     public sharedTrackFxInputBus: GainNode;
     /** Shared Track FX bypass sum, recombined with wet output before TrackMix. */
