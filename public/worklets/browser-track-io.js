@@ -50,6 +50,7 @@ class BrowserOverdubProcessor extends AudioWorkletProcessor {
     this.appliedExclusiveEnd = null;
     this.processorStopFrame = null;
     this.patchPool = new Array(this.poolSize).fill(null);
+    this.patchesInFlight = 0;
     this.patchMessage = {
       type: 'OVERDUB_PATCH', sequence: 0, slotIndex: 0, validFrames: 0,
       patchFlushFrames: 0,
@@ -208,6 +209,8 @@ class BrowserOverdubProcessor extends AudioWorkletProcessor {
     this.processorStopFrame = null;
     this.appliedExclusiveEnd = null;
 
+    this.patchPool.fill(null);
+    this.patchesInFlight = 0;
     for (let index = 0; index < this.poolSize; index += 1) {
       const buffer = message.buffers[index];
       if (
@@ -242,6 +245,7 @@ class BrowserOverdubProcessor extends AudioWorkletProcessor {
   recyclePatchBuffer(slotIndex, indices, values, rightValues, oldValues, oldRightValues) {
     if (
       !Number.isInteger(slotIndex) || slotIndex < 0 || slotIndex >= this.poolSize ||
+      this.patchPool[slotIndex] !== null || this.patchesInFlight === 0 ||
       !(indices instanceof Uint32Array) || indices.length !== this.bufferCapacity ||
       !(values instanceof Float32Array) || values.length !== this.bufferCapacity ||
       !(oldValues instanceof Float32Array) || oldValues.length !== this.bufferCapacity ||
@@ -254,6 +258,7 @@ class BrowserOverdubProcessor extends AudioWorkletProcessor {
       oldValues, oldRightValues: this.channelCount > 1 ? oldRightValues : null,
       startInputFrame: null, endInputFrame: null, validFrames: 0,
     };
+    this.patchesInFlight -= 1;
   }
 
   findAvailablePatch() {
@@ -314,6 +319,7 @@ class BrowserOverdubProcessor extends AudioWorkletProcessor {
     if (!patch || patch.validFrames <= 0) return;
 
     this.patchPool[slotIndex] = null;
+    this.patchesInFlight += 1;
     this.patchMessage.sequence = this.patchSequence;
     this.patchMessage.slotIndex = slotIndex;
     this.patchMessage.validFrames = patch.validFrames;
@@ -648,8 +654,12 @@ class BrowserOverdubProcessor extends AudioWorkletProcessor {
                 this.noteOverflow();
             } else {
               const patch = this.patchPool[patchSlot];
+              // Keep the last local buffer while the controller owns the other
+              // slots. On a healthy port we still flush every 512 frames. With
+              // delayed recycling the existing slot absorbs a bounded range.
+              const canBatch = this.batchPatchMessages && this.patchesInFlight < this.poolSize - 1;
               if (patch && (patch.validFrames === this.bufferCapacity
-                || (this.batchPatchMessages && patch.validFrames >= this.patchFlushFrames))) {
+                || (canBatch && patch.validFrames >= this.patchFlushFrames))) {
                 this.sendPatch(patchSlot);
                 patchSlot = -1;
               }
