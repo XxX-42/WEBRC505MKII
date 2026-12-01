@@ -23,12 +23,13 @@ test('replica keeps the physical control inventory and warns below readable view
     await expect(face.locator('button:visible')).toHaveCount(41);
     await expect(face.locator('.hardware-knob-wrapper:visible')).toHaveCount(7);
     await expect(face.locator('.hardware-fader')).toHaveCount(5);
-    await expect(face.getByRole('button', { name: 'Toggle Undo/Redo control layer', exact: true })).toBeDisabled();
-    await expect(face.getByRole('button', { name: 'Record or play track', exact: true }).first()).toBeDisabled();
-    const disabledRecord = face.locator('.track-strip[data-track-id="1"] [data-panel-control="record-play"]');
-    await expect(disabledRecord).toHaveCSS('opacity', '0.64');
-    await expect(disabledRecord.locator('.button-label')).toHaveCSS('color', 'rgb(241, 242, 245)');
-    await expect(face.locator('.track-strip[data-track-id="1"] .stop-disc')).toHaveCSS('opacity', '0.62');
+    const undoLayer = face.getByRole('button', { name: 'Toggle Undo/Redo control layer', exact: true });
+    const previewRecord = face.locator('.track-strip[data-track-id="1"] [data-panel-control="record-play"]');
+    await expect(undoLayer).toBeEnabled();
+    await expect(previewRecord).toBeEnabled();
+    await expect(previewRecord).toHaveCSS('opacity', '1');
+    await expect(previewRecord.locator('.button-label')).toHaveCSS('color', 'rgb(211, 215, 223)');
+    await expect(face.locator('.track-strip[data-track-id="1"] .stop-disc')).toHaveCSS('opacity', '1');
     if (viewport.width === 1366) {
       const memoryCells = page.locator('.play-memory-large, .play-memory-name');
       expect(await memoryCells.allTextContents()).toEqual(['--', '—EDITED · PARTIAL']);
@@ -43,6 +44,35 @@ test('replica keeps the physical control inventory and warns below readable view
     await page.screenshot({ path: testInfo.outputPath(`replica-${viewport.width}.png`), fullPage: true });
     if (viewport.width !== 390) {
       await page.getByTestId('rc505-lcd-screen').screenshot({ path: testInfo.outputPath(`lcd-${viewport.width}.png`) });
+    }
+    if (viewport.width === 1920) {
+      const expectEmptyAudioSession = async () => {
+        const session = await page.evaluate(async () => {
+          const { AudioEngine } = await import('/src/audio/AudioEngine.ts');
+          const engine = AudioEngine.getInstance();
+          const { engineRunning, inputState } = engine.getUiStatus();
+          return { engineRunning, inputState, tracks: engine.tracks.map((track, index) => {
+            const { canUndo, canRedo } = engine.getTrackHistoryStatus(index + 1);
+            return { state: track.state, phrase: engine.getTrackHasPhrase(index + 1), canUndo, canRedo };
+          }) };
+        });
+        expect(session).toEqual({ engineRunning: false, inputState: 'not-requested',
+          tracks: Array(5).fill({ state: 'EMPTY', phrase: false, canUndo: false, canRedo: false }) });
+      };
+      await previewRecord.click();
+      await expect(previewRecord).toHaveAttribute('data-led-color', 'red');
+      await previewRecord.click();
+      await expect(previewRecord).toHaveAttribute('data-led-color', 'green');
+      await expectEmptyAudioSession();
+      await undoLayer.click();
+      await expect(undoLayer).toHaveAttribute('data-selected', 'true');
+      await expect(previewRecord).toHaveAttribute('data-hardware-role', 'UNDO');
+      await previewRecord.click();
+      await expect(previewRecord).toHaveAttribute('data-hardware-role', 'REDO');
+      await expectEmptyAudioSession();
+      await previewRecord.click();
+      await expect(previewRecord).toHaveAttribute('data-hardware-role', 'UNDO');
+      await expectEmptyAudioSession();
     }
   }
   expect(errors).toEqual([]);
