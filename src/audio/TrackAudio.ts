@@ -609,7 +609,7 @@ export class TrackAudio {
     private positionUpdaterFrame: number | null = null;
     private disposed = false;
 
-    constructor(engine: IAudioEngine, track: Track, index: number, sharedStates: Int32Array | null, sharedPositions: Float32Array | null, historyBudget = getBrowserPcmHistoryBudget(engine)) {
+    constructor(engine: IAudioEngine, track: Track, index: number, sharedStates: Int32Array | null, sharedPositions: Float32Array | null, historyBudget = getBrowserPcmHistoryBudget(engine), transport = Transport.getInstance()) {
         this.track = track;
         this.lastLoopSyncSw = track.loopSyncSw;
         this.trackIndex = index;
@@ -618,7 +618,7 @@ export class TrackAudio {
 
         this.engine = engine;
         this.pcmHistoryBudget = historyBudget;
-        this.transport = Transport.getInstance();
+        this.transport = transport;
         this.transport.on('master-phase-change', this.masterPhaseChangeListener);
         this.unsubscribeRhythmPhaseChange = this.engine.onBrowserRhythmPhaseChange?.(this.rhythmPhaseChangeListener) ?? null;
         const ctx = this.engine.context;

@@ -167,6 +167,10 @@ export class Transport {
 
     private constructor() { }
 
+    public static createIsolated(): Transport {
+        return new Transport();
+    }
+
     public static getInstance(): Transport {
         if (!Transport.instance) {
             Transport.instance = new Transport();
