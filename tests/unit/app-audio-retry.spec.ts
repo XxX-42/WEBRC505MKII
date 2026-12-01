@@ -1,15 +1,28 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { flushPromises, mount, type VueWrapper } from '@vue/test-utils';
+import App from '../../src/App.vue';
+
+const ports = vi.hoisted(() => ({
+  getEngine: vi.fn(),
+  getMemory: vi.fn(),
+  inspectCapabilities: vi.fn(),
+  download: vi.fn(),
+}));
+vi.mock('../../src/audio/AudioEngine', () => ({ AudioEngine: { getInstance: ports.getEngine, setPreferredMode: vi.fn() } }));
+vi.mock('../../src/composables/useRc505Memory', () => ({ useRc505Memory: ports.getMemory }));
+vi.mock('../../src/audio/browserAudioCapabilities', () => ({ inspectBrowserAudioCapabilities: ports.inspectCapabilities }));
+vi.mock('../../src/audio/export/downloadProjectEnvelope', () => ({ downloadProjectEnvelope: ports.download }));
+// These surfaces are outside App's startup/retry path. Stub their modules so a
+// single gesture test never has to load the five-track graph or the demo DSP.
+vi.mock('../../src/components/shells/ClassicShell.vue', () => ({ default: { render: () => null } }));
+vi.mock('../../src/components/shells/TechShell.vue', () => ({ default: { render: () => null } }));
+vi.mock('../../src/components/WebToolLayer.vue', () => ({ default: { render: () => null } }));
+vi.mock('../../src/audio/BrowserLoopDemo', () => ({ BrowserLoopDemo: class { async stop() {} } }));
 
 describe('App audio startup', () => {
   let wrapper: VueWrapper | null = null;
   afterEach(() => {
     wrapper?.unmount(); wrapper = null;
-    vi.resetModules();
-    vi.doUnmock('../../src/audio/AudioEngine');
-    vi.doUnmock('../../src/audio/browserAudioCapabilities');
-    vi.doUnmock('../../src/composables/useRc505Memory');
-    vi.doUnmock('../../src/audio/export/downloadProjectEnvelope');
     vi.clearAllMocks();
   });
 
@@ -35,21 +48,16 @@ describe('App audio startup', () => {
     };
     const memory = { state: { busy: false, dirty: false, name: 'Test set' }, refresh: vi.fn(),
       exportProject: vi.fn(async () => new Uint8Array([1, 2, 3])) };
-    const download = vi.fn();
-    vi.doMock('../../src/audio/AudioEngine', () => ({ AudioEngine: { getInstance: () => engine, setPreferredMode: vi.fn() } }));
-    vi.doMock('../../src/audio/browserAudioCapabilities', () => ({
-      inspectBrowserAudioCapabilities: () => ({
-        outputIssue: issues.outputIssue ? { message: issues.outputIssue } : null,
-        inputIssue: issues.inputIssue ? { message: issues.inputIssue } : null,
-      }),
-    }));
-    vi.doMock('../../src/composables/useRc505Memory', () => ({ useRc505Memory: () => memory }));
-    vi.doMock('../../src/audio/export/downloadProjectEnvelope', () => ({ downloadProjectEnvelope: download }));
-    const App = (await import('../../src/App.vue')).default;
-    wrapper = mount(App, { global: { stubs: { Teleport: true, WebToolLayer: true, ClassicShell: true, TechShell: true } } });
+    ports.getEngine.mockReturnValue(engine);
+    ports.getMemory.mockReturnValue(memory);
+    ports.inspectCapabilities.mockReturnValue({
+      outputIssue: issues.outputIssue ? { message: issues.outputIssue } : null,
+      inputIssue: issues.inputIssue ? { message: issues.inputIssue } : null,
+    });
+    wrapper = mount(App, { global: { stubs: { Teleport: true } } });
     await flushPromises();
     return {
-      engine, status, memory, download,
+      engine, status, memory, download: ports.download,
       emitStatus: () => listener?.({ ...status }),
       setRecoveryPending: (value: boolean) => { recoveryPending = value; },
       setContextClosed: (value: boolean) => { contextClosed = value; },
