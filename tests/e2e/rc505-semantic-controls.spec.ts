@@ -71,12 +71,30 @@ test('Classic WRITE chord, NAME and encoder recall preserve real stereo PCM and 
     AudioEngine.getInstance().tracks[0].track.playLevel = 23;
   });
   await expect(lcd(page)).toContainText('EDITED');
-  // Turning below 01 recalls 01; wait for confirmed content, never an old SAVED label.
-  await button(page, 'screen-encoder-1').focus(); await page.keyboard.press('ArrowLeft');
-  await expect.poll(async () => page.evaluate(async () => {
+  const playLevel = () => page.evaluate(async () => {
     const { AudioEngine } = await (new Function('return import("/src/audio/AudioEngine.ts")'))();
     return AudioEngine.getInstance().tracks[0].track.playLevel;
-  })).toBe(100);
+  });
+  // At slot 01 the lower end of the knob still recalls 01. Edited content
+  // must survive until the musician explicitly accepts the replacement.
+  const requestRecall = async () => {
+    await button(page, 'screen-encoder-1').focus(); await page.keyboard.press('ArrowLeft');
+    await expect(lcd(page)).toHaveAttribute('data-classic-screen', 'editor-project');
+    for (const choice of ['save', 'discard', 'cancel']) {
+      await expect(lcd(page).getByTestId('lcd-field-project-' + choice)).toBeEnabled();
+    }
+    expect(await playLevel()).toBe(23);
+  };
+  await requestRecall();
+  await lcd(page).getByTestId('lcd-field-project-cancel').click();
+  await button(page, 'exit').click();
+  await expect(lcd(page)).toContainText('EDITED');
+  expect(await playLevel()).toBe(23);
+  await requestRecall();
+  await lcd(page).getByTestId('lcd-field-project-discard').click();
+  await expect.poll(playLevel).toBe(100);
+  await expect(lcd(page)).toContainText('PROJECT LOADED');
+  await button(page, 'exit').click();
   await expect(lcd(page)).toContainText('SAVED');
   const result = await page.evaluate(async () => {
     const load = (path: string) => (new Function('path', 'return import(path)'))(path);
