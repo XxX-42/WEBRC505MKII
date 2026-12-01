@@ -149,9 +149,13 @@
       this.currentTime = 0;
       this.baseLatency = 0.01;
       this.destination = new MockAudioNode();
-      this.audioWorklet = {
+      this._audioWorklet = {
         addModule: async () => undefined,
       };
+    }
+
+    get audioWorklet() {
+      return this._audioWorklet;
     }
 
     resume() {
