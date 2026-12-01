@@ -32,7 +32,7 @@ test('replica keeps the physical control inventory and warns below readable view
     await expect(face.locator('.track-strip[data-track-id="1"] .stop-disc')).toHaveCSS('opacity', '1');
     if (viewport.width === 1366) {
       const memoryCells = page.locator('.play-memory-large, .play-memory-name');
-      expect(await memoryCells.allTextContents()).toEqual(['--', '—EDITED · PARTIAL']);
+      await expect(memoryCells).toHaveText(['--', '—NEW · PARTIAL']);
       expect(await memoryCells.evaluateAll((elements) => elements.every((element) => {
         return element.scrollWidth <= element.clientWidth && element.scrollHeight <= element.clientHeight;
       }))).toBe(true);

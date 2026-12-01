@@ -77,7 +77,7 @@
           <div v-if="!lcdDetail && tempoScreen" class="tempo-display" data-testid="tempo-screen"><span>TEMPO</span><strong>{{ bpm.toFixed(1) }}</strong><small>KNOB 4 · BPM</small></div>
           <div v-else-if="!lcdDetail && isPlayOverview" class="play-overview" :data-play-screen="playScreenId">
             <div class="play-tempo">♪={{ bpm.toFixed(1) }}</div>
-            <template v-if="playScreenId === 'memory-number'"><div class="play-memory-large">{{ playMemoryNumber }}</div><div class="play-memory-name">{{ memory.state.name || '—' }}<small>{{ memory.state.busy ? 'PLEASE WAIT' : memory.state.dirty ? 'EDITED · PARTIAL' : 'SAVED · PARTIAL' }}</small></div></template>
+            <template v-if="playScreenId === 'memory-number'"><div class="play-memory-large">{{ playMemoryNumber }}</div><div class="play-memory-name">{{ memory.state.name || '—' }}<small>{{ playMemoryStatus }}</small></div></template>
             <template v-else><div class="play-memory-header"><b>{{ playMemoryNumber }}</b> {{ memory.state.name || '—' }}</div>
               <div v-if="playScreenId === 'track-status' || playScreenId === 'loop-tracks'" class="play-track-icons">
                 <div v-for="track in playTracks" :key="track.id" class="play-track" :data-track="track.id" :title="track.description">
@@ -434,6 +434,11 @@ const tempoScreen = ref(false);
 const playScreenId = computed(() => classicView.value.kind === 'play' ? RC505_PLAY_SCREENS[classicView.value.pageIndex]?.id : undefined);
 const isPlayOverview = computed(() => classicView.value.kind === 'play' && classicView.value.pageIndex < 5);
 const playMemoryNumber = computed(() => memory.state.number === null ? '--' : String(memory.state.number).padStart(2, '0'));
+const playMemoryStatus = computed(() => {
+  if (memory.state.busy) return 'PLEASE WAIT';
+  if (memory.state.dirty) return 'EDITED · PARTIAL';
+  return memory.state.number === null ? 'NEW · PARTIAL' : 'SAVED · PARTIAL';
+});
 const playTracks = computed(() => {
   capabilityRevision.value;
   if (playScreenId.value !== 'track-status' && playScreenId.value !== 'loop-tracks') return [];
@@ -856,7 +861,7 @@ const lcdDataRows = computed<LcdDataRow[]>(() => {
         return [
           { key: 'memory-number', label: 'MEMORY NO.', value: memory.state.number === null ? '--' : String(memory.state.number).padStart(2, '0') },
           { key: 'memory-name', label: 'NAME', value: memory.state.name || '—' },
-          { key: 'memory-support', label: 'MEMORY DATA', value: memory.state.busy ? 'PLEASE WAIT' : memory.state.dirty ? 'EDITED · PARTIAL' : 'SAVED · PARTIAL' },
+          { key: 'memory-support', label: 'MEMORY DATA', value: playMemoryStatus.value },
         ];
       case 'track-status':
         return [1, 2, 3, 4, 5].map((trackId) => ({
