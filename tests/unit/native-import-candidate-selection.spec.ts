@@ -28,6 +28,7 @@ function recovery(operationId: string, state: ProjectRecoveryMetadata['state']):
 async function settle() { await nextTick(); await Promise.resolve(); await nextTick(); }
 
 function field(editor: ReturnType<typeof useDeviceScreenEditor>, key: string) {
+  for (let remaining = editor.pageIndex.value; remaining > 0; remaining--) editor.stepPage(-1);
   for (let page = 0; page < editor.pageCount.value; page += 1) {
     const found = editor.fields.value.find((item) => item.key === key);
     if (found) return found;
