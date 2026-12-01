@@ -16,7 +16,7 @@ function fixture(archiveBpm = 120) {
   let status = {
     hostIncarnationId,
     mixerLevels: [80, 90, 100, 110, 120, 130, 140],
-    engineRunning: true, projectContentRevision: 7, projectContentRevisionSnapshotStable: true,
+    engineRunning: true, monitoringEnabled: false, projectContentRevision: 7, projectContentRevisionSnapshotStable: true,
     nativeTracks: Array.from({ length: 5 }, (_, index) => ({ trackId: index + 1, state: 'Empty', contentRevision: 0,
       loopTransportRequestedRevision: 0, loopTransportAppliedRevision: 0, loopTransportFaultRevision: 0,
       loopTransportAppliedOneShot: false,
@@ -93,6 +93,40 @@ afterEach(() => {
 });
 
 describe('Native semantic Memory runtime', () => {
+  it('refuses a project replacement with Native INPUT THRU active before uploading anything', async () => {
+    const h = fixture();
+    const document = await h.runtime.capture();
+    h.hostStatus().monitoringEnabled = true;
+    await expect(h.runtime.prepare(document, h.runtime.revision())).rejects.toThrow(/INPUT THRU off/);
+    expect(h.bridge.beginProjectArchiveImport).not.toHaveBeenCalled();
+    expect(h.hostStatus().monitoringEnabled).toBe(true);
+  });
+  it('prepares old Rhythm-on documents with Rhythm muted and the original pattern intact', async () => {
+    const h = fixture();
+    h.hostStatus().nativeRhythm!.enabled = true;
+    h.hostStatus().nativeRhythm!.patternIndex = 106;
+    const document = await h.runtime.capture();
+    const prepared = await h.runtime.prepare(document, h.runtime.revision());
+    const encoded = h.bridge.beginProjectArchiveImport.mock.calls[0]![0] as Uint8Array;
+    const candidate = await decodeRc505Memory(encoded);
+    expect(candidate.extensions.WEBRC.nativeMemory).toMatchObject({ rhythm: { enabled: false, patternIndex: 106 } });
+    expect(candidate.semantics.fields['rhythm.settings']?.value).toMatchObject({ enabled: false, patternIndex: 106 });
+    expect(document.semantics.fields['rhythm.settings']?.value).toMatchObject({ enabled: true, patternIndex: 106 });
+    expect(h.hostStatus().nativeRhythm!.enabled).toBe(true);
+    await prepared.dispose();
+  });
+  it('separates Native transport epoch changes from confirmed authored project content', async () => {
+    const h = fixture();
+    const originalTransaction = h.runtime.revision();
+    const originalContent = h.runtime.contentRevision!();
+    const status = h.hostStatus();
+    h.publish({ ...status, projectContentRevision: 8,
+      nativeTracks: status.nativeTracks!.map(track => ({ ...track, state: 'Playing' })) });
+    expect(h.runtime.revision()).not.toBe(originalTransaction);
+    expect(h.runtime.contentRevision!()).toBe(originalContent);
+    h.publish({ ...status, projectContentRevision: 9, mixerLevels: [90, ...status.mixerLevels!.slice(1)] });
+    expect(h.runtime.contentRevision!()).not.toBe(originalContent);
+  });
   it('captures and restores coherent PAN, defaults legacy Memory to center, and rejects inconsistent fields', async () => {
     const h = fixture();
     const status = h.hostStatus() as any;

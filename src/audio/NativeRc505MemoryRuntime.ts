@@ -353,6 +353,9 @@ export function createNativeRc505MemoryRuntime(port: NativeMemoryPort): Rc505Mem
       const expectedHostIncarnationId = port.status()?.hostIncarnationId;
       const current = await port.bridge.getStatus();
       assertStopped(current);
+      if (current.monitoringEnabled !== false) {
+        throw new Error('Turn Native INPUT THRU off before opening a project.');
+      }
       assertNoPendingAutoRec(port, current);
       assertLoopTransportReadback(current);
       const currentPans = panSnapshot(port, current);
@@ -490,6 +493,7 @@ export function createNativeRc505MemoryRuntime(port: NativeMemoryPort): Rc505Mem
       }
       const decodedArchive = await decodeProjectArchive(document.archive);
       const importHostStatus = await port.bridge.getStatus();
+      if (importHostStatus.monitoringEnabled !== false) throw new Error('Native INPUT THRU changed before Memory preparation; no import was submitted.');
       if (JSON.stringify(panSnapshot(port, importHostStatus)) !== JSON.stringify(currentPans)) {
         throw new Error('Native PAN changed during Memory preparation; no import was submitted.');
       }
@@ -502,9 +506,18 @@ export function createNativeRc505MemoryRuntime(port: NativeMemoryPort): Rc505Mem
         throw new Error('This Native host does not advertise ProjectArchive v2 support; the archive was not uploaded and current loops were left unchanged. Use Browser mode or a Native host with v2 support.');
       }
       const savedTransport = decodedArchive.transport;
-      const bytes = await encodeRc505Memory(document);
+      const rhythm = settings.rhythm;
+      if (!rhythm || typeof rhythm !== 'object' || Array.isArray(rhythm) || typeof rhythm.enabled !== 'boolean') {
+        throw new Error('Native Memory Rhythm configuration is invalid.');
+      }
+      const quietRhythm = { ...rhythm, enabled: false };
       const targetExtensions = structuredClone(document.extensions.WEBRC);
+      targetExtensions.nativeMemory = { ...settings, rhythm: quietRhythm };
       const targetFields = structuredClone(document.semantics.fields);
+      const rhythmField = targetFields['rhythm.settings'];
+      if (rhythmField?.availability === 'supported') rhythmField.value = quietRhythm;
+      const bytes = await encodeRc505Memory({ ...document,
+        semantics: { ...document.semantics, fields: targetFields }, extensions: { WEBRC: targetExtensions } });
       if (revision() !== expectedRevision || transport.projectMutationRevision !== operationStartTransportMutationRevision) {
         throw new Error('Native Memory or transport changed during preparation; no import was submitted.');
       }
@@ -609,6 +622,9 @@ export function createNativeRc505MemoryRuntime(port: NativeMemoryPort): Rc505Mem
               throw new Error('Native host restarted during Memory readback; generation status is unverifiable and no stale settings were installed.');
             }
             port.publish(status, false);
+            if (status.monitoringEnabled || status.nativeRhythm?.enabled) {
+              throw new Error('Native Memory committed, but stopped Rhythm and INPUT THRU could not be confirmed.');
+            }
             if (targetRecQuantize !== undefined &&
                 (status.nativeMemory?.recQuantize !== targetRecQuantize || status.nativeRecordPlay?.quantize !== targetRecQuantize)) {
               throw new Error('Native Memory committed, but REC QUANTIZE failed same-host readback.');
