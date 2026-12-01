@@ -57,6 +57,10 @@ export const RC505_MENU_ROOT_ITEMS: readonly Rc505DisplayRootItem[] = [
   { id: 'midi', label: 'MIDI', reason: 'MIDI settings are not exposed by the current audio controller.' },
   { id: 'setup', label: 'SETUP', target: 'menu' },
   { id: 'factory-reset', label: 'FACTORY RESET', reason: 'Factory reset is not implemented in this build.' },
+  { id: 'start-here', label: 'START HERE', target: 'menu' },
+  { id: 'project', label: 'PROJECT', target: 'menu' },
+  { id: 'performance', label: 'PERFORM REC', target: 'menu' },
+  { id: 'native-load', label: 'NATIVE LOAD', target: 'menu' },
 ];
 
 // Owner eng04/chs04 p13 explicitly pictures LOOP as 3 + 4. MENU p17
@@ -64,7 +68,8 @@ export const RC505_MENU_ROOT_ITEMS: readonly Rc505DisplayRootItem[] = [
 // documented category order and is an explicit engineering grouping.
 export const RC505_ROOT_PAGE_IDS: Readonly<Record<Rc505DisplayRoot, readonly (readonly string[])[]>> = {
   loop: [['track', 'rec', 'play'], ['input-fx', 'track-fx', 'rhythm', 'name']],
-  menu: [['input', 'output', 'mixer'], ['ctl-func', 'assign', 'usb', 'midi'], ['setup', 'factory-reset']],
+  menu: [['input', 'output', 'mixer'], ['ctl-func', 'assign', 'usb', 'midi'], ['setup', 'factory-reset'],
+    ['start-here', 'project', 'performance', 'native-load']],
 };
 
 export type Rc505DisplayView =

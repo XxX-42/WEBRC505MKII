@@ -346,6 +346,7 @@ import { browserFxPlaySlot, nativeFxPlaySlot, unavailableFxPlaySlot } from '../.
 import { formatRc505TrackMeter } from '../../ui/rc505/Rc505TrackMeter';
 import { assertTrackFxApplyConfirmed } from '../../audio/TrackFxApplyStatus';
 import { useRc505Memory } from '../../composables/useRc505Memory';
+import { useLcdSoftwareMenu } from '../../composables/useLcdSoftwareMenu';
 import { Rc505NavigationChord, type Rc505NavigationKey } from '../../ui/rc505/Rc505NavigationChord';
 import { rhythmUiState, useRhythmUiControls } from '../../composables/rhythmUiState';
 import { getRc505RootPage, getRc505RootPageCount, getRc505RootPageStart } from '../../ui/rc505/Rc505DisplayStateMachine';
@@ -378,11 +379,19 @@ const classicState = device.classicState;
 const controls = useRc505Controls();
 const panelPreview = useClassicPanelPreview();
 const memory = useRc505Memory();
+const softwareCategory = computed(() => {
+  const view = classicState.value.view;
+  return view.kind === 'editor' && view.target === 'menu' ? view.category : '';
+});
+const softwareMenu = useLcdSoftwareMenu(engine, memory, softwareCategory, message => new Promise(resolve => {
+  window.dispatchEvent(new CustomEvent('rc505-request-confirmation', { detail: { message, surface: 'classic', resolve } }));
+}));
 const navigationChord = new Rc505NavigationChord();
 const inputBank = useFxPanelState('input');
 const trackBank = useTrackFxTargetState({ sharedOnly: true });
 const screenEditor = useDeviceScreenEditor({
   surface: 'classic',
+  softwareMenu,
   loopIndicator: useClassicPanelLoopIndicator(() => props.preview),
   loopStatusColors: useClassicPanelLoopStatusColors(() => props.preview),
   setInputMacro: (value) => emit('update:inputFxValue', value),
@@ -500,6 +509,7 @@ const lcdContextLabel = computed(() => {
   if (view.target === 'track-fx') return 'TRACK FX';
   if (view.target === 'rhythm') return 'RHYTHM';
   if (isLoopStatusColorsPage.value) return screenEditor.pageTitle.value;
+  if (['start-here', 'project', 'performance', 'native-load'].includes(view.category)) return screenEditor.pageTitle.value;
   return view.category.toUpperCase();
 });
 const menuRootSelected = computed(() => classicView.value.kind === 'menu-root');
@@ -964,7 +974,7 @@ const screenControls = computed<ScreenControl[]>(() => {
       onRotate: (delta, accelerated) => setScreenField(index, advanceRc505EncoderField({ ...field, value: field.encoderValue ?? field.value }, delta, accelerated)),
       onPress: field.disabled && !props.preview ? undefined : () => {
         screenEditor.selectField(index);
-        if (field.activate && !props.preview) void field.activate();
+        if (field.activate && (!props.preview || field.previewEditable)) void field.activate();
         else screenEditor.enter(undefined, props.preview);
       },
     }));
@@ -1153,6 +1163,9 @@ function exitPage(): void {
     return;
   }
   const view = classicState.value.view;
+  if (view.kind === 'editor' && view.category === 'project' && softwareMenu.project.pending.value) {
+    softwareMenu.project.cancel();
+  }
   if (view.kind === 'editor') pageActionHint.value = '';
   dispatchClassic({ type: 'EXIT' });
 }
@@ -1171,7 +1184,15 @@ function releaseNavigation(key: Rc505NavigationKey): void {
 function cancelNavigation(key: Rc505NavigationKey): void { navigationChord.cancel(key); }
 async function loadMemory(slot: number): Promise<void> {
   if (props.preview || classicView.value.kind !== 'play' || memory.state.busy) return;
-  try { await memory.load(slot); pageActionHint.value = ''; }
+  try {
+    await softwareMenu.project.load(slot);
+    if (softwareMenu.project.pending.value && classicView.value.kind === 'play') {
+      dispatchClassic({ type: 'OPEN_EDITOR', target: 'menu', category: 'project' });
+    } else if (softwareMenu.project.pending.value) {
+      softwareMenu.project.cancel();
+    }
+    pageActionHint.value = '';
+  }
   catch (error) { pageActionHint.value = error instanceof Error ? error.message : String(error); }
   finally { capabilityRevision.value += 1; }
 }

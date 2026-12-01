@@ -32,6 +32,7 @@ import { useRc505LoopIndicator, type Rc505LoopIndicatorMode } from './useRc505Lo
 import { useRc505LoopStatusColors } from './useRc505LoopStatusColors';
 import { RC505_LOOP_STATUS_PALETTE, type Rc505LoopStatusState } from '../ui/rc505/rc505ControlTypes';
 import { rc505LcdFieldText } from '../ui/rc505/Rc505LcdFieldText';
+import type { useLcdSoftwareMenu } from './useLcdSoftwareMenu';
 
 export type DeviceScreenFieldKind = 'number' | 'enum' | 'boolean' | 'action';
 
@@ -62,6 +63,7 @@ export interface DeviceScreenField {
 }
 
 export interface DeviceScreenEditorOptions {
+  softwareMenu?: ReturnType<typeof useLcdSoftwareMenu>;
   surface?: 'classic' | 'enhanced';
   panel?: DeviceEditorPanel;
   loopIndicator?: ReturnType<typeof useRc505LoopIndicator>;
@@ -1353,6 +1355,8 @@ export function useDeviceScreenEditor(options: DeviceScreenEditorOptions = {}) {
   const pages = computed(() => {
     statusRevision.value;
     const classicView = classic ? useDevicePanel().classicState.value.view : null;
+    const software = options.softwareMenu?.contents();
+    if (software) return [software.fields];
     // Official guide p.12: OUTPUT / ROUTING / INPUT/RHYTHM, INPUT THRU.
     // Only the existing global software monitoring route is expressible here.
     if (classicView?.kind === 'editor' && classicView.target === 'menu' && classicView.category.startsWith('output')) {
@@ -1486,6 +1490,8 @@ export function useDeviceScreenEditor(options: DeviceScreenEditorOptions = {}) {
   })));
   const pageTitle = computed(() => {
     const view = classic ? useDevicePanel().classicState.value.view : null;
+    const software = options.softwareMenu?.contents();
+    if (software) return software.title;
     if (view?.kind === 'editor' && view.target === 'memory') return view.category.toUpperCase();
     if (view?.kind === 'editor' && view.target === 'menu' && view.category === 'setup') {
       return view.pageIndex > 0 ? 'LOOP STATUS COLOR' : 'SETUP · LOOP INDICATOR';
@@ -1501,6 +1507,8 @@ export function useDeviceScreenEditor(options: DeviceScreenEditorOptions = {}) {
   const status = computed(() => {
     statusRevision.value;
     if (statusText.value) return statusText.value;
+    const software = options.softwareMenu?.contents();
+    if (software) return software.status;
     if (settings.error) return settings.error;
     const classicView = classic ? useDevicePanel().classicState.value.view : null;
     if (classicView?.kind === 'editor' && classicView.target === 'memory' && classicView.category === 'name') return `NAME: ${semanticMemory.state.name || '(EMPTY)'} · CHARACTER SET APPROXIMATION`;
@@ -1561,7 +1569,7 @@ export function useDeviceScreenEditor(options: DeviceScreenEditorOptions = {}) {
     const selected = fields.value[selectedFieldIndex.value];
     if (!selected || selected.disabled) return;
     if (selected.kind === 'action') {
-      if (!preview) void selected.activate?.();
+      if (!preview || selected.previewEditable) void selected.activate?.();
     } else if (typeof document !== 'undefined') document.getElementById(`lcd-field-${selected.key}`)?.focus({ preventScroll: true });
   }
 
