@@ -5,7 +5,7 @@ import type { BrowserRecoverySnapshot, BrowserRecoveryTrack } from './BrowserRec
 import { Transport } from '../core/Transport';
 import { TrackState, TransportState } from '../core/types';
 import { decodeProjectArchive } from './projectArchive';
-import type { Rc505Json, Rc505MemoryDocument, Rc505MemoryRuntime } from './Rc505Memory';
+import { rc505MemoryContentKey, type Rc505Json, type Rc505MemoryDocument, type Rc505MemoryRuntime } from './Rc505Memory';
 
 /** Authored configuration only: PCM lives exclusively in the legacy archive. */
 export interface BrowserMemoryConfiguration {
@@ -131,6 +131,30 @@ export function createBrowserRc505MemoryRuntime(engine: BrowserAudioEngine): Rc5
     engine.getTrackFxApply().map((gate) => [gate.semanticRevision, gate.requestedRevision, gate.pending]),
     engine.masterGainNode.gain.value, engine.mainGainNode.gain.value, engine.trackMixNode.gain.value,
   ]);
+  let lastConfigurationRevision = '';
+  let lastConfigurationKey = '';
+  const slotSettings = ({ slot, type, active, amount, parameters }: BrowserRecoverySnapshot['fx']['input'][number]) =>
+    ({ slot, type, active, amount, parameters });
+  const contentRevision = () => {
+    const transport = Transport.getInstance();
+    const configurationRevision = revision();
+    if (lastConfigurationRevision !== configurationRevision) {
+      const configuration = engine.captureMemoryConfiguration();
+      const { fx, rhythm, ...settings } = configuration;
+      lastConfigurationKey = rc505MemoryContentKey({
+        settings,
+        fx: { ...fx, input: fx.input.map(slotSettings), sharedTrack: fx.sharedTrack.map(slotSettings),
+          privateTracks: fx.privateTracks.map(bank => bank.map(slotSettings)) },
+        rhythm: { patternIndex: rhythm.patternIndex, kitIndex: rhythm.kitIndex, variation: rhythm.variation,
+          section: rhythm.section, swingPercent: rhythm.swingPercent, quantizeGrid: rhythm.quantizeGrid,
+          volumePercent: rhythm.volumePercent },
+      });
+      lastConfigurationRevision = configurationRevision;
+    }
+    return rc505MemoryContentKey([engine.tracks.map(track => track.projectRevision),
+      transport.bpm, transport.timeSignature, transport.masterTrackId, transport.masterLoopLengthSamples,
+      lastConfigurationKey]);
+  };
   const canSwitch = () => {
     const allowed = engine.context.state !== 'closed' && engine.tracks.length === 5
       && Transport.getInstance().state === TransportState.STOPPED && !engine.rhythmEngine.isRunning
@@ -146,7 +170,9 @@ export function createBrowserRc505MemoryRuntime(engine: BrowserAudioEngine): Rc5
     if (revision() !== expected) throw new Error('Browser Memory changed during preparation; incumbent audio is unchanged.');
   };
   const runtime: Rc505MemoryRuntime = {
-    revision, canSwitch,
+    revision, contentRevision, canSwitch,
+    isPristine: () => engine.tracks.length === 5 && engine.tracks.every(track =>
+      track.projectRevision === 0 && track.state === TrackState.EMPTY),
     capture: async () => {
       const expected = revision(); assertStable(expected);
       const state = engine.captureMemoryConfiguration();

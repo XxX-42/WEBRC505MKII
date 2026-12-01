@@ -2,6 +2,15 @@ import { decodeProjectArchive, PROJECT_ARCHIVE_LIMITS } from './projectArchive';
 import { withProjectArchiveMutationLock } from './projectArchiveMutationLock';
 
 export type Rc505Json = null | boolean | number | string | Rc505Json[] | { [key: string]: Rc505Json };
+
+/** Stable identity for small authored configuration objects, never raw PCM. */
+export function rc505MemoryContentKey(value: unknown): string {
+  if (value === null || typeof value !== 'object') return JSON.stringify(value) ?? 'undefined';
+  if (Array.isArray(value)) return '[' + value.map(rc505MemoryContentKey).join(',') + ']';
+  const object = value as Record<string, unknown>;
+  const keys = Object.keys(object).sort();
+  return '{' + keys.map(key => JSON.stringify(key) + ':' + rc505MemoryContentKey(object[key])).join(',') + '}';
+}
 export interface Rc505MemoryField {
   value: Rc505Json;
   availability: 'supported' | 'unsupported' | 'unknown';
@@ -25,6 +34,8 @@ export interface Rc505MemoryDocument {
 const MAGIC = new TextEncoder().encode('RC505ME1');
 const META_LIMIT = 256 * 1024;
 const HEADER_BYTES = 12;
+export const MAX_RC505_PROJECT_FILE_BYTES = PROJECT_ARCHIVE_LIMITS.maxArchiveBytes + META_LIMIT + HEADER_BYTES;
+const LEGACY_ARCHIVE_MAGIC = new TextEncoder().encode('RC505PA\0');
 const allowedRoots = /^(track\.[1-5]|record|play|inputFx|trackFx|rhythm|routing|assign|mixer)\.[A-Za-z0-9_.-]+$/;
 
 function record(value: unknown): value is Record<string, unknown> {
@@ -85,7 +96,7 @@ export async function encodeRc505Memory(document: Rc505MemoryDocument): Promise<
   return result;
 }
 export async function decodeRc505Memory(bytes: Uint8Array): Promise<Rc505MemoryDocument> {
-  if (bytes.byteLength < HEADER_BYTES || bytes.byteLength > PROJECT_ARCHIVE_LIMITS.maxArchiveBytes + META_LIMIT + HEADER_BYTES
+  if (bytes.byteLength < HEADER_BYTES || bytes.byteLength > MAX_RC505_PROJECT_FILE_BYTES
     || !MAGIC.every((v, i) => bytes[i] === v)) throw new Error('Not a supported RC505 semantic Memory envelope.');
   const length = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength).getUint32(8, true);
   if (length < 1 || length > META_LIMIT || HEADER_BYTES + length >= bytes.byteLength) throw new Error('Invalid Memory envelope length.');
@@ -99,6 +110,10 @@ export async function decodeRc505Memory(bytes: Uint8Array): Promise<Rc505MemoryD
 export interface Rc505MemoryRuntime {
   /** Changes on every PCM, transport or semantic edit, including edit-and-revert. */
   revision(): string;
+  /** Authored settings and committed PCM only; playback and UI focus are transient. */
+  contentRevision?(): string;
+  /** False for existing content, null when the backend has no authoritative snapshot yet. */
+  isPristine?(): boolean | null;
   canSwitch(): { allowed: boolean; reason: string };
   capture(): Promise<Rc505MemoryDocument>;
   prepare(document: Rc505MemoryDocument, expectedRevision: string): Promise<{
@@ -110,8 +125,15 @@ export interface Rc505MemoryPersistence {
   read(slot: number): Promise<Uint8Array | null>;
   write(slot: number, bytes: Uint8Array): Promise<void>;
   recovery(bytes: Uint8Array): Promise<void>;
+  readRecovery?(): Promise<Uint8Array | null>;
+  hasRecovery?(): Promise<boolean>;
   clear(slot: number): Promise<void>;
 }
+export type Rc505MemoryReplacement =
+  | { decision: 'save'; saveSlot?: number }
+  | { decision: 'discard' }
+  | { decision: 'cancel' };
+
 /** PCM/graph already changed; callers must not describe this as a rolled-back load. */
 export class Rc505MemoryCommittedError extends Error {
   public readonly committed = true;
@@ -127,13 +149,25 @@ export class Rc505Memory {
   public busy = false;
   private savedRevision: string | null = null;
   private savedName = '';
+  private writableSlot: number | null = null;
+  private initialBaselineResolved = false;
   private readonly runtime: Rc505MemoryRuntime;
   private readonly store: Rc505MemoryPersistence;
   public constructor(runtime: Rc505MemoryRuntime, store: Rc505MemoryPersistence) { this.runtime = runtime; this.store = store; }
-  public get dirty(): boolean { return this.savedRevision !== this.runtime.revision() || this.savedName !== this.currentName; }
+  private contentRevision(): string { return this.runtime.contentRevision?.() ?? this.runtime.revision(); }
+  public initializeCleanBaseline(): void {
+    if (this.initialBaselineResolved || this.busy || !this.runtime.contentRevision) return;
+    const pristine = this.runtime.isPristine?.();
+    if (pristine === true) this.savedRevision = this.contentRevision();
+    if (typeof pristine === 'boolean') this.initialBaselineResolved = true;
+  }
+  public get dirty(): boolean {
+    return this.savedRevision === null || this.savedRevision !== this.contentRevision() || this.savedName !== this.currentName;
+  }
   public setName(name: string): void {
     if (this.busy) throw new Error('A Memory transaction is already pending.');
     if ([...name].length > 12 || /[\u0000-\u001f\u007f]/.test(name)) throw new Error('Memory names allow at most 12 visible characters.');
+    this.initialBaselineResolved = true;
     this.currentName = name;
   }
   private assertStopped(): void {
@@ -148,66 +182,166 @@ export class Rc505Memory {
     this.busy = true;
     try { return await body(); } finally { this.busy = false; }
   }
+  private assertRevision(expected: string, message: string): void {
+    this.assertStopped();
+    if (this.runtime.revision() !== expected) throw new Error(message);
+  }
+  private async capture(revision: string): Promise<Rc505MemoryDocument> {
+    const document = await this.runtime.capture();
+    this.assertRevision(revision, 'Memory changed during capture; WRITE canceled.');
+    return document;
+  }
+  private async persist(slot: number, name: string, document: Rc505MemoryDocument, revision: string): Promise<void> {
+    const content = this.contentRevision();
+    const bytes = await encodeRc505Memory({ ...document, memoryNumber: slot, name });
+    this.assertRevision(revision, 'Memory changed before WRITE.');
+    await this.store.write(slot, bytes);
+    // A completed write belongs to the captured project, including when a later edit is pending.
+    if (revision === this.runtime.revision()) {
+      this.currentNumber = slot; this.currentName = name; this.savedName = name; this.savedRevision = content;
+      this.writableSlot = slot;
+      this.initialBaselineResolved = true;
+    }
+  }
   public save(slot: number, name: string): Promise<void> {
     return this.operation(async () => {
       this.assertSlot(slot);
       this.assertStopped();
       const revision = this.runtime.revision();
-      const document = await this.runtime.capture();
-      if (revision !== this.runtime.revision()) throw new Error('Memory changed during capture; WRITE canceled.');
-      const bytes = await encodeRc505Memory({ ...document, memoryNumber: slot, name });
-      await this.store.write(slot, bytes);
-      // The saved snapshot is valid; a later edit remains dirty.
-      if (revision === this.runtime.revision()) {
-        this.currentNumber = slot; this.currentName = name; this.savedName = name; this.savedRevision = revision;
-      }
+      await withProjectArchiveMutationLock(async () => {
+        this.assertRevision(revision, 'Memory changed before the WRITE lock was acquired.');
+        await this.persist(slot, name, await this.capture(revision), revision);
+      });
     });
   }
-  public load(slot: number): Promise<void> {
-    return withProjectArchiveMutationLock(() => this.operation(async () => {
-      this.assertSlot(slot);
+  public exportProject(): Promise<Uint8Array> {
+    return this.operation(async () => {
       this.assertStopped();
       const revision = this.runtime.revision();
+      const document = await this.capture(revision);
+      const bytes = await encodeRc505Memory({ ...document, memoryNumber: this.currentNumber, name: this.currentName });
+      this.assertRevision(revision, 'Memory changed before export completed.');
+      return bytes;
+    });
+  }
+  public load(slot: number, replacement?: Rc505MemoryReplacement): Promise<void> {
+    return this.replace(async () => {
+      this.assertSlot(slot);
       const bytes = await this.store.read(slot);
       if (!bytes) throw new Error(`Memory ${slot} is empty.`);
-      const document = await decodeRc505Memory(bytes);
-      if (document.memoryNumber !== slot) throw new Error('Memory slot and envelope number disagree.');
-      const recovery = await this.runtime.capture();
-      if (revision !== this.runtime.revision()) throw new Error('Memory changed while preparing the switch.');
-      await this.store.recovery(await encodeRc505Memory({ ...recovery, memoryNumber: this.currentNumber, name: this.currentName }));
+      return bytes;
+    }, { slot, replacement });
+  }
+  public importProject(bytes: Uint8Array, replacement?: Rc505MemoryReplacement): Promise<void> {
+    return this.replace(async () => bytes, { importFile: true, replacement });
+  }
+  public async hasRecovery(): Promise<boolean> {
+    return this.store.hasRecovery ? this.store.hasRecovery() : !!await this.store.readRecovery?.();
+  }
+  public restoreBeforeSwitch(replacement?: Rc505MemoryReplacement): Promise<void> {
+    return this.replace(async () => {
+      const bytes = await this.store.readRecovery?.();
+      if (!bytes) throw new Error('No before-switch recovery project is stored.');
+      return bytes;
+    }, { restore: true, replacement });
+  }
+  private replace(read: () => Promise<Uint8Array>, options: {
+    slot?: number;
+    importFile?: boolean;
+    restore?: boolean;
+    replacement?: Rc505MemoryReplacement;
+  }): Promise<void> {
+    if (options.replacement?.decision === 'cancel') return Promise.resolve();
+    return this.operation(async () => {
       this.assertStopped();
-      if (revision !== this.runtime.revision()) throw new Error('Memory changed before recovery was secured.');
-      const prepared = await this.runtime.prepare(document, revision);
-      let committed = false;
-      let failure: unknown;
-      let failed = false;
-      try {
-        this.assertStopped();
-        if (revision !== this.runtime.revision()) throw new Error('Memory changed before commit.');
-        await prepared.commit();
-        committed = true;
-      } catch (error) {
-        committed = error instanceof Rc505MemoryCommittedError;
-        failure = error; failed = true;
+      const revision = this.runtime.revision();
+      await withProjectArchiveMutationLock(() => this.replaceLocked(read, options, revision));
+    });
+  }
+  private async replaceLocked(read: () => Promise<Uint8Array>, options: {
+    slot?: number;
+    importFile?: boolean;
+    restore?: boolean;
+    replacement?: Rc505MemoryReplacement;
+  }, revision: string): Promise<void> {
+    this.assertRevision(revision, 'Memory changed before the replacement lock was acquired.');
+    const bytes = await read();
+    const legacy = options.importFile && LEGACY_ARCHIVE_MAGIC.every((byte, index) => bytes[index] === byte);
+    const archive = legacy ? await decodeProjectArchive(bytes) : null;
+    let document = archive ? null : await decodeRc505Memory(bytes);
+    if (options.slot !== undefined && document?.memoryNumber !== options.slot) throw new Error('Memory slot and envelope number disagree.');
+    this.assertRevision(revision, 'Memory changed while preparing the switch.');
+    const incumbent = await this.capture(revision);
+    if (archive) {
+      // Legacy files carry PCM/transport only. Keep the incumbent authored configuration.
+      const label = [...archive.name.replace(/[\u0000-\u001f\u007f]/g, '')].slice(0, 12).join('');
+      document = { ...incumbent, archive: bytes, memoryNumber: null, name: label,
+        semantics: { ...incumbent.semantics, tempo: archive.bpm,
+          meter: [archive.transport.timeSignatureNumerator, archive.transport.timeSignatureDenominator] } };
+    }
+    if (!document) throw new Error('Project could not be decoded.');
+    if (this.dirty && options.replacement?.decision === 'save') {
+      const saveSlot = options.replacement.saveSlot ?? this.currentNumber;
+      if (saveSlot === null) throw new Error('Choose an empty Memory slot for the current project.');
+      this.assertSlot(saveSlot);
+      if (saveSlot === options.slot) throw new Error('Choose a save slot other than the Memory being opened.');
+      if (saveSlot !== this.writableSlot && await this.store.read(saveSlot)) {
+        throw new Error(`Memory ${saveSlot} is already occupied. Choose an empty slot.`);
       }
-      try { await prepared.dispose(); }
-      catch (error) {
-        // Cleanup must not hide the primary failure or claim that installed PCM rolled back.
-        if (!failed) {
-          failure = committed ? new Rc505MemoryCommittedError('Memory installed; prepared resource cleanup failed.', null, { cause: error }) : error;
-          failed = true;
-        }
+      await this.persist(saveSlot, this.currentName, incumbent, revision);
+    }
+    if (!options.restore) {
+      const recovery = await encodeRc505Memory({ ...incumbent, memoryNumber: this.currentNumber, name: this.currentName });
+      this.assertRevision(revision, 'Memory changed before recovery was secured.');
+      await this.store.recovery(recovery);
+    }
+    this.assertRevision(revision, 'Memory changed before recovery was secured.');
+    await this.install(document, revision, options.slot ?? null, options.slot !== undefined || (options.importFile === true && !legacy));
+  }
+  private async install(document: Rc505MemoryDocument, revision: string, loadedSlot: number | null, markSaved: boolean): Promise<void> {
+    const prepared = await this.runtime.prepare(document, revision);
+    let committed = false;
+    let failure: unknown;
+    let failed = false;
+    try {
+      this.assertRevision(revision, 'Memory changed before commit.');
+      await prepared.commit();
+      committed = true;
+    } catch (error) {
+      committed = error instanceof Rc505MemoryCommittedError;
+      failure = error; failed = true;
+    }
+    try { await prepared.dispose(); }
+    catch (error) {
+      // Cleanup must not hide the primary failure or claim that installed PCM rolled back.
+      if (!failed) {
+        failure = committed ? new Rc505MemoryCommittedError('Memory installed; prepared resource cleanup failed.', null, { cause: error }) : error;
+        failed = true;
       }
-      if (committed) {
-        this.currentNumber = slot; this.currentName = document.name; this.savedName = document.name; this.savedRevision = null;
-      }
-      if (failed) throw failure;
-      try { this.savedRevision = this.runtime.revision(); }
+    }
+    if (committed) {
+      this.currentNumber = document.memoryNumber;
+      this.writableSlot = loadedSlot;
+      this.initialBaselineResolved = true;
+      this.currentName = document.name;
+      this.savedName = document.name;
+      this.savedRevision = null;
+    }
+    if (failed) throw failure;
+    if (markSaved) {
+      try { this.savedRevision = this.contentRevision(); }
       catch (error) { throw new Rc505MemoryCommittedError('Memory installed; its revision could not be confirmed.', null, { cause: error }); }
-    }));
+    }
   }
   public clear(slot: number): Promise<void> { return this.operation(async () => {
-    this.assertSlot(slot); this.assertStopped(); await this.store.clear(slot);
-    if (this.currentNumber === slot) this.savedRevision = null;
+    this.assertSlot(slot);
+    this.assertStopped();
+    const revision = this.runtime.revision();
+    await withProjectArchiveMutationLock(async () => {
+      this.assertRevision(revision, 'Memory changed before the CLEAR lock was acquired.');
+      await this.store.clear(slot);
+      if (this.writableSlot === slot) this.writableSlot = null;
+      if (this.currentNumber === slot) this.savedRevision = null;
+    });
   }); }
 }

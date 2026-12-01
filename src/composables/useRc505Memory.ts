@@ -1,7 +1,7 @@
 import { reactive } from 'vue';
 import { latestMixerWrites } from './latestMixerWrites';
 import { AudioEngine } from '../audio/AudioEngine';
-import { Rc505Memory, type Rc505MemoryRuntime } from '../audio/Rc505Memory';
+import { Rc505Memory, type Rc505MemoryReplacement, type Rc505MemoryRuntime } from '../audio/Rc505Memory';
 import { Rc505MemoryStore } from '../audio/Rc505MemoryStore';
 import { adoptCommittedBrowserFxState, adoptCommittedNativeFxState } from './useFxPanelState';
 import { wrapRc505MemoryUiRuntime } from './wrapRc505MemoryUiRuntime';
@@ -34,23 +34,28 @@ export function useRc505Memory() {
     try {
       const session = getSession();
       const readiness = getRuntime().canSwitch();
+      if (readiness.allowed) session.initializeCleanBaseline();
       Object.assign(state, { number: session.currentNumber, name: session.currentName, dirty: session.dirty,
         busy: session.busy, available: typeof indexedDB !== 'undefined' && readiness.allowed,
         reason: typeof indexedDB === 'undefined' ? 'Persistent Memory storage is unavailable.' : readiness.reason });
     } catch (error) { state.available = false; state.reason = error instanceof Error ? error.message : String(error); }
   }
-  async function perform(action: (session: Rc505Memory) => Promise<void>): Promise<void> {
+  async function perform<T>(action: (session: Rc505Memory) => Promise<T>): Promise<T> {
     if (state.busy) throw new Error('A Memory transaction is already pending.');
     if (latestMixerWrites.hasPending()) throw new Error('Wait for mixer level readback before changing Memory.');
     state.error = ''; state.busy = true;
-    try { await action(getSession()); }
+    try { return await action(getSession()); }
     catch (error) { state.error = error instanceof Error ? error.message : String(error); throw error; }
     finally { state.busy = false; refresh(); }
   }
   return { state, refresh,
     setName: (name: string) => { getSession().setName(name); refresh(); },
     save: (slot: number) => perform(session => session.save(slot, session.currentName)),
-    load: (slot: number) => perform(session => session.load(slot)),
+    load: (slot: number, replacement?: Rc505MemoryReplacement) => perform(session => session.load(slot, replacement)),
+    exportProject: () => perform(session => session.exportProject()),
+    importProject: (bytes: Uint8Array, replacement?: Rc505MemoryReplacement) => perform(session => session.importProject(bytes, replacement)),
+    restoreBeforeSwitch: (replacement?: Rc505MemoryReplacement) => perform(session => session.restoreBeforeSwitch(replacement)),
+    hasRecovery: () => getSession().hasRecovery(),
     clear: (slot: number) => perform(session => session.clear(slot)),
   };
 }

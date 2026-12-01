@@ -15,6 +15,8 @@ export function fenceRc505MemoryRuntime(runtime: Rc505MemoryRuntime, context: Rc
   };
   return {
     revision,
+    contentRevision: () => runtime.contentRevision?.() ?? runtime.revision(),
+    isPristine: () => context.active() ? runtime.isPristine?.() ?? null : null,
     canSwitch: () => context.active() ? runtime.canSwitch() : { allowed: false, reason: 'This Memory belongs to an inactive audio backend.' },
     capture: async () => { const expected = revision(); assert(expected); const document = await runtime.capture(); assert(expected); return document; },
     prepare: async (document, expected) => {

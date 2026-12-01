@@ -42,6 +42,16 @@ export class Rc505MemoryStore implements Rc505MemoryPersistence {
   public write(slot: number, bytes: Uint8Array): Promise<void> { this.slot(slot); return this.put('memories', slot, bytes); }
   public recovery(bytes: Uint8Array): Promise<void> { return this.put('recovery', 'before-switch', bytes); }
   public clear(slot: number): Promise<void> { this.slot(slot); return this.put('memories', slot, null); }
+  public async hasRecovery(): Promise<boolean> {
+    const database = await this.open();
+    return new Promise((resolve, reject) => {
+      const tx = database.transaction('recovery', 'readonly');
+      const request = tx.objectStore('recovery').count('before-switch');
+      tx.oncomplete = () => resolve(request.result === 1);
+      tx.onerror = () => reject(tx.error);
+      tx.onabort = () => reject(tx.error ?? new Error('Recovery lookup aborted.'));
+    });
+  }
   public async readRecovery(): Promise<Uint8Array | null> {
     const database = await this.open();
     return new Promise((resolve, reject) => {
