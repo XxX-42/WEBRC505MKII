@@ -58,8 +58,8 @@ function rootPageCount(root: Rc505DisplayRoot): number {
   return getRc505RootPageCount(root);
 }
 
-function wrap(index: number, count: number): number {
-  return (index % count + count) % count;
+function clampPage(index: number, count: number): number {
+  return Math.max(0, Math.min(Math.max(0, count - 1), index));
 }
 
 function withView(state: Rc505DisplayState, view: Rc505DisplayView, notice = ''): Rc505DisplayState {
@@ -96,7 +96,7 @@ function navigateRoot(state: Rc505DisplayState, delta: number): Rc505DisplayStat
   const root = state.view.kind === 'loop-root' ? 'loop' : 'menu';
   if (!Number.isFinite(delta) || delta === 0) return state;
   const count = getRc505RootItems(root).length;
-  const selectedIndex = wrap(state.view.selectedIndex + Math.trunc(delta), count);
+  const selectedIndex = ((state.view.selectedIndex + Math.trunc(delta)) % count + count) % count;
   const pageIndex = rootPageForItem(root, selectedIndex);
   return withView(state, { ...state.view, pageIndex, selectedIndex });
 }
@@ -162,15 +162,15 @@ export function reduceRc505DisplayState(state: Rc505DisplayState, action: Rc505D
       return state;
     case 'PAGE': {
       if (state.view.kind === 'play') {
-        return withView(state, { ...state.view, pageIndex: wrap(state.view.pageIndex + action.direction, RC505_PLAY_SCREENS.length) });
+        return withView(state, { ...state.view, pageIndex: clampPage(state.view.pageIndex + action.direction, RC505_PLAY_SCREENS.length) });
       }
       if (state.view.kind === 'mixer') {
-        return withView(state, { ...state.view, pageIndex: wrap(state.view.pageIndex + action.direction, RC505_MIXER_PAGES.length) });
+        return withView(state, { ...state.view, pageIndex: clampPage(state.view.pageIndex + action.direction, RC505_MIXER_PAGES.length) });
       }
       if (state.view.kind === 'loop-root' || state.view.kind === 'menu-root') {
         const root = rootForView(state.view)!;
         const count = rootPageCount(root);
-        const pageIndex = wrap(state.view.pageIndex + action.direction, count);
+        const pageIndex = clampPage(state.view.pageIndex + action.direction, count);
         const firstItem = getRc505RootPageStart(root, pageIndex);
         const selectedIndex = state.view.selectedIndex >= firstItem && state.view.selectedIndex < firstItem + getRc505RootPage(root, pageIndex).length
           ? state.view.selectedIndex
@@ -178,7 +178,7 @@ export function reduceRc505DisplayState(state: Rc505DisplayState, action: Rc505D
         return withView(state, { ...state.view, pageIndex, selectedIndex });
       }
       if (state.view.kind === 'editor') {
-        return withView(state, { ...state.view, pageIndex: wrap(state.view.pageIndex + action.direction, state.view.pageCount) });
+        return withView(state, { ...state.view, pageIndex: clampPage(state.view.pageIndex + action.direction, state.view.pageCount) });
       }
       return state;
     }

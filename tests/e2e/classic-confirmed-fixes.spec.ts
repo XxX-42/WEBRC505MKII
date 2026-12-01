@@ -6,6 +6,7 @@ const control = (page: Page, key: string) => page.locator(`[data-panel-control="
 
 test('TAP exposes tempo on encoder four, including decimals, and EXIT restores the Play page', async ({ page }) => {
   await page.goto('/?audio=browser&ui=classic');
+  await startBrowserAudio(page);
   await control(page, 'page-next').click();
   await control(page, 'tap-tempo').click();
   await expect(page.getByTestId('tempo-screen')).toBeVisible();
@@ -26,6 +27,7 @@ test('TAP exposes tempo on encoder four, including decimals, and EXIT restores t
 
 test('NAME encoders edit character, case, cursor, delete and insert without replacing other fields', async ({ page }) => {
   await page.goto('/?audio=browser&ui=classic');
+  await startBrowserAudio(page);
   await control(page, 'loop').click(); await control(page, 'page-next').click();
   await control(page, 'screen-encoder-4').focus(); await page.keyboard.press('Enter');
   await expect(screen(page)).toHaveAttribute('data-classic-screen', 'editor-name');
@@ -79,3 +81,109 @@ for (const width of [1920, 1366]) {
     await screen(page).screenshot({ path: info.outputPath(`details-${width}.png`) });
   });
 }
+
+
+test('Classic preview accepts input and opens LCD pages without changing audio or persisted settings', async ({ page }) => {
+  await page.setViewportSize({ width: 1920, height: 1080 });
+  await page.goto('/?audio=browser&ui=classic');
+  const start = page.getByTestId('start-audio');
+  await expect(start).toHaveText('START AUDIO');
+  const face = page.getByTestId('rc505-physical-face');
+  await expect(face.locator('button[data-hardware-control="button"]:disabled')).toHaveCount(0);
+  await expect(face.locator('[data-hardware-control="knob"][aria-disabled="true"]')).toHaveCount(0);
+  await expect(face.locator('.fader-input:disabled')).toHaveCount(0);
+  const track = face.locator('[data-track-id="1"]');
+  const record = track.locator('[data-panel-control="record-play"]');
+  const stop = track.locator('.stop-disc');
+  await record.focus();
+  await page.keyboard.down('Space');
+  await expect(record).toHaveAttribute('data-pressed', 'true');
+  await page.keyboard.up('Space');
+  const ring = track.locator('.loop-halo-container');
+  await expect(face).toHaveAttribute('data-preview', 'true');
+  await expect(record).toHaveAttribute('data-led-color', 'red');
+  await expect(ring).toHaveAttribute('data-indicator-pattern', 'tempo-blink');
+  const outerLensRed = () => ring.locator('canvas').evaluate(element => {
+    const context = (element as HTMLCanvasElement).getContext('2d')!;
+    return context.getImageData(64, 15, 1, 1).data[0]!;
+  });
+  await expect.poll(outerLensRed).toBeGreaterThan(180);
+  await expect.poll(outerLensRed).toBeLessThan(80);
+  await record.click();
+  await expect(record).toHaveAttribute('data-led-color', 'green');
+  await expect(ring).toHaveAttribute('data-indicator-pattern', 'measure-position');
+  await record.click();
+  await expect(record).toHaveAttribute('data-led-color', 'yellow');
+  await expect(ring).toHaveAttribute('data-indicator-pattern', 'tempo-blink');
+  const fx = track.locator('[data-track-control="fx"]');
+  await fx.click();
+  await expect(fx).toHaveAttribute('data-led-color', 'red');
+  await fx.click();
+  await expect(fx).toHaveAttribute('data-led-on', 'false');
+  await stop.focus();
+  await page.keyboard.down('Enter');
+  await expect(stop).toHaveClass(/is-pressed/);
+  await page.keyboard.up('Enter');
+  await expect(stop).not.toHaveClass(/is-pressed/);
+  await expect(ring).toHaveAttribute('data-indicator-pattern', 'steady');
+  const all = control(page, 'all-transport');
+  await all.click();
+  await expect(record).toHaveAttribute('data-led-color', 'green');
+  await expect(all).toHaveAttribute('data-led-on', 'true');
+  await all.click();
+  await expect(record).toHaveAttribute('data-led-on', 'false');
+  await stop.focus();
+  await page.keyboard.down('Space');
+  await expect(ring).toHaveAttribute('data-indicator-pattern', 'off');
+  await page.keyboard.up('Space');
+  await expect(track.locator('[data-track-control="select"]')).toHaveAttribute('data-phrase-status', 'empty');
+  const rhythm = control(page, 'rhythm-start');
+  await rhythm.click();
+  await expect(rhythm).toHaveAttribute('data-led-on', 'true');
+  const fader = track.locator('.fader-input');
+  const level = await fader.inputValue();
+  await fader.press('ArrowUp');
+  await expect(fader).toHaveValue(String(Number(level) + 1));
+  const master = control(page, 'output-level');
+  const output = await master.getAttribute('aria-valuenow');
+  await master.press('ArrowDown');
+  await expect(master).not.toHaveAttribute('aria-valuenow', output!);
+
+  await track.locator('[data-track-control="select"]').click();
+  await expect(screen(page)).toHaveAttribute('data-classic-screen', 'editor-track');
+  const reverse = page.getByTestId('lcd-field-track-reverse');
+  const reverseBefore = await reverse.getAttribute('aria-pressed');
+  await reverse.click();
+  await expect(reverse).toHaveAttribute('aria-pressed', reverseBefore!);
+  await control(page, 'exit').click();
+  const slot = page.getByTestId('input-fx-slot-a');
+  await slot.click();
+  await expect(slot).toHaveAttribute('data-led-on', 'true');
+  await page.getByTestId('input-fx-edit-button').click();
+  await expect(screen(page)).toHaveAttribute('data-classic-screen', 'editor-input-fx');
+  await control(page, 'exit').click();
+  await control(page, 'tap-tempo').click();
+  const tempo = control(page, 'screen-encoder-4');
+  const bpm = await tempo.getAttribute('aria-valuenow');
+  await tempo.press('ArrowUp');
+  await expect(tempo).not.toHaveAttribute('aria-valuenow', bpm!);
+  await expect(start).toHaveText('START AUDIO');
+
+  await record.click();
+  await expect(record).toHaveAttribute('data-led-color', 'red');
+  await startBrowserAudio(page);
+  await expect(face).not.toHaveAttribute('data-preview', 'true');
+  await expect(slot).toHaveAttribute('data-led-on', 'false');
+  // Engine default applies shared FX to every track, even if the bank is bypassed.
+  await expect(fx).toHaveAttribute('data-led-on', 'true');
+  await expect(rhythm).toHaveAttribute('data-led-on', 'false');
+  await expect(ring).toHaveAttribute('data-indicator-pattern', 'off');
+  await expect(track.locator('[data-track-control="select"]')).toHaveAttribute('data-phrase-status', 'empty');
+  await expect(fader).toHaveValue(level);
+  await expect(master).toHaveAttribute('aria-valuenow', output!);
+  await control(page, 'tap-tempo').click();
+  await expect(tempo).toHaveAttribute('aria-valuenow', bpm!);
+  await tempo.press('ArrowUp');
+  await expect(tempo).toHaveAttribute('aria-valuenow', String(Number(bpm) + 1));
+  await expect(record).toHaveAttribute('data-led-on', 'false');
+});

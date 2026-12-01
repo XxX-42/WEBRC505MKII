@@ -17,17 +17,17 @@ describe('RC-505 Classic LCD state machine', () => {
       { type: 'EDITOR_PAGE_COUNT', count: 3 });
     expect(send(state, { type: 'EDITOR_PAGE_COUNT', count: 3 })).toBe(state);
   });
-  it('wraps the seven PLAY variants and the four current MIXER pages independently', () => {
+  it('clamps PLAY and MIXER paging at both ends', () => {
     expect(RC505_MIXER_PAGES.map(page => page.id)).toEqual(['inputs', 'tracks', 'outputs', 'master']);
     expect(RC505_MIXER_PAGES[1]!.channels).toEqual(['TRACK1', 'TRACK2', 'TRACK3', 'TRACK4']);
     let state = createRc505DisplayState();
     state = send(state, { type: 'PAGE', direction: -1 });
-    expect(state.view).toEqual({ kind: 'play', pageIndex: 6 });
+    expect(state.view).toEqual({ kind: 'play', pageIndex: 0 });
 
     state = send(state, { type: 'ENTER' }, { type: 'PAGE', direction: 1 });
     expect(state.view).toEqual({ kind: 'mixer', pageIndex: 1 });
     state = send(state, { type: 'PAGE', direction: 1 }, { type: 'PAGE', direction: 1 }, { type: 'PAGE', direction: 1 });
-    expect(state.view).toEqual({ kind: 'mixer', pageIndex: 0 });
+    expect(state.view).toEqual({ kind: 'mixer', pageIndex: 3 });
   });
 
   it('enters MIXER from PLAY, leaves MIXER ENTER in place, and exits to the saved PLAY index', () => {
@@ -41,7 +41,7 @@ describe('RC-505 Classic LCD state machine', () => {
   it('keeps LOOP root pages wrapped and routes a pressed encoder to the matching supported editor', () => {
     let state = send(createRc505DisplayState(), { type: 'PAGE', direction: 1 }, { type: 'OPEN_ROOT', root: 'loop' });
     expect(state.view).toEqual({ kind: 'loop-root', pageIndex: 0, selectedIndex: 0 });
-    state = send(state, { type: 'PAGE', direction: -1 });
+    state = send(state, { type: 'PAGE', direction: 1 });
     expect(state.view).toEqual({ kind: 'loop-root', pageIndex: 1, selectedIndex: 3 });
     state = send(state, { type: 'ENCODER_PRESS', encoderIndex: 0 });
     expect(state.view).toEqual({ kind: 'editor', target: 'input-fx', category: 'input-fx', pageIndex: 0, pageCount: 1 });
@@ -55,7 +55,7 @@ describe('RC-505 Classic LCD state machine', () => {
     expect(menuItems.map((item) => item.label)).toEqual(['INPUT', 'OUTPUT', 'MIXER', 'CTL FUNC', 'ASSIGN', 'USB', 'MIDI', 'SETUP', 'FACTORY RESET']);
     expect(menuItems.find((item) => item.id === 'factory-reset')?.reason).toContain('not implemented');
 
-    state = send(state, { type: 'PAGE', direction: -1 });
+    state = send(state, { type: 'PAGE', direction: 1 }, { type: 'PAGE', direction: 1 });
     expect(state.view).toEqual({ kind: 'menu-root', pageIndex: 2, selectedIndex: 7 });
     state = send(state, { type: 'ENCODER_PRESS', encoderIndex: 1 });
     expect(state.view).toEqual({ kind: 'menu-root', pageIndex: 2, selectedIndex: 8 });
@@ -71,7 +71,7 @@ describe('RC-505 Classic LCD state machine', () => {
 
   it('opens the supported Loop Indicator setting from MENU > SETUP', () => {
     const state = send(createRc505DisplayState(), { type: 'OPEN_ROOT', root: 'menu' },
-      { type: 'PAGE', direction: -1 }, { type: 'ENCODER_PRESS', encoderIndex: 0 });
+      { type: 'PAGE', direction: 1 }, { type: 'PAGE', direction: 1 }, { type: 'ENCODER_PRESS', encoderIndex: 0 });
     expect(state.view).toEqual({ kind: 'editor', target: 'menu', category: 'setup', pageIndex: 0, pageCount: 1 });
     expect(send(state, { type: 'EXIT' }).view).toEqual({ kind: 'menu-root', pageIndex: 2, selectedIndex: 7 });
   });

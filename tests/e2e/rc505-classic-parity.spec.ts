@@ -11,16 +11,18 @@ test.beforeEach(async ({ page }) => {
   await expect(lcd(page)).toHaveAttribute('data-classic-screen', 'memory-number');
 });
 
-test('seven Play screens wrap in both directions and retain the returning page', async ({ page }) => {
+test('seven Play screens stop at both ends and retain the returning page', async ({ page }) => {
   for (const screen of screens) {
     await expect(lcd(page)).toHaveAttribute('data-classic-screen', screen);
     await button(page, 'page-next').click();
   }
-  await expect(lcd(page)).toHaveAttribute('data-classic-screen', screens[0]!);
-  for (const screen of [...screens].reverse()) {
+  await expect(lcd(page)).toHaveAttribute('data-classic-screen', screens[6]!);
+  for (const screen of [...screens].reverse().slice(1)) {
     await button(page, 'page-prev').click();
     await expect(lcd(page)).toHaveAttribute('data-classic-screen', screen);
   }
+  await button(page, 'page-prev').click();
+  await expect(lcd(page)).toHaveAttribute('data-classic-screen', screens[0]!);
   await button(page, 'page-next').click();
   await button(page, 'enter').click();
   await expect(lcd(page)).toHaveAttribute('data-classic-screen', 'mixer-inputs');
@@ -37,6 +39,7 @@ test('seven Play screens wrap in both directions and retain the returning page',
 });
 
 test('LOOP and MENU expose hardware roots; encoder push and EXIT retain context', async ({ page }) => {
+  await startBrowserAudio(page);
   await button(page, 'loop').click();
   await expect(lcd(page)).toHaveAttribute('data-classic-screen', 'loop-root');
   await expect(lcd(page)).toContainText('TRACK');
@@ -204,37 +207,125 @@ test('FX ordinary, EDIT chord, hold and Bank layers preserve actual switch state
 
 test('virtual input records, plays, overdubs, stops and uses the Undo secondary layer', async ({ page }, info) => {
   test.setTimeout(60_000);
+  // Keep the recorded signal continuous so the LCD meter check is independent of fake-mic timing.
+  await page.evaluate(() => {
+    navigator.mediaDevices.getUserMedia = async () => {
+      const context = new AudioContext();
+      const source = context.createOscillator();
+      const gain = context.createGain();
+      const destination = context.createMediaStreamDestination();
+      source.frequency.value = 440;
+      gain.gain.value = 0.1;
+      source.connect(gain).connect(destination);
+      source.start();
+      await context.resume();
+      return destination.stream;
+    };
+  });
   await startBrowserAudio(page);
   const strip = page.locator('.track-strip[data-track-id="1"]');
   const rec = strip.locator('[data-panel-control="record-play"]');
   const track = strip.locator('[data-track-control="select"]');
   const stop = strip.locator('.stop-disc');
+  const indicator = strip.locator('.loop-halo-container');
+  const halo = indicator.locator('canvas');
+  const readHalo = () => halo.evaluate(element => {
+    const canvas = element as HTMLCanvasElement;
+    const pixels = canvas.getContext('2d')!.getImageData(0, 0, canvas.width, canvas.height).data;
+    const pixel = (x: number, y: number) => {
+      const offset = (y * canvas.width + x) * 4;
+      return [pixels[offset]!, pixels[offset + 1]!, pixels[offset + 2]!, pixels[offset + 3]!];
+    };
+    let lit = 0;
+    let nonRed = 0;
+    for (let angle = 126; angle <= 414; angle += 3) {
+      const radians = angle * Math.PI / 180;
+      const [red, green, blue] = pixel(Math.floor(64 + Math.cos(radians) * 49), Math.floor(64 + Math.sin(radians) * 49));
+      if (Math.max(red!, green!, blue!) < 100) continue;
+      if (red! > green! + 50 && red! > blue! + 50) lit += 1;
+      else nonRed += 1;
+    }
+    const isSilver = (x: number, y: number) => {
+      const [red, green, blue, alpha] = pixel(x, y);
+      return alpha! > 190 && red! > 110 && Math.abs(blue! - green!) < 40;
+    };
+    return { lit, nonRed, gap: pixel(64, 113)[3], silver: isSilver(2, 64) && isSilver(101, 75) };
+  });
+  const poll = { intervals: [35, 55, 90], timeout: 6_000 };
+
+  async function expectHaloLight(minimum: number, maximum: number) {
+    await expect.poll(async () => {
+      const halo = await readHalo();
+      return halo.lit >= minimum && halo.lit <= maximum
+        && halo.nonRed === 0 && halo.gap === 0 && halo.silver;
+    }, poll).toBe(true);
+  }
+
+  async function captureHaloLight(name: string, minimum: number, maximum: number) {
+    await expectHaloLight(minimum, maximum);
+    await page.screenshot({ path: info.outputPath(`${name}.png`), fullPage: true });
+  }
+
+  await expect(indicator).toHaveAttribute('data-indicator-pattern', 'off');
+  await expectHaloLight(0, 0);
   await track.click();
   await expect(track).toHaveAttribute('data-selected', 'true');
   await expect(track).toHaveAttribute('data-led-on', 'false');
   await button(page, 'exit').click();
   await rec.click();
   await expect(rec).toHaveAttribute('data-led-color', 'red');
-  await page.screenshot({ path: info.outputPath('record-red.png'), fullPage: true });
-  await page.waitForTimeout(600);
+  await expect(indicator).toHaveAttribute('data-indicator-pattern', 'tempo-blink');
+  await captureHaloLight('record-red', 97, 97);
+  await expectHaloLight(0, 0);
+  // Leave at least one 120 BPM measure for the playback sweep checks.
+  await expectHaloLight(97, 97);
+  await page.waitForTimeout(2_000);
   await stop.click();
   await expect(strip.locator('.track-state')).toHaveText('STOP', { timeout: 15_000 });
   await expect(track).toHaveAttribute('data-led-on', 'true');
+  await expect(rec).toHaveAttribute('data-led-on', 'false');
+  await expect(indicator).toHaveAttribute('data-indicator-pattern', 'steady');
+  await expectHaloLight(97, 97);
   await rec.click();
   await expect(rec).toHaveAttribute('data-led-color', 'green');
-  await page.screenshot({ path: info.outputPath('play-green.png'), fullPage: true });
+  await expect(indicator).toHaveAttribute('data-indicator-pattern', 'measure-position');
+  await expectHaloLight(16, 48);
+  await expectHaloLight(55, 91);
+  await captureHaloLight('play-green', 45, 95);
+  await button(page, 'page-next').click();
+  await button(page, 'page-next').click();
+  const playbackIcon = lcd(page).locator('.play-track[data-track="1"] .play-icon');
+  const progress = playbackIcon.locator('.play-progress');
+  await expect(playbackIcon).toHaveAttribute('data-state', 'active');
+  await expect(progress).toHaveCount(1);
+  const initialProgress = await progress.getAttribute('style');
+  await expect.poll(() => progress.getAttribute('style')).not.toBe(initialProgress);
+  await expect(lcd(page).locator('.play-track[data-track="2"] .play-icon')).toHaveAttribute('data-state', 'empty');
+  await lcd(page).screenshot({ path: info.outputPath('loop-tracks-playing.png') });
+  await button(page, 'page-next').click();
+  await button(page, 'page-next').click();
+  const meter = lcd(page).locator('.play-meter[data-track="1"]');
+  await expect.poll(() => meter.locator('.lit').count()).toBeGreaterThan(0);
+  await lcd(page).screenshot({ path: info.outputPath('loop-level-playing.png') });
   await rec.click();
   await expect(rec).toHaveAttribute('data-led-color', 'yellow', { timeout: 10_000 });
-  await page.screenshot({ path: info.outputPath('overdub-yellow.png'), fullPage: true });
-  await page.waitForTimeout(200);
+  await expect(indicator).toHaveAttribute('data-indicator-pattern', 'tempo-blink');
+  await captureHaloLight('overdub-yellow', 97, 97);
+  await expectHaloLight(0, 0);
   await stop.click();
   await expect(strip.locator('.track-state')).toHaveText('STOP', { timeout: 15_000 });
+  await button(page, 'page-prev').click();
+  await button(page, 'page-prev').click();
+  await expect(playbackIcon).toHaveAttribute('data-state', 'stopped');
+  await expect(progress).toHaveCount(0);
   await button(page, 'undo-redo').click();
   await expect(stop).toBeDisabled();
   await expect(stop).toHaveAttribute('data-hardware-role', 'MARK_BACK');
   await expect(track).toHaveAttribute('data-hardware-role', 'MARK_SET');
   await expect(rec).toHaveAttribute('data-hardware-role', 'UNDO');
   await expect(rec).toBeEnabled();
+  await expect(indicator).toHaveAttribute('data-indicator-pattern', 'steady');
+  await expectHaloLight(97, 97);
   await rec.click();
   await expect(rec).toHaveAttribute('data-hardware-role', 'REDO');
   await expect(rec).toHaveAttribute('data-led-color', 'red');
@@ -249,17 +340,84 @@ test('virtual input records, plays, overdubs, stops and uses the Undo secondary 
   await page.keyboard.up('Space');
   await expect(strip.locator('.track-state')).toHaveText('EMPTY');
   await expect(track).toHaveAttribute('data-led-on', 'false');
+  await expect(indicator).toHaveAttribute('data-indicator-pattern', 'off');
+  await expectHaloLight(0, 0);
 });
 
 for (const viewport of [{ width: 1920, height: 1080 }, { width: 1366, height: 768 }]) {
   test(`fixed Classic layout and LCD at ${viewport.width}x${viewport.height}`, async ({ page }, info) => {
     await page.setViewportSize(viewport);
     await page.getByRole('button', { name: 'FIT', exact: true }).click();
-    expect(Number(await page.getByRole('slider', { name: 'Faceplate zoom', exact: true }).inputValue())).toBeGreaterThanOrEqual(0.8);
+    const zoom = page.getByRole('slider', { name: 'Faceplate zoom', exact: true });
+    await expect(zoom).toHaveValue(viewport.width === 1920 ? '1' : '0.8');
+    const transportLabels = [
+      ['all-transport', 'ALL\nSTART/STOP'], ['undo-redo', 'UNDO/\nREDO'],
+      ['tap-tempo', 'TAP\nTEMPO'], ['rhythm-start', 'START/\nSTOP'],
+    ] as const;
+    const centers = [];
+    for (const [key, label] of transportLabels) {
+      const legend = button(page, key).locator('.button-label');
+      expect(await legend.innerText()).toBe(label);
+      expect(await legend.evaluate(element => {
+        const height = Number.parseFloat(getComputedStyle(element).lineHeight);
+        return Math.round(element.getBoundingClientRect().height / (height * (element.closest('.rc505-face')!.getBoundingClientRect().width / 1520)));
+      })).toBe(2);
+      centers.push(await legend.evaluate(element => {
+        const face = element.closest('.rc505-face')!.getBoundingClientRect();
+        const scale = face.width / 1520;
+        const cap = element.closest('button')!.getBoundingClientRect();
+        const text = element.getBoundingClientRect();
+        return {
+          width: Math.round(cap.width / scale),
+          height: Math.round(cap.height / scale),
+          top: Math.round((cap.top - face.top) / scale),
+          horizontalError: Math.abs((text.left + text.right - cap.left - cap.right) / (2 * scale)),
+        };
+      }));
+    }
+    for (const cap of centers) {
+      expect([cap.width, cap.height, cap.top]).toEqual([80, 42, centers[0]!.top]);
+      expect(cap.horizontalError).toBeLessThanOrEqual(1);
+    }
+    const buttonAlignment = await page.locator('.rc505-face').evaluate(face => {
+      const scale = face.getBoundingClientRect().width / 1520;
+      const center = (element: Element) => {
+        const box = element.getBoundingClientRect();
+        return { x: (box.left + box.width / 2) / scale, y: (box.top + box.height / 2) / scale };
+      };
+      const spread = (values: number[]) => Math.max(...values) - Math.min(...values);
+      const row = [...face.querySelectorAll('.fx-slot-button, .transport-key')];
+      const tracks = [...face.querySelectorAll('.track-strip')];
+      return {
+        rowCount: row.length,
+        rowY: spread(row.map(element => center(element).y)),
+        strips: tracks.map(strip => {
+          const buttons = [...strip.querySelectorAll('.track-function-button, .stop-disc')];
+          const cap = strip.querySelector('[data-panel-control="record-play"]')!;
+          const legend = cap.querySelector('.rec-play-symbols')!;
+          const capCenter = center(cap);
+          const legendCenter = center(legend);
+          return {
+            columnX: spread(buttons.map(element => center(element).x)),
+            symbolsY: spread([...legend.children].map(symbol => center(symbol).y)),
+            legendX: Math.abs(capCenter.x - legendCenter.x),
+            legendY: Math.abs(capCenter.y - legendCenter.y),
+          };
+        }),
+      };
+    });
+    expect(buttonAlignment.rowCount).toBe(12);
+    expect(buttonAlignment.rowY).toBeLessThanOrEqual(1);
+    expect(buttonAlignment.strips).toHaveLength(5);
+    for (const strip of buttonAlignment.strips) {
+      expect(Math.max(strip.columnX, strip.symbolsY, strip.legendX, strip.legendY)).toBeLessThanOrEqual(1);
+    }
     await page.screenshot({ path: info.outputPath(`classic-${viewport.width}.png`), fullPage: true });
     await lcd(page).screenshot({ path: info.outputPath(`lcd-${viewport.width}.png`) });
     await page.locator('.classic-viewport').evaluate((element) => { element.scrollTop = element.scrollHeight; });
-    await expect(page.locator('.track-strip[data-track-id="5"] [data-panel-control="record-play"]')).toBeInViewport();
+    const rings = page.locator('.rc505-face .loop-halo-container');
+    await expect(rings).toHaveCount(5);
+    for (const ring of await rings.all()) await expect(ring).toBeInViewport({ ratio: 0.99 });
     await page.screenshot({ path: info.outputPath(`classic-scrolled-${viewport.width}.png`), fullPage: true });
     await button(page, 'page-next').click();
     await page.setViewportSize({ width: 700, height: 500 });

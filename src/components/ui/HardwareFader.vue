@@ -15,6 +15,7 @@
       <div class="fader-groove">
         <input
           type="range"
+          :key="previewOnly ? 'preview' : 'live'"
           :min="min"
           :max="max"
           :value="displayedValue"
@@ -54,6 +55,7 @@ import { computed, ref, watch } from 'vue';
 interface Props {
   modelValue: number;
   confirmedOnly?: boolean;
+  previewOnly?: boolean;
   min?: number;
   max?: number;
   label?: string;
@@ -82,11 +84,11 @@ const emit = defineEmits<{
 
 const liveValue = ref(props.modelValue);
 
-watch(() => props.modelValue, (value) => {
+watch([() => props.modelValue, () => props.previewOnly], ([value]) => {
   liveValue.value = value;
 });
 
-const displayedValue = computed(() => props.confirmedOnly ? props.modelValue : liveValue.value);
+const displayedValue = computed(() => !props.previewOnly && props.confirmedOnly ? props.modelValue : liveValue.value);
 
 const valuePercent = computed(() => {
   return ((displayedValue.value - props.min) / (props.max - props.min)) * 100;
@@ -112,7 +114,7 @@ const handleInput = (event: Event) => {
   const target = event.target as HTMLInputElement;
   const rawValue = parseFloat(target.value);
   liveValue.value = rawValue;
-  emit('update:modelValue', rawValue);
+  if (!props.previewOnly) emit('update:modelValue', rawValue);
 };
 </script>
 

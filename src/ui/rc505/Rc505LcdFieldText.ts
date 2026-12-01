@@ -22,6 +22,8 @@ const words: Readonly<Record<string, string>> = {
 };
 
 export function shortRc505FieldLabel(label: string): string {
+  if (label === 'GAIN PERCENT') return 'GAIN';
+  if (label === 'MIDDLE DB') return 'MID';
   return label.split(/\s+/).map(word => words[word.toUpperCase()] ?? word).join(' ');
 }
 

@@ -990,6 +990,23 @@ export class AudioEngine {
   public setTrackFxApply(trackId: number, enabled: boolean): Promise<TrackFxApplyStatus> {
     return this.activeEngine.setTrackFxApply(trackId, enabled);
   }
+  public getTrackPlaybackProgress(trackId: number): number | null {
+    if (this.currentMode === 'native') return this.nativeEngine.getReportedTrackPlaybackProgress(trackId);
+    const progress = this.trackPositions?.[trackId - 1];
+    return typeof progress === 'number' && Number.isFinite(progress) && progress >= 0 && progress <= 1
+      ? progress : null;
+  }
+
+  /** Position within one measure of the published playback read-head. */
+  public getTrackPlaybackMeasurePosition(trackId: number): number | null {
+    const progress = this.getTrackPlaybackProgress(trackId);
+    const duration = this.currentMode === 'native' ? this.nativeEngine.getReportedTrackLoopDuration(trackId)
+      : this.browser.tracks[trackId - 1]?.committedLoopDurationSeconds;
+    const measureSeconds = Transport.getInstance().getMeasureDuration();
+    if (progress === null || !duration || !Number.isFinite(measureSeconds) || measureSeconds <= 0) return null;
+    return (progress * duration % measureSeconds) / measureSeconds;
+  }
+
   public getTrackMeter(trackId: number): { available: boolean; peak: number; rms: number; reason: string } {
     if (!Number.isInteger(trackId) || trackId < 1 || trackId > 5) return { available: false, peak: 0, rms: 0, reason: 'Select an available track.' };
     if (this.currentMode === 'browser') {

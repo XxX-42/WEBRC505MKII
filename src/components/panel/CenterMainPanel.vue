@@ -36,12 +36,15 @@
           size="md"
           appearance="classic"
           :color="isPlaying ? 'red' : 'green'"
-          :active="isPlaying"
-          :led-on="false"
-          :label="'ALL START/' + '\n' + 'STOP'"
-          :aria-label="isPlaying ? 'Stop all tracks' : 'Start all tracks'"
+          :active="preview ? panelPreview.isAnyTrackPlaying.value : isPlaying"
+          :led-color="preview ? 'green' : undefined"
+          :led-on="preview && panelPreview.isAnyTrackPlaying.value"
+          :data-preview-light="preview && panelPreview.isAnyTrackPlaying.value"
+          :label="'ALL\nSTART/STOP'"
+          :aria-label="(preview ? panelPreview.isAnyTrackPlaying.value : isPlaying) ? 'Stop all tracks' : 'Start all tracks'"
+          class="transport-key"
           data-panel-control="all-transport"
-          :disabled="!audioReady || memory.state.busy"
+          :disabled="(!preview && !audioReady) || memory.state.busy"
           :disabled-reason="transportDisabledReason"
           data-hardware-control="button"
           @press="toggleAllTransport"
@@ -54,9 +57,12 @@
           :label="historyButtonLabel"
           :aria-label="historyButtonAriaLabel"
           :selected="undoLayerActive"
-          :led-on="false"
-          :disabled="historyButtonDisabled"
+          :led-color="preview ? 'white' : undefined"
+          :led-on="preview && undoLayerActive"
+          :data-preview-light="preview && undoLayerActive"
+          :disabled="!preview && historyButtonDisabled"
           :disabled-reason="historyButtonDisabledReason"
+          class="transport-key"
           data-panel-control="undo-redo"
           data-hardware-control="button"
           @press="toggleUndoLayer"
@@ -74,13 +80,25 @@
             <template v-if="playScreenId === 'memory-number'"><div class="play-memory-large">{{ playMemoryNumber }}</div><div class="play-memory-name">{{ memory.state.name || '—' }}<small>{{ memory.state.busy ? 'PLEASE WAIT' : memory.state.dirty ? 'EDITED · PARTIAL' : 'SAVED · PARTIAL' }}</small></div></template>
             <template v-else><div class="play-memory-header"><b>{{ playMemoryNumber }}</b> {{ memory.state.name || '—' }}</div>
               <div v-if="playScreenId === 'track-status' || playScreenId === 'loop-tracks'" class="play-track-icons">
-                <div v-for="id in [1,2,3,4,5]" :key="id" class="play-track" :data-track="id" :title="`Track ${id}: ${trackStateLabel(id)} · ${phraseLabel(id)}${id === currentTrackId ? ' · current track' : ''}`">
-                  <div class="play-icon" :class="{ active: ['RECORDING', 'PLAYING', 'OVERDUBBING', 'REC_FINISHING'].includes(trackStateLabel(id)), empty: engine.getTrackHasPhrase(id) === false, current: id === currentTrackId }">{{ id === currentTrackId ? '•' : '' }}</div>
-                  <span v-if="playScreenId === 'loop-tracks'" class="play-progress" :title="playProgress(id) === null ? 'Playback progress unavailable' : `Playback progress ${Math.round(playProgress(id)! * 100)}%`"><span v-if="playProgress(id) !== null" :style="{ width: `${playProgress(id)! * 100}%` }"></span><b v-else>—</b></span><small>{{ id }}</small>
+                <div v-for="track in playTracks" :key="track.id" class="play-track" :data-track="track.id" :title="track.description">
+                  <div class="play-icon" :data-state="track.state" :class="{ current: track.id === currentTrackId }">
+                    <span v-if="track.progress !== null" class="play-progress" :style="{ width: `${track.progress * 100}%` }" aria-hidden="true"></span>
+                    <span class="play-icon-mark" aria-hidden="true">{{ track.progressUnavailable ? '—' : track.state === 'unknown' ? '?' : track.state === 'empty' ? '–' : track.state === 'stopped' ? '▪' : '' }}</span>
+                  </div>
+                  <small>{{ track.id }}</small>
                 </div>
               </div>
               <div v-else-if="playScreenId === 'loop-status'" class="play-loop-status" title="Current track follows the selected track in this application">TRK {{ currentTrackId }}: {{ trackStateLabel(currentTrackId) }}</div>
-              <div v-else class="play-meters"><div v-for="id in [1,2,3,4,5]" :key="id" class="play-meter" :data-track="id" :data-available="playMeter(id) !== null" :title="trackLevelLabel(id)"><span v-if="playMeter(id) !== null" :style="{ height: `${playMeter(id)! * 100}%` }"></span><b v-else>—</b><small>{{ id }}</small></div></div>
+              <div v-else class="play-meters">
+                <div v-for="meter in playMeters" :key="meter.id" class="play-meter" :data-track="meter.id"
+                  :data-available="meter.segments !== null" :title="meter.description">
+                  <div v-if="meter.segments !== null" class="play-meter-scale" aria-hidden="true">
+                    <span v-for="segment in 8" :key="segment" :class="{ lit: segment <= meter.segments }"></span>
+                  </div>
+                  <b v-else>—</b>
+                  <small>{{ meter.id }}</small>
+                </div>
+              </div>
             </template><div v-if="playStatus" class="play-feedback" role="status" :title="statusDetail">{{ statusHint }}</div><div v-else class="play-knob-labels"><span>MEMORY</span><span></span><span></span><span>MFX REVERB</span></div>
           </div>
           <div v-else-if="!lcdDetail && isFxPlayScreen" class="fx-play-display" :data-classic-fx-display="fxPlayLocation" :aria-label="`${pageTitle} status`">
@@ -98,9 +116,9 @@
             <div v-if="fxPlayError" class="fx-play-error" role="status" aria-live="polite" :title="fxPlayError">{{ conciseStatus(fxPlayError) }}</div>
             <div v-else class="fx-play-knob-labels"><span v-for="(control, index) in screenControls" :key="control.key" :data-fx-knob-label="index + 1">{{ control.disabled ? '' : control.label }}</span></div>
           </div>
-          <div v-if="!lcdDetail && !isFxPlayScreen && !isPlayOverview && !tempoScreen" class="lcd-row top">
+          <div v-if="!lcdDetail && !isFxPlayScreen && !isPlayOverview && !tempoScreen" class="lcd-row top" :class="{ 'lcd-color-header': isLoopStatusColorsPage }">
             <span>{{ lcdContextLabel }}</span>{{ ' ' }}
-            <span>{{ pageLabel }} {{ pageCounter }}</span>
+            <span>{{ isLoopStatusColorsPage ? pageCounter : `${pageLabel} ${pageCounter}` }}</span>
           </div>
           <div v-if="!lcdDetail && !isClassicEditor && !isFxPlayScreen && !isPlayOverview && !tempoScreen && classicRoot === null && classicView.kind !== 'mixer'" class="lcd-name">{{ pageTitle }}</div>
           <div v-if="!lcdDetail && !isClassicEditor && !isFxPlayScreen && !isPlayOverview && !tempoScreen" class="lcd-data-rows" :class="{ 'lcd-category-columns': classicRoot !== null, 'lcd-mixer-columns': classicView.kind === 'mixer', 'lcd-write-columns': classicView.kind === 'memory-write' && classicView.operation === 'choose' }"
@@ -121,7 +139,7 @@
             </div>
           </div>
           <LcdFieldGrid v-if="isClassicEditor" v-show="!lcdDetail && !tempoScreen" layout="parameter-dials" :fields="screenFields" :selected-index="screenEditor.selectedFieldIndex.value"
-            @select="screenEditor.selectField" @update="setScreenField" @activate="activateScreenField" @details="openLcdDetails" />
+            @select="screenEditor.selectField" @update="setScreenField" @activate="activateScreenField" @details="openLcdDetails" :preview="preview" />
           <div v-if="!lcdDetail && !isFxPlayScreen && !isPlayOverview && !tempoScreen" class="lcd-status" role="status" aria-live="polite" :title="statusDetail">{{ statusHint }}</div>
           <div id="rc505-lcd-confirmations" class="lcd-confirmations"></div>
         </div>
@@ -132,8 +150,9 @@
           <HardwareKnob
             :model-value="control.value"
             interaction-mode="relative"
+            :preview-only="preview && !control.previewEditable"
             pushable
-            :interaction-context-key="`${classicScreenId}:${'pageIndex' in classicView ? classicView.pageIndex : 0}:${control.key}:${currentTrackId}:${focusState.activeInputFxSlot}:${focusState.activeTrackFxSlot}:${uiStatus.mode}:${engine.getMixerControlIdentity()}`"
+            :interaction-context-key="`${classicScreenId}:${'pageIndex' in classicView ? classicView.pageIndex : 0}:${control.key}:${currentTrackId}:${focusState.activeInputFxSlot}:${focusState.activeTrackFxSlot}:${uiStatus.mode}:${preview}:${engine.getMixerControlIdentity()}`"
             appearance="classic"
             :label="control.label"
             :color="control.color"
@@ -141,7 +160,7 @@
             :min="control.min"
             :max="control.max"
             :step="control.step"
-            :disabled="control.disabled"
+            :disabled="!preview && control.disabled"
             :disabled-reason="control.reason"
             :aria-label="`${control.label} screen control`"
             data-hardware-control="knob"
@@ -155,8 +174,12 @@
       </div>
 
       <div class="page-navigation">
-        <span class="write-caption" title="Hold EXIT and ENTER together">WRITE</span>
+        <span class="write-caption" title="Hold EXIT and ENTER together">
+          <svg viewBox="0 0 56 18" aria-hidden="true"><path d="M1 17Q7 12 9 2H47Q49 12 55 17Z" /></svg>
+          WRITE
+        </span>
         <HardwareButton
+          class="panel-round-key"
           shape="rect"
           size="sm"
           appearance="classic"
@@ -172,11 +195,12 @@
           @cancel="cancelNavigation('EXIT')"
         />
         <HardwareButton
+          class="panel-round-key"
           shape="rect"
           size="sm"
           appearance="classic"
           color="blue"
-          :label="confirmationOpen ? 'CONFIRM' : 'ENTER'"
+          label="ENTER"
           :aria-label="confirmationOpen ? 'Confirm the displayed action' : 'Enter selected page'"
           :led-on="false"
           :data-panel-control="confirmationOpen ? 'confirm' : 'enter'"
@@ -186,8 +210,8 @@
           @release="releaseNavigation('ENTER')"
           @cancel="cancelNavigation('ENTER')"
         />
-        <span class="page-caption">PAGE</span>
         <HardwareButton
+          class="panel-round-key"
           shape="rect"
           size="sm"
           appearance="classic"
@@ -201,6 +225,7 @@
           @press="changeScreenPage(-1)"
         />
         <HardwareButton
+          class="panel-round-key"
           shape="rect"
           size="sm"
           appearance="classic"
@@ -224,11 +249,11 @@
           :confirmed-only="uiStatus.mode === 'native'"
           :confirmed-revision="outputSyncRevision"
           appearance="classic"
-          label="MASTER"
           color="red"
           :size="66"
           :max="200"
-          :disabled="outputDisabled"
+          :disabled="!preview && outputDisabled"
+          :preview-only="preview"
           :disabled-reason="outputDisabledReason"
           aria-label="Master output level"
           data-hardware-control="knob"
@@ -244,6 +269,7 @@
           size="sm"
           appearance="classic"
           color="white"
+          class="panel-round-key"
           label="EDIT"
           aria-label="Edit rhythm settings"
           :active="device.state.page === 'rhythm'"
@@ -259,15 +285,19 @@
           size="sm"
           appearance="classic"
           :color="isRhythmPlaying ? 'red' : 'white'"
-          :active="isRhythmPlaying"
-          :led-on="false"
-          :disabled="rhythmControlDisabled"
+          :active="preview ? rhythmPreviewPlaying : isRhythmPlaying"
+          :led-color="'red'"
+          :led-on="preview ? rhythmPreviewPlaying : isRhythmPlaying"
+          :led-blink-period-ms="preview && rhythmPreviewPlaying ? rhythmPreviewBeatMs : 0"
+          :data-preview-light="preview && rhythmPreviewPlaying"
+          :disabled="!preview && rhythmControlDisabled"
           :disabled-reason="rhythmControlDisabledReason"
-          :label="'START/' + '\n' + 'STOP'"
+          :label="'START/\nSTOP'"
           aria-label="Toggle rhythm playback"
+          class="transport-key"
           data-panel-control="rhythm-start"
           data-hardware-control="button"
-          @press="toggleRhythm"
+          @press="pressRhythmStart"
         />
         <HardwareButton
           shape="rect"
@@ -275,9 +305,12 @@
           appearance="classic"
           color="blue"
           :active="tapActive"
-          :led-on="false"
-          label="TAP TEMPO"
+          :led-color="preview ? 'green' : undefined"
+          :led-on="preview && tapActive"
+          :data-preview-light="preview && tapActive"
+          :label="'TAP\nTEMPO'"
           aria-label="Tap tempo"
+          class="transport-key"
           data-panel-control="tap-tempo"
           data-hardware-control="button"
           @press="beginTap"
@@ -304,6 +337,8 @@ import { useDevicePanel } from '../../composables/useDevicePanel';
 import { useDeviceScreenEditor, type DeviceScreenField } from '../../composables/useDeviceScreenEditor';
 import { useFxPanelState } from '../../composables/useFxPanelState';
 import { useRc505Controls } from '../../composables/useRc505Controls';
+import { useClassicPanelLoopIndicator, useClassicPanelLoopStatusColors, useClassicPanelPreview } from '../../composables/useClassicPanelPreview';
+import { useClassicRhythmPreview } from '../../composables/useClassicRhythmPreview';
 import { useTrackFxTargetState } from '../../composables/useTrackFxTargetState';
 import { advanceRc505EncoderField } from '../../ui/rc505/Rc505EncoderFields';
 import { resolveNativeFxReadback } from '../../ui/rc505/Rc505FxReadback';
@@ -320,6 +355,7 @@ import HardwareKnob from '../ui/HardwareKnob.vue';
 import LcdFieldGrid from './LcdFieldGrid.vue';
 
 const props = defineProps<{
+  preview: boolean;
   inputFxValue: number;
   trackFxValue: number;
   inputFxDisabled: boolean;
@@ -340,19 +376,25 @@ const { state: focusState } = usePanelFocus();
 const device = useDevicePanel();
 const classicState = device.classicState;
 const controls = useRc505Controls();
+const panelPreview = useClassicPanelPreview();
 const memory = useRc505Memory();
 const navigationChord = new Rc505NavigationChord();
 const inputBank = useFxPanelState('input');
 const trackBank = useTrackFxTargetState({ sharedOnly: true });
 const screenEditor = useDeviceScreenEditor({
   surface: 'classic',
+  loopIndicator: useClassicPanelLoopIndicator(() => props.preview),
+  loopStatusColors: useClassicPanelLoopStatusColors(() => props.preview),
   setInputMacro: (value) => emit('update:inputFxValue', value),
   setTrackMacro: (value) => emit('update:trackFxValue', value),
   setInputParameter: props.setInputParameter,
   setTrackParameter: props.setTrackParameter,
 });
-const bpm = ref(transport.bpm);
+const confirmedBpm = ref(transport.bpm);
+const previewBpm = ref<number | null>(null);
+const bpm = computed(() => (props.preview ? previewBpm.value : null) ?? confirmedBpm.value);
 const tapActive = ref(false);
+const rhythmPreviewBeatMs = computed(() => 60_000 / bpm.value * 4 / transport.timeSignature[1]);
 const isPlaying = ref(false);
 const outputLevel = ref(engine.getOutputLevel());
 const trackLevel = ref(engine.tracks[focusState.currentTrackId - 1]?.track.playLevel ?? 100);
@@ -361,6 +403,12 @@ const capabilityRevision = ref(0);
 const mixerPending = ref(false);
 const outputSyncRevision = ref(0);
 const { isPlaying: isRhythmPlaying, volume: rhythmVolume, disabled: rhythmDisabled, pending: rhythmPending, message: rhythmMessage, toggleRhythm, updateVolume, updateSelection } = useRhythmUiControls({ initializeOnMount: false });
+const rhythmPreview = useClassicRhythmPreview({
+  getBpm: () => bpm.value,
+  getVolume: () => rhythmVolume.value,
+  getTimeSignature: () => transport.timeSignature,
+});
+const { isPlaying: rhythmPreviewPlaying } = rhythmPreview;
 let tapFlashTimer: number | null = null;
 let tapResetTimer: number | null = null;
 let tapHoldTimer: number | null = null;
@@ -377,14 +425,40 @@ const tempoScreen = ref(false);
 const playScreenId = computed(() => classicView.value.kind === 'play' ? RC505_PLAY_SCREENS[classicView.value.pageIndex]?.id : undefined);
 const isPlayOverview = computed(() => classicView.value.kind === 'play' && classicView.value.pageIndex < 5);
 const playMemoryNumber = computed(() => memory.state.number === null ? '--' : String(memory.state.number).padStart(2, '0'));
-function playProgress(id: number): number | null { capabilityRevision.value; if (engine.getMode() !== 'browser' || !engine.trackPositions || engine.getTrackHasPhrase(id) !== true) return null; const value = engine.trackPositions[id - 1]; return value !== undefined && Number.isFinite(value) ? Math.max(0, Math.min(1, value)) : null; }
-function playMeter(id: number): number | null { capabilityRevision.value; const meter = engine.getTrackMeter?.(id); return meter?.available && Number.isFinite(meter.peak) && meter.peak >= 0 ? Math.min(1, meter.peak) : null; }
+const playTracks = computed(() => {
+  capabilityRevision.value;
+  if (playScreenId.value !== 'track-status' && playScreenId.value !== 'loop-tracks') return [];
+  return [1, 2, 3, 4, 5].map(id => {
+    const transport = trackStateLabel(id);
+    const hasPhrase = trackHasPhrase(id);
+    const playing = transport === 'PLAYING' || transport === 'OVERDUBBING';
+    const active = playing || transport === 'RECORDING' || transport === 'REC_FINISHING';
+    const state = active ? 'active' : hasPhrase === true ? 'stopped' : hasPhrase === false ? 'empty' : 'unknown';
+    const showProgress = playScreenId.value === 'loop-tracks' && playing && hasPhrase === true;
+    const progress = !showProgress ? null : props.preview
+      ? panelPreview.readPosition(id, false)
+      : engine.getTrackPlaybackProgress?.(id) ?? null;
+    const progressUnavailable = showProgress && progress === null;
+    const selected = id === currentTrackId.value ? ' · current track' : '';
+    const progressText = progressUnavailable ? ' · progress unavailable' : progress === null ? '' : ` · ${Math.round(progress * 100)}%`;
+    return { id, state, progress, progressUnavailable, description: `Track ${id}: ${transport} · ${phraseLabel(id)}${selected}${progressText}` };
+  });
+});
+const playMeters = computed(() => {
+  capabilityRevision.value;
+  if (playScreenId.value !== 'loop-level') return [];
+  return [1, 2, 3, 4, 5].map(id => {
+    const meter = engine.getTrackMeter?.(id);
+    const peak = meter?.available && Number.isFinite(meter.peak) && meter.peak >= 0 ? Math.min(1, meter.peak) : null;
+    return { id, segments: peak === null ? null : Math.ceil(peak * 8), description: formatRc505TrackMeter(meter) };
+  });
+});
 const currentTrackId = computed(() => focusState.currentTrackId);
-const historyButtonLabel = 'UNDO/REDO';
+const historyButtonLabel = 'UNDO/\nREDO';
 const historyButtonAriaLabel = 'Toggle Undo/Redo control layer';
 const historyButtonDisabled = computed(() => !audioReady.value);
 const historyButtonDisabledReason = computed(() => !audioReady.value ? transportDisabledReason.value : '');
-const undoLayerActive = computed(() => controls.state.controlLayer === 'UNDO_REDO');
+const undoLayerActive = computed(() => props.preview ? panelPreview.undoLayerActive.value : controls.state.controlLayer === 'UNDO_REDO');
 const classicView = computed(() => classicState.value.view);
 const classicRoot = computed(() => classicView.value.kind === 'menu-root' ? 'menu' : classicView.value.kind === 'loop-root' ? 'loop' : null);
 const isClassicEditor = computed(() => classicView.value.kind === 'editor' && screenEditor.active.value);
@@ -414,6 +488,10 @@ const fxPlaySlots = computed(() => {
 });
 const fxPlayError = computed(() => runtimeStatusPriority.value || scopedControlError.value || memory.state.error || device.actionStatus.error
   || fxPlaySlots.value.find(slot => slot.state === 'ERROR')?.reason || '');
+const isLoopStatusColorsPage = computed(() => {
+  const view = classicView.value;
+  return view.kind === 'editor' && view.target === 'menu' && view.category === 'setup' && view.pageIndex > 0;
+});
 const lcdContextLabel = computed(() => {
   const view = classicView.value;
   if (view.kind !== 'editor') return 'BOSS RC-505mkII';
@@ -421,6 +499,7 @@ const lcdContextLabel = computed(() => {
   if (view.target === 'input-fx') return 'INPUT FX';
   if (view.target === 'track-fx') return 'TRACK FX';
   if (view.target === 'rhythm') return 'RHYTHM';
+  if (isLoopStatusColorsPage.value) return screenEditor.pageTitle.value;
   return view.category.toUpperCase();
 });
 const menuRootSelected = computed(() => classicView.value.kind === 'menu-root');
@@ -539,7 +618,7 @@ const scopedControlError = computed(() => {
 // Runtime failures and a running engine's unresolved state take precedence
 // over stale page notices or earlier per-control success/error messages.
 // An unstarted engine without an error still permits offline editor feedback.
-const runtimeStatusPriority = computed(() => uiStatus.value.lastError ||
+const runtimeStatusPriority = computed(() => (props.preview ? rhythmPreview.error.value : '') || uiStatus.value.lastError ||
   (!uiStatus.value.ready && uiStatus.value.engineRunning ? uiStatus.value.message || 'AUDIO NOT READY' : ''));
 const statusDetail = computed(() => runtimeStatusPriority.value ||
   (scopedControlError.value ? controls.state.errorDetail || scopedControlError.value : '') || classicState.value.notice || (isClassicEditor.value ? screenEditor.status.value : '')
@@ -571,6 +650,7 @@ type ScreenField = {
   setValue: (value: number) => void;
   format?: (value: number) => string;
   kind?: DeviceScreenField['kind'];
+  previewEditable?: boolean;
   options?: DeviceScreenField['options'];
   activate?: DeviceScreenField['activate'];
 };
@@ -588,6 +668,7 @@ type ScreenControl = {
   reason: string;
   display: string;
   canRotate: boolean;
+  previewEditable?: boolean;
   onRotate?: (delta: number, accelerated: boolean) => void;
   onPress?: () => void;
 };
@@ -692,11 +773,16 @@ const screenFields = computed<ScreenField[]>(() => {
 });
 
 function trackStateLabel(trackId: number): string {
+  if (props.preview) return panelPreview.track(trackId).state;
   return engine.tracks[trackId - 1]?.state ?? 'UNKNOWN';
 }
 
+function trackHasPhrase(trackId: number): boolean | null {
+  return props.preview ? panelPreview.track(trackId).hasPhrase : engine.getTrackHasPhrase(trackId);
+}
+
 function phraseLabel(trackId: number): string {
-  const hasPhrase = engine.getTrackHasPhrase(trackId);
+  const hasPhrase = trackHasPhrase(trackId);
   return hasPhrase === true ? 'PHRASE' : hasPhrase === false ? 'EMPTY' : 'UNKNOWN';
 }
 
@@ -848,7 +934,7 @@ function closeLcdDetails(): void {
   void nextTick(() => { if (opener?.isConnected) opener.focus(); });
 }
 const screenControls = computed<ScreenControl[]>(() => {
-  if (tempoScreen.value) return [0, 1, 2, 3].map(index => index !== 3 ? infoControl(`tempo-empty-${index}`, '', '') : ({ key: 'tempo', label: 'TEMPO', value: bpm.value, min: 40, max: 300, step: 0.1, color: 'red' as const, disabled: memory.state.busy, reason: memory.state.busy ? 'Memory transaction is pending.' : '', display: bpm.value.toFixed(1), canRotate: true, onRotate: (delta: number, pressed: boolean) => setBpm(Math.max(40, Math.min(300, Math.round((bpm.value + delta * (pressed ? 0.1 : 1)) * 10) / 10))) }));
+  if (tempoScreen.value) return [0, 1, 2, 3].map(index => index !== 3 ? infoControl(`tempo-empty-${index}`, '', '') : ({ key: 'tempo', label: 'TEMPO', value: bpm.value, min: 40, max: 300, step: 0.1, color: 'red' as const, disabled: memory.state.busy, reason: memory.state.busy ? 'Memory transaction is pending.' : '', display: bpm.value.toFixed(1), canRotate: true, previewEditable: true, onRotate: (delta: number, pressed: boolean) => setBpm(Math.max(40, Math.min(300, Math.round((bpm.value + delta * (pressed ? 0.1 : 1)) * 10) / 10))) }));
   if (lcdDetail.value) return Array.from({ length: 4 }, (_, index) => infoControl(`detail-${index}`, '', '', 'Exit details to edit.'));
   capabilityRevision.value;
   const view = classicView.value;
@@ -874,8 +960,13 @@ const screenControls = computed<ScreenControl[]>(() => {
       reason: field.reason,
       display: displayFieldValue(field),
       canRotate: !field.disabled && field.kind !== 'action',
+      previewEditable: field.previewEditable,
       onRotate: (delta, accelerated) => setScreenField(index, advanceRc505EncoderField({ ...field, value: field.encoderValue ?? field.value }, delta, accelerated)),
-      onPress: field.disabled ? undefined : () => { screenEditor.selectField(index); if (field.activate) void field.activate(); else screenEditor.enter(); },
+      onPress: field.disabled && !props.preview ? undefined : () => {
+        screenEditor.selectField(index);
+        if (field.activate && !props.preview) void field.activate();
+        else screenEditor.enter(undefined, props.preview);
+      },
     }));
     return [...fields, ...Array.from({ length: Math.max(0, 4 - fields.length) }, (_, index) => infoControl(`field-empty-${index}`, '', ''))];
   }
@@ -965,12 +1056,13 @@ function displayFieldValue(field: ScreenField): string {
 
 function setScreenField(index: number, value: number): void {
   if (isClassicEditor.value) screenEditor.selectField(index);
-  if (screenFields.value[index]?.disabled) return;
-  screenFields.value[index]?.setValue(value);
+  const field = screenFields.value[index];
+  if (!field || field.disabled || (props.preview && !field.previewEditable)) return;
+  field.setValue(value);
 }
 function activateScreenField(index: number): void {
   screenEditor.selectField(index);
-  screenEditor.enter();
+  screenEditor.enter(undefined, props.preview);
 }
 
 function underlyingPanelView(state: Rc505DisplayState): Rc505DisplayView {
@@ -1030,7 +1122,7 @@ function rotateScreenControl(index: number, delta: number, accelerated = false):
     dispatchClassic({ type: accelerated ? 'ENCODER_PRESS_ROTATE' : 'ENCODER_ROTATE', encoderIndex: index, delta });
     return;
   }
-  if (control.disabled) return;
+  if (control.disabled || (props.preview && !control.previewEditable && classicView.value.kind !== 'memory-write')) return;
   if (!tempoScreen.value && isClassicEditor.value) {
     if (control.canRotate) control.onRotate?.(delta, accelerated);
     return;
@@ -1044,7 +1136,7 @@ function pressRotateScreenControl(index: number, delta: number): void {
 
 function pressScreenControl(index: number): void {
   const control = screenControls.value[index];
-  if (!control || control.disabled) return;
+  if (!control || (control.disabled && !props.preview)) return;
   control.onPress?.();
 }
 
@@ -1078,7 +1170,7 @@ function releaseNavigation(key: Rc505NavigationKey): void {
 }
 function cancelNavigation(key: Rc505NavigationKey): void { navigationChord.cancel(key); }
 async function loadMemory(slot: number): Promise<void> {
-  if (classicView.value.kind !== 'play' || memory.state.busy) return;
+  if (props.preview || classicView.value.kind !== 'play' || memory.state.busy) return;
   try { await memory.load(slot); pageActionHint.value = ''; }
   catch (error) { pageActionHint.value = error instanceof Error ? error.message : String(error); }
   finally { capabilityRevision.value += 1; }
@@ -1121,17 +1213,21 @@ function syncPlaybackState(): void {
     : hasActiveTracks();
 }
 
-function syncBpm(): void { bpm.value = transport.bpm; }
+function syncBpm(): void { confirmedBpm.value = transport.bpm; }
 function setBpm(value: number): void {
+  if (props.preview) {
+    previewBpm.value = value;
+    return;
+  }
   transport.setBpm(value);
-  bpm.value = transport.bpm;
+  syncBpm();
 }
 function setRhythmVolume(value: number): void {
   rhythmVolume.value = Math.max(0, Math.min(100, Math.round(value)));
   void updateVolume();
 }
 function setOutputLevel(value: number): void {
-  if (outputDisabled.value || memory.state.busy) return;
+  if (props.preview || outputDisabled.value || memory.state.busy) return;
   setMixerLevel('MASTER', value);
 }
 function setMixerLevel(channel: 'MAIN' | 'MASTER' | 1 | 2 | 3 | 4 | 5, value: number): void {
@@ -1148,7 +1244,19 @@ function setMixerLevel(channel: 'MAIN' | 'MASTER' | 1 | 2 | 3 | 4 | 5, value: nu
   }, () => { if (channel === 'MASTER') outputSyncRevision.value += 1; });
 }
 
+function pressRhythmStart(): void {
+  if (props.preview) {
+    void rhythmPreview.toggle();
+    return;
+  }
+  if (!rhythmControlDisabled.value) void toggleRhythm();
+}
+
 function toggleAllTransport(): void {
+  if (props.preview) {
+    panelPreview.toggleAllTransport();
+    return;
+  }
   if (!audioReady.value) return;
   if (isPlaying.value) engine.stopAllTracks();
   else engine.playAllTracks();
@@ -1156,19 +1264,20 @@ function toggleAllTransport(): void {
 }
 
 function toggleUndoLayer(): void {
-  if (audioReady.value) controls.toggleUndoLayer();
+  if (props.preview) panelPreview.toggleUndoLayer();
+  else if (audioReady.value) controls.toggleUndoLayer();
 }
 
 function enterPage(): void {
   if (lcdDetail.value) return;
   if (confirmationOpen.value || classicView.value.kind === 'confirm') {
-    window.dispatchEvent(new Event('rc505-accept-confirmation'));
+    if (!props.preview) window.dispatchEvent(new Event('rc505-accept-confirmation'));
     return;
   }
   pageActionHint.value = '';
   const view = classicView.value;
   if (view.kind === 'memory-write') {
-    if (view.operation === 'choose' || view.busy) return;
+    if (props.preview || view.operation === 'choose' || view.busy) return;
     dispatchClassic({ type: 'ENTER' });
     void (view.operation === 'write' ? memory.save(view.slot) : memory.clear(view.slot))
       .then(() => { dispatchClassic({ type: 'MEMORY_COMPLETE', success: true }); })
@@ -1176,7 +1285,7 @@ function enterPage(): void {
     return;
   }
   if (isClassicEditor.value) {
-    screenEditor.enter();
+    screenEditor.enter(undefined, props.preview);
     return;
   }
   dispatchClassic({ type: 'ENTER' });
@@ -1202,6 +1311,7 @@ function resetTapSession(): void {
   tapSessionBpm = null; tapIdentity = ''; tapTimes.length = 0;
 }
 function confirmedTapBpm(): number | null {
+  if (props.preview) return bpm.value;
   if (engine.getMode() !== 'native') return transport.bpm;
   const rhythm = engine.rhythmEngine;
   if (!(rhythm instanceof NativeRhythmEngine) || !rhythm.available || !rhythm.settings) return null;
@@ -1210,6 +1320,18 @@ function confirmedTapBpm(): number | null {
   } catch { return null; }
   return rhythm.settings.bpm;
 }
+function clearTapFlash(): void {
+  if (tapFlashTimer !== null) window.clearTimeout(tapFlashTimer);
+  tapFlashTimer = null;
+  tapActive.value = false;
+}
+
+function flashTap(): void {
+  clearTapFlash();
+  tapActive.value = true;
+  tapFlashTimer = window.setTimeout(clearTapFlash, 100);
+}
+
 function beginTap(): void {
   if (confirmationOpen.value || classicView.value.kind === 'confirm' || memory.state.busy) return;
   tempoScreen.value = true;
@@ -1232,9 +1354,7 @@ function endTap(): void {
   if (tapHoldTimer !== null) window.clearTimeout(tapHoldTimer);
   tapHoldTimer = null;
   if (tapHoldConsumed) { resetTapSession(); return; }
-  tapActive.value = true;
-  if (tapFlashTimer !== null) window.clearTimeout(tapFlashTimer);
-  tapFlashTimer = window.setTimeout(() => { tapActive.value = false; tapFlashTimer = null; }, 100);
+  flashTap();
   tapTimes.push(tapPressedAt);
   if (tapTimes.length > 4) tapTimes.shift();
   if (tapTimes.length >= 2) {
@@ -1244,7 +1364,16 @@ function endTap(): void {
   }
   tapResetTimer = window.setTimeout(resetTapSession, 3000);
 }
-function cancelTap(): void { resetTapSession(); }
+function cancelTap(): void {
+  resetTapSession();
+  if (props.preview) clearTapFlash();
+}
+watch([() => props.preview, () => uiStatus.value.mode], () => {
+  resetTapSession();
+  clearTapFlash();
+  previewBpm.value = null;
+  rhythmPreview.stop();
+}, { flush: 'sync' });
 watch([classicView, currentTrackId, () => focusState.activeInputFxSlot, () => focusState.activeTrackFxSlot], () => { tempoScreen.value = false; }, { flush: 'sync' });
 watch([() => uiStatus.value.mode, () => engine.getMixerControlIdentity(), currentTrackId, classicScreenId, () => 'pageIndex' in classicView.value ? classicView.value.pageIndex : 0, () => memory.state.busy], () => { resetTapSession(); if (lcdDetail.value) closeLcdDetails(); }, { flush: 'sync' });
 watch(() => memory.state.busy, busy => { if (busy) latestMixerWrites.invalidate(); }, { flush: 'sync' });
@@ -1275,12 +1404,13 @@ onMounted(() => {
 });
 
 onUnmounted(() => {
+  rhythmPreview.stop();
   navigationChord.cancel();
   window.removeEventListener('rc505-confirmation-state', handleClassicConfirmationState);
   transport.off('bpm-change', syncBpm);
   transport.off('start', syncPlaybackState);
   transport.off('stop', syncPlaybackState);
-  if (tapFlashTimer !== null) window.clearTimeout(tapFlashTimer);
+  clearTapFlash();
   resetTapSession();
   if (trackLevelTimer !== null) window.clearInterval(trackLevelTimer);
   unsubscribeStatus?.();
@@ -1299,7 +1429,6 @@ onUnmounted(() => {
   min-width: 830px;
   padding: 0;
   color: #f0f2f5;
-  background: linear-gradient(180deg, #28262d 0%, #1a191f 74%, #141419 100%);
   font-family: var(--font-hardware);
 }
 
@@ -1386,17 +1515,19 @@ onUnmounted(() => {
 .play-memory-header { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-size: 17px; }
 .play-track-icons, .play-meters { display: grid; grid-template-columns: repeat(5,1fr); gap: 4px; min-height: 0; }
 .play-track { display: flex; flex-direction: column; align-items: center; justify-content: center; }
-.play-icon { width: 24px; height: 24px; border: 2px solid currentColor; border-radius: 5px; display: grid; place-items: center; font-size: 20px; }
-.play-icon.active { background: currentColor; }
-.play-icon.active.current { background: var(--lcd-ink); color: var(--lcd-bg, #d7e3f4); border-color: var(--lcd-ink); }
-.play-icon.empty { height: 5px; border-radius: 50%; background: none; }
-.play-progress { display: block; width: 25px; height: 5px; border: 1px solid currentColor; font-size: 9px; line-height: 4px; text-align: center; }
-.play-progress > span { display: block; height: 100%; background: currentColor; }
+.play-icon { position: relative; box-sizing: border-box; width: 21px; height: 19px; border: 1px solid currentColor; border-radius: 4px; display: grid; place-items: center; overflow: hidden; font-size: 11px; }
+.play-icon.current { outline: 1px solid currentColor; outline-offset: 1px; }
+.play-icon[data-state="active"] { background: rgb(215 225 255 / 26%); }
+.play-icon[data-state="empty"] { border-color: transparent; }
+.play-icon[data-state="unknown"] { border-style: dashed; }
+.play-progress { position: absolute; inset: 0 auto 0 0; background: currentColor; }
+.play-icon-mark { z-index: 1; }
 .play-track small, .play-meter small { font-size: 9px; }
 .play-loop-status { align-self: center; font-size: 20px; font-weight: bold; white-space: nowrap; }
-.play-meter { position: relative; display: flex; align-items: center; justify-content: center; border: 1px solid currentColor; margin-bottom: 10px; }
-.play-meter > span { position: absolute; bottom: 0; left: 1px; right: 1px; background: repeating-linear-gradient(to top, currentColor 0 3px, transparent 3px 5px); }
-.play-meter small { position: absolute; top: 100%; }
+.play-meter { min-height: 0; display: grid; grid-template-rows: minmax(0, 1fr) 9px; justify-items: center; align-items: end; }
+.play-meter-scale { width: 65%; height: 100%; min-height: 0; display: flex; flex-direction: column-reverse; gap: 1px; border-bottom: 1px solid currentColor; }
+.play-meter-scale > span { flex: 1; min-height: 0; background: currentColor; opacity: .2; }
+.play-meter-scale > .lit { opacity: 1; }
 .play-knob-labels { display: grid; grid-template-columns: repeat(4,1fr); font-size: 8px; align-items: end; }
 .fx-play-display { display: grid; grid-template-rows: 11px 20px 11px minmax(0, 1fr) 14px; height: 100%; min-height: 0; line-height: 1; }
 .fx-play-tempo { font-size: 10px; text-align: right; }
@@ -1420,6 +1551,7 @@ onUnmounted(() => {
 .lcd-confirmations:not(:empty) { pointer-events: auto; }
 .lcd-row { display: flex; justify-content: space-between; gap: 8px; min-width: 0; font-size: 12px; line-height: 1; letter-spacing: 0.03em; }
 .lcd-row.top { color: #384860; }
+.lcd-row.lcd-color-header { gap: 4px; white-space: nowrap; letter-spacing: 0; }
 .lcd-parameter-row { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); grid-template-rows: repeat(2, minmax(0, 1fr)); align-items: center; gap: 1px 8px; overflow: hidden; color: #202d41; font-size: 13px; line-height: 1; white-space: normal; }
 .lcd-parameter-row span { min-width: 0; overflow-wrap: anywhere; }
 .lcd-main { align-self: center; font-size: 26px; font-weight: 700; line-height: 0.9; text-align: center; }
@@ -1443,55 +1575,143 @@ onUnmounted(() => {
 .soft-value { display: none; }
 
 .page-navigation { position: absolute; inset: 0; display: block; }
-.write-caption { position: absolute; top: 31px; left: 622px; width: 64px; border-inline: 1px solid #c5cad2; color: #c5cad2; font-size: 11px; line-height: 11px; letter-spacing: .05em; text-align: center; }
-.page-caption { position: absolute; top: 91px; left: 636px; width: 60px; color: #c5cad2; font-size: 11px; letter-spacing: 0.08em; text-align: center; }
-.page-navigation :deep(.hardware-button) { position: absolute; width: 58px; min-width: 58px; height: 32px; padding: 0 4px; }
-.page-navigation :deep([data-panel-control="exit"]) { top: 49px; left: 583px; }
-.page-navigation :deep([data-panel-control="enter"]) { top: 49px; left: 670px; }
-.page-navigation :deep([data-panel-control="page-prev"]) { top: 115px; left: 583px; }
-.page-navigation :deep([data-panel-control="page-next"]) { top: 115px; left: 670px; }
-.page-navigation :deep(.button-label) { font-size: 12px; }
-.page-caption, .engraved-label { color: #c5cad2; font-size: 11px; letter-spacing: 0.08em; text-align: center; }
+.center-main-panel :deep(.hardware-button.panel-round-key) {
+  position: absolute; display: grid; place-items: center; box-sizing: border-box;
+  width: 32px; min-width: 32px; height: 32px; padding: 0; overflow: visible;
+  border: 2px solid #0c0d10; border-radius: 50%;
+  background: linear-gradient(160deg, #303135, #202125);
+  box-shadow: inset 0 1px 1px #494a4f, inset 0 -2px 2px #191a1d;
+}
+.center-main-panel :deep(.hardware-button.panel-round-key.is-selected:not(:focus-visible)) { outline: none; }
+.center-main-panel :deep(.panel-round-key:focus-visible) { outline-offset: -4px; }
+.center-main-panel :deep(.panel-round-key .led-dot) { display: none; }
+.center-main-panel :deep(.panel-round-key .button-label) {
+  position: absolute; color: #d4d6de; font: bold 11px/1 Arial, sans-serif;
+  letter-spacing: 0; white-space: nowrap; text-shadow: none;
+}
+.page-navigation :deep(.button-label) { bottom: 33px; }
+.page-navigation :deep([data-panel-control="exit"]),
+.page-navigation :deep([data-panel-control="page-prev"]) { left: 598px; }
+.page-navigation :deep([data-panel-control="enter"]),
+.page-navigation :deep([data-panel-control="confirm"]),
+.page-navigation :deep([data-panel-control="page-next"]) { left: 674px; }
+.page-navigation :deep([data-panel-control="exit"]),
+.page-navigation :deep([data-panel-control="enter"]),
+.page-navigation :deep([data-panel-control="confirm"]) { top: 45px; }
+.page-navigation :deep([data-panel-control="page-prev"]),
+.page-navigation :deep([data-panel-control="page-next"]) { top: 111px; }
+.page-navigation :deep([data-panel-control^="page-"] .button-label) {
+  bottom: 35px; width: 19px; height: 10px; font-size: 0;
+  background: #bdc0c8; clip-path: polygon(0 50%, 100% 0, 100% 100%);
+}
+.page-navigation :deep([data-panel-control="page-next"] .button-label) { transform: scaleX(-1); }
+.write-caption {
+  position: absolute; top: 60px; left: 624px; width: 56px; height: 17px;
+  display: grid; place-items: center; padding-top: 2px; box-sizing: border-box;
+  color: #d4d6de; font: bold 10px/1 Arial, sans-serif;
+}
+.write-caption svg { position: absolute; inset: 0; width: 100%; height: 100%; fill: none; stroke: currentColor; }
+.engraved-label { color: #c5cad2; font-size: 11px; letter-spacing: .08em; text-align: center; }
 
 .master-rhythm-bank { pointer-events: none; }
 .master-rhythm-bank :deep(button),
 .master-rhythm-bank :deep(.hardware-knob-wrapper) { pointer-events: auto; }
 .output-control { position: absolute; top: 11px; left: 771px; display: grid; justify-items: center; gap: 0; width: 66px; }
-.output-control .engraved-label { position: absolute; top: -20px; left: -18px; display: grid; width: 102px; font-size: 11px; line-height: 1.05; }
+.output-control .engraved-label { position: absolute; top: -8px; left: -75px; display: grid; width: 102px; font-size: 11px; line-height: 1.05; }
 .output-control :deep(.hardware-knob-wrapper) { width: 66px; min-height: 78px; gap: 2px; }
 .output-control :deep(.knob-stage),
 .output-control :deep(.led-ring) { width: 66px; height: 66px; }
 .output-control :deep(.knob-stage) { position: relative !important; }
 .output-control :deep(.led-ring) { position: absolute !important; inset: 0 !important; }
 .output-control :deep(.knob-cap) { z-index: 1; }
-.output-control :deep(.knob-label) { color: #e0e3e8; font-size: 11px; }
+.output-control::after { content: ""; position: absolute; top: 75px; left: 7px; width: 5px; height: 5px; border-radius: 50%; background: #b9bdc6; box-shadow: 48px 0 #b9bdc6; pointer-events: none; }
 .rhythm-control-bank { position: absolute; inset: 0; display: block; }
-.rhythm-control-bank .engraved-label { position: absolute; top: 94px; left: 774px; width: 60px; font-size: 11px; }
+.rhythm-control-bank .engraved-label { position: absolute; top: 158px; left: 765px; width: 80px; font-size: 15px; }
 .rhythm-control-bank :deep(.hardware-button) { position: absolute; height: 32px; padding: 0 5px; font-size: 12px; }
-.rhythm-control-bank :deep([data-panel-control="rhythm-edit"]) { top: 117px; left: 784px; width: 40px; min-width: 40px; height: 40px; border-radius: 50%; padding: 0; }
-.rhythm-control-bank :deep([data-panel-control="rhythm-start"]) { top: 199px; left: 778px; width: 52px; min-width: 52px; }
-.rhythm-control-bank :deep([data-panel-control="tap-tempo"]) { top: 199px; left: 665px; width: 50px; min-width: 50px; }
+.rhythm-control-bank :deep([data-panel-control="rhythm-edit"]) { top: 111px; left: 759px; }
+.rhythm-control-bank :deep([data-panel-control="rhythm-edit"] .button-label) {
+  left: 30px; width: 53px; text-align: center; font-size: 13px;
+}
+.rhythm-control-bank .engraved-label::before,
+.rhythm-control-bank .engraved-label::after {
+  content: ''; position: absolute; left: calc(50% - 5px); width: 10px; height: 6px;
+  background: currentColor; clip-path: polygon(50% 0, 100% 100%, 0 100%);
+}
+.rhythm-control-bank .engraved-label::before { top: -9px; }
+.rhythm-control-bank .engraved-label::after { bottom: -9px; transform: rotate(180deg); }
+.rhythm-control-bank :deep([data-panel-control="rhythm-start"]) { left: 765px; }
+.rhythm-control-bank :deep([data-panel-control="tap-tempo"]) { left: 650px; }
 .rhythm-control-bank :deep(.button-label) { font-size: 12px; }
-.rhythm-control-bank :deep([data-panel-control="rhythm-start"] .button-label) { white-space: pre-line; line-height: 0.95; letter-spacing: 0.04em; }
 .transport-bank :deep(.hardware-button) { position: absolute; height: 32px; }
-.transport-bank :deep([data-panel-control="menu"]) { top: 49px; left: 183px; width: 54px; min-width: 54px; }
-.transport-bank :deep([data-panel-control="loop"]) { top: 115px; left: 183px; width: 54px; min-width: 54px; }
-.transport-bank :deep([data-panel-control="all-transport"]) { top: 199px; left: 14px; width: 78px; min-width: 78px; }
-.transport-bank :deep([data-panel-control="undo-redo"]) { top: 199px; left: 130px; width: 80px; min-width: 80px; }
+.transport-bank :deep([data-panel-control="menu"]) { top: 41px; left: 183px; }
+.transport-bank :deep([data-panel-control="loop"]) { top: 107px; left: 183px; }
+.transport-bank :deep([data-panel-control="all-transport"]) { left: 13px; }
+.transport-bank :deep([data-panel-control="undo-redo"]) { left: 130px; }
 .transport-bank :deep(.button-label) { font-size: 12px; }
-.transport-bank :deep([data-panel-control="all-transport"] .button-label) { white-space: pre-line; line-height: .95; }
 
 /* Fixed centers, broader passive capsule housings; no LED state override. */
 .transport-bank :deep([data-panel-control="menu"] .button-label),
-.transport-bank :deep([data-panel-control="loop"] .button-label) { transform: translateX(-6px); font-size: 11px; letter-spacing: .03em; }
-.transport-bank :deep([data-panel-control="menu"]),
-.transport-bank :deep([data-panel-control="loop"]) { width: 82px; min-width: 82px; margin-left: -14px; border-radius: 22px !important; padding: 0 27px 0 3px; border: 1px solid #b6bcc5; box-shadow: inset 0 0 0 3px #121519,0 2px 3px #000; }
+.transport-bank :deep([data-panel-control="loop"] .button-label) { transform: translateX(-1px); font-size: 11px; letter-spacing: .03em; }
+.transport-bank :deep(.hardware-button[data-panel-control="menu"]),
+.transport-bank :deep(.hardware-button[data-panel-control="loop"]) {
+  width: 94px;
+  min-width: 94px;
+  height: 40px;
+  margin-left: -14px;
+  border: 1px solid #b6bcc5;
+  border-radius: 22px !important;
+  padding: 0 27px 0 3px;
+  box-shadow: inset 0 0 0 3px #121519, 0 2px 3px #000;
+}
+.transport-bank :deep([data-panel-control="menu"] .led-dot),
+.transport-bank :deep([data-panel-control="loop"] .led-dot) { display: none; }
 .transport-bank :deep([data-panel-control="menu"]::after),
-.transport-bank :deep([data-panel-control="loop"]::after) { content: ''; position: absolute; right: 5px; width: 23px; height: 23px; border-radius: 50%; border: 2px solid #080a0d; background: radial-gradient(circle at 40% 30%,#404650,#20252c); pointer-events: none; }
-.transport-bank :deep([data-panel-control="all-transport"]),
-.transport-bank :deep([data-panel-control="undo-redo"]),
-.rhythm-control-bank :deep([data-panel-control="tap-tempo"]),
-.rhythm-control-bank :deep([data-panel-control="rhythm-start"]) { border-radius: 24px !important; border: 3px solid #9ca5b1; box-shadow: inset 0 0 0 3px #11151b,0 0 0 3px #090b0f,0 3px 4px #000; }
+.transport-bank :deep([data-panel-control="loop"]::after) { content: ''; position: absolute; right: 5px; width: 28px; height: 28px; border-radius: 50%; border: 2px solid #080a0d; background: radial-gradient(circle at 40% 30%,#404650,#20252c); pointer-events: none; }
+.center-main-panel :deep(.transport-key.hardware-button.shape-rect) {
+  top: 196px;
+  width: 80px;
+  min-width: 80px;
+  height: 42px;
+  padding: 0;
+  border-radius: 24px;
+  border: 3px solid #b1c0d1;
+  box-shadow: inset 0 0 0 3px #11151b, 0 0 0 3px #090b0f, 0 3px 4px #000;
+}
+.center-main-panel :deep(.transport-key .button-label) {
+  font-size: 13px;
+  line-height: 13px;
+  letter-spacing: 0;
+  white-space: pre;
+  text-align: center;
+}
+.center-main-panel :deep([data-panel-control="all-transport"] .button-label) { transform: scaleX(.87); }
+.center-main-panel :deep(.transport-key .led-dot) {
+  position: absolute;
+  left: 7px;
+  top: 8px;
+  width: 4px;
+  height: 4px;
+  margin: 0;
+}
+.center-main-panel :deep(.transport-key[data-preview-light="true"] .led-dot) {
+  position: absolute;
+  inset: -3px;
+  width: auto;
+  height: auto;
+  border: 3px solid #a9fce1;
+  border-radius: inherit;
+  background: transparent;
+  box-shadow: 0 0 6px rgb(20 195 126 / 60%);
+  pointer-events: none;
+}
+.center-main-panel :deep(.transport-key[data-preview-light="true"] .led-dot.led-red) {
+  border-color: #ffc0cf;
+  box-shadow: 0 0 6px rgb(232 55 84 / 70%);
+}
+.center-main-panel :deep(.transport-key[data-preview-light="true"] .led-dot.led-white) {
+  border-color: #d3e1f1;
+  box-shadow: 0 0 5px rgb(150 180 223 / 55%);
+}
 
 
 /* Monochrome negative-polarity blue LCD; geometry and text sizes are unchanged. */
@@ -1499,11 +1719,5 @@ onUnmounted(() => {
 .lcd-row.top,.lcd-data-rows,.lcd-parameter-row,.lcd-track-line,.lcd-status { color: var(--lcd-ink); }
 .lcd-data-row.is-selected { color: var(--lcd-selection-ink); background: var(--lcd-selection); }
 .lcd-data-row.is-disabled { color: var(--lcd-muted); }
-.page-navigation :deep(.hardware-button) { width: 32px; min-width: 32px; margin-left: 13px; border-radius: 50% !important; padding: 0; }
-.page-navigation :deep(.button-label) { position: absolute; bottom: 37px; white-space: nowrap; font-size: 11px; }
-.page-navigation :deep(.led-dot) { display: none; }
-.write-caption { top: 63px; font-size: 9px; }
-.page-navigation :deep([data-panel-control="page-prev"] .button-label),
-.page-navigation :deep([data-panel-control="page-next"] .button-label) { font-size: 17px; }
 
 </style>

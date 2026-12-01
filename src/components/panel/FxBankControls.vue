@@ -1,8 +1,13 @@
 <template>
   <section class="fx-bank" :class="`fx-bank-${location}`" :aria-label="`${title} controls`"
     :aria-busy="banks.state.busy"
-    :aria-description="controlLayer === 'BANK_SELECT' ? `Bank selection. Requested ${banks.state.requestedBank ?? 'none'}; confirmed ${banks.state.appliedBank ?? 'none'}.` : undefined"
+    :aria-description="bankSelectionDescription"
     @keydown="handleChordKey">
+    <svg class="fx-bank-print" viewBox="0 0 164 182" aria-hidden="true" focusable="false">
+      <path fill="currentColor" d="M0 0H36Q37 5 42 8A87 87 0 0 1 87 82H84A84 84 0 0 0 0 2Z
+        M84 92H87A87 87 0 0 1 42 166Q37 170 36 174H0V172A84 84 0 0 0 84 92Z" />
+      <path stroke="#ce3040" stroke-width="2" d="M0 180H164" />
+    </svg>
     <div class="bank-heading">
       <span class="bank-kicker">{{ location === 'input' ? 'MIC · INST' : 'TRACK' }}</span>
       <h2>{{ title }}</h2>
@@ -17,7 +22,8 @@
         :label="legacyFlanger ? 'FLANGER · LEGACY AMOUNT' : activeFx?.type ?? 'FX VALUE'"
         :color="color"
         :size="140"
-        :disabled="valueDisabled"
+        :disabled="!preview && valueDisabled"
+        :preview-only="preview"
         :disabled-reason="valueDisabledReason"
         :interaction-context-key="interactionContextKey"
         :aria-label="`${title} selected effect value`"
@@ -36,17 +42,17 @@
             appearance="classic"
             :label="slot.id"
             :color="color"
-            :active="slot.active"
+            :active="isSlotActive(slot)"
             :selected="slotStates[slot.id]?.selected ?? false"
             :led-on="slotStates[slot.id]?.ledOn ?? false"
             :led-color="slotStates[slot.id]?.ledColor ?? 'off'"
             :data-fx-selected="slotStates[slot.id]?.selected ? 'true' : 'false'"
-            :data-fx-enabled="slot.active ? 'true' : 'false'"
-            :aria-pressed="controlLayer === 'BANK_SELECT' ? banks.state.appliedBank === slot.id : slot.active"
+            :data-fx-enabled="isSlotActive(slot) ? 'true' : 'false'"
+            :aria-pressed="controlLayer === 'BANK_SELECT' ? shownBank === slot.id : isSlotActive(slot)"
             allow-secondary-pointer
-            :disabled="slotsDisabled"
+            :disabled="!preview && slotsDisabled"
             :disabled-reason="fxUnavailableReason"
-            :aria-label="controlLayer === 'BANK_SELECT' ? `${title} Bank ${slot.id}` : `${title} FX ${slot.id}${slot.active ? ' active' : ''}`"
+            :aria-label="controlLayer === 'BANK_SELECT' ? `${title} Bank ${slot.id}` : `${title} FX ${slot.id}${isSlotActive(slot) ? ' active' : ''}`"
             :data-testid="`${location}-fx-slot-${slot.id.toLowerCase()}`"
             data-hardware-control="button"
             @press="pressSlot(slot.id)"
@@ -83,8 +89,8 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onUnmounted, ref, watch } from 'vue';
-import { createRc505FxControlState, reduceRc505FxControl, type Rc505FxEvent } from '../../ui/rc505/Rc505FxControlStateMachine';
+import { computed, onUnmounted, reactive, ref, watch } from 'vue';
+import { createRc505FxControlState, reduceRc505FxControl, type Rc505FxControlState, type Rc505FxEvent } from '../../ui/rc505/Rc505FxControlStateMachine';
 import { AudioEngine } from '../../audio/AudioEngine';
 import { useFxPanelState } from '../../composables/useFxPanelState';
 import { useTrackFxTargetState } from '../../composables/useTrackFxTargetState';
@@ -93,13 +99,13 @@ import { useRc505Memory } from '../../composables/useRc505Memory';
 import { useRc505FxBanks } from '../../composables/useRc505FxBanks';
 import { resolveRc505FxSlot } from '../../ui/rc505/Rc505ControlStateResolver';
 import { resolveNativeFxReadback } from '../../ui/rc505/Rc505FxReadback';
-import { Rc505FxSwitchController } from '../../ui/rc505/Rc505FxSwitchController';
+import { Rc505FxSwitchController, type Rc505FxSwitchWrite } from '../../ui/rc505/Rc505FxSwitchController';
 import { selectRc505FxSwitchBank, useRc505FxSwitchSettings } from '../../composables/useRc505FxSwitchSettings';
 import type { FxLocation, FxSlotId } from '../../composables/usePanelFocus';
 import HardwareButton from '../ui/HardwareButton.vue';
 import HardwareKnob from '../ui/HardwareKnob.vue';
 
-const props = defineProps<{ location: FxLocation; title: string; color: 'red' | 'blue'; modelValue: number }>();
+const props = defineProps<{ preview: boolean; location: FxLocation; title: string; color: 'red' | 'blue'; modelValue: number }>();
 const emit = defineEmits<{ 'update:modelValue': [value: number]; edit: [] }>();
 const sharedBank = useFxPanelState(props.location);
 const controls = useRc505Controls();
@@ -117,17 +123,36 @@ const switchSettings = computed(() => useRc505FxSwitchSettings(engine.getMode(),
 const switchController = new Rc505FxSwitchController();
 const heldRows = new Map<FxSlotId, typeof slots.value[number]>();
 const fxUnavailableReason = computed(() => switchSettings.value.state.error || banks.state.error || banks.state.unavailableReason || sharedBank.fxUnavailableReason.value);
-const controlLayer = computed(() => controls.state.fxLayers[props.location]);
+const previewLayer = ref<Rc505FxControlState['layer']>('NORMAL');
+const previewBank = ref<FxSlotId | null>(null);
+const previewSelectedSlot = ref<FxSlotId | null>(null);
+const previewActive = reactive<Record<FxSlotId, boolean>>({ A: false, B: false, C: false, D: false });
+const previewSwitchController = new Rc505FxSwitchController();
+
+const controlLayer = computed(() => props.preview ? previewLayer.value : controls.state.fxLayers[props.location]);
+const shownBank = computed(() => props.preview
+  ? previewBank.value ?? banks.state.appliedBank ?? banks.state.requestedBank ?? 'A'
+  : banks.state.appliedBank);
+const bankSelectionDescription = computed(() => {
+  if (controlLayer.value !== 'BANK_SELECT') return undefined;
+  if (props.preview) return `Preview bank ${shownBank.value}.`;
+  return `Bank selection. Requested ${banks.state.requestedBank ?? 'none'}; confirmed ${shownBank.value ?? 'none'}.`;
+});
+
+function isSlotActive(slot: typeof slots.value[number]): boolean {
+  return props.preview ? previewActive[slot.id] : slot.active;
+}
 const slotsDisabled = computed(() => memory.state.busy || fxDisabled.value || !!switchSettings.value.state.error || banks.state.busy
   || (controlLayer.value === 'BANK_SELECT' && !banks.canSelect.value));
-const activeFx = computed(() => slots.value.find((slot) => slot.id === activeSlot.value) ?? slots.value[0]);
+const displayedSlot = computed(() => props.preview ? previewSelectedSlot.value ?? activeSlot.value : activeSlot.value);
+const activeFx = computed(() => slots.value.find((slot) => slot.id === displayedSlot.value) ?? slots.value[0]);
 // The official FLANGER knob is E.LEVEL. The legacy amount route also edits
 // depth, while entering official mode currently applies additional defaults.
 // Do not silently change either depth or other controls until an isolated
 // official-parameter transition is available.
 const flangerKnobValue = computed<number | null>(() => {
   revision.value;
-  if (activeFx.value?.type !== 'FLANGER') return null;
+  if (props.preview || activeFx.value?.type !== 'FLANGER') return null;
   const index = slots.value.findIndex(slot => slot.id === activeSlot.value);
   if (index < 0) return null;
   if (engine.getMode() === 'native') {
@@ -157,18 +182,20 @@ const valueDisabledReason = computed(() => fxUnavailableReason.value || knobErro
   : 'Select an effect before editing its value.')));
 const interactionContextKey = computed(() => {
   revision.value;
-  return [props.location, activeSlot.value, activeFx.value?.type, banks.state.requestedBank,
+  return [props.location, displayedSlot.value, activeFx.value?.type, props.preview, banks.state.requestedBank,
     banks.state.appliedBank, engine.getMode(), engine.getMixerControlIdentity(), trackTarget.target.value].join(':');
 });
 const lastConfirmed = ref<{ context: string; value: number } | null>(null);
 watch([interactionContextKey, flangerKnobValue], ([context, value]) => {
   if (value !== null) lastConfirmed.value = { context, value };
 }, { immediate: true, flush: 'sync' });
-const displayedKnobValue = computed(() => flangerKnobValue.value
-  ?? (lastConfirmed.value?.context === interactionContextKey.value ? lastConfirmed.value.value : modelValueFallback()));
-function modelValueFallback(): number { return props.modelValue; }
+const displayedKnobValue = computed(() => {
+  if (props.preview) return activeFx.value?.value ?? props.modelValue;
+  return flangerKnobValue.value
+    ?? (lastConfirmed.value?.context === interactionContextKey.value ? lastConfirmed.value.value : props.modelValue);
+});
 function updateKnobValue(value: number): void {
-  if (valueDisabled.value) return;
+  if (props.preview || valueDisabled.value) return;
   if (activeFx.value?.type !== 'FLANGER' || legacyFlanger.value) { emit('update:modelValue', value); return; }
   if (valueDisabled.value || flangerKnobValue.value === null) return;
   const index = slots.value.findIndex(slot => slot.id === activeSlot.value);
@@ -187,17 +214,20 @@ const slotStates = computed(() => {
   revision.value;
   return Object.fromEntries(slots.value.map((slot, index) => {
     let active = false;
-    if (engine.getMode() === 'native') {
+    if (props.preview) {
+      active = previewActive[slot.id];
+    } else if (engine.getMode() === 'native') {
       const runtime = engine.getNativeCatalogFxSlotStatus(props.location, index);
       active = resolveNativeFxReadback(runtime).activeLabel === 'ON';
     } else {
       const runtime = engine.getBrowserSharedFxSnapshot?.(props.location)?.[index];
       active = !!runtime?.active && runtime.state === 'ready';
     }
-    return [slot.id, resolveRc505FxSlot({ enabled: !slotsDisabled.value, active,
-      selected: controlLayer.value === 'BANK_SELECT' ? banks.state.requestedBank === slot.id : activeSlot.value === slot.id,
-      layer: controlLayer.value,
-      appliedBank: banks.state.appliedBank === slot.id, reason: fxUnavailableReason.value })];
+    const selected = controlLayer.value === 'BANK_SELECT'
+      ? (props.preview ? shownBank.value : banks.state.requestedBank) === slot.id
+      : displayedSlot.value === slot.id;
+    return [slot.id, resolveRc505FxSlot({ enabled: props.preview || !slotsDisabled.value, active,
+      selected, layer: controlLayer.value, appliedBank: shownBank.value === slot.id, reason: fxUnavailableReason.value })];
   }));
 });
 let interaction = createRc505FxControlState();
@@ -206,8 +236,24 @@ function clearEditTimer() { if (editTimer !== null) window.clearTimeout(editTime
 function dispatch(event: Rc505FxEvent): void {
   const result = reduceRc505FxControl({ ...interaction, layer: controlLayer.value }, event);
   interaction = result.state;
-  controls.setFxLayer(props.location, interaction.layer);
+  if (props.preview) previewLayer.value = interaction.layer;
+  else controls.setFxLayer(props.location, interaction.layer);
   for (const effect of result.effects) {
+    if (props.preview) {
+      if (effect.type === 'APPLY_BANK') {
+        if (shownBank.value !== effect.slot) clearPreviewSlots();
+        previewBank.value = effect.slot;
+      } else if (effect.type === 'TOGGLE') {
+        previewSelectedSlot.value = effect.slot;
+        const { state } = useRc505FxSwitchSettings(engine.getMode(), props.location, shownBank.value ?? 'A');
+        applyPreviewWrites(previewSwitchController.press(effect.slot, state.settings, previewActive).writes);
+      } else {
+        if (effect.slot) previewSelectedSlot.value = effect.slot;
+        sharedBank.selectSlot(displayedSlot.value);
+        emit('edit');
+      }
+      continue;
+    }
     if (effect.type === 'APPLY_BANK') { void banks.selectBank(effect.slot); continue; }
     if (props.location === 'track') trackTarget.selectTarget('shared');
     if (effect.type === 'OPEN_EDITOR') {
@@ -235,13 +281,22 @@ function beginEdit(): void {
 }
 function finishEdit(): void { clearEditTimer(); dispatch({ type: 'EDIT_UP' }); }
 function cancelEdit(): void { clearEditTimer(); dispatch({ type: 'CANCEL' }); }
-function applySwitchWrites(writes: { slot: FxSlotId; active: boolean }[]): void {
+function applyPreviewWrites(writes: Rc505FxSwitchWrite[]): void {
+  for (const write of writes) previewActive[write.slot] = write.active;
+}
+function clearPreviewSlots(): void {
+  previewSwitchController.cancel();
+  Object.assign(previewActive, { A: false, B: false, C: false, D: false });
+  previewSelectedSlot.value = null;
+}
+function applySwitchWrites(writes: Rc505FxSwitchWrite[]): void {
   for (const write of writes) {
     const row = slots.value.find((slot) => slot.id === write.slot);
     if (row) row.active = write.active;
   }
 }
 function releaseSlot(id: FxSlotId): void {
+  applyPreviewWrites(previewSwitchController.release(id));
   for (const write of switchController.release(id)) {
     const original = heldRows.get(write.slot);
     if (original) original.active = false;
@@ -249,6 +304,7 @@ function releaseSlot(id: FxSlotId): void {
   }
 }
 function releaseAllSlots(): void {
+  applyPreviewWrites(previewSwitchController.cancel());
   for (const write of switchController.cancel()) {
     const original = heldRows.get(write.slot);
     if (original) original.active = false;
@@ -261,7 +317,7 @@ function discardRecalledHolds(): void {
   switchController.cancel(); heldRows.clear();
 }
 function pressSlot(slotId: FxSlotId): void {
-  if (slotsDisabled.value) return;
+  if (memory.state.busy || banks.state.busy || (!props.preview && slotsDisabled.value)) return;
   dispatch({ type: 'SLOT', slot: slotId });
   if (interaction.consumed) clearEditTimer();
 }
@@ -276,6 +332,12 @@ watch(() => banks.state.error, (error) => {
   else controls.clearError(scope);
 });
 watch(() => banks.state.busy, (busy) => controls.setFxBusy(props.location, busy), { immediate: true, flush: 'sync' });
+watch(() => props.preview, () => {
+  cancelAll();
+  clearPreviewSlots();
+  previewLayer.value = 'NORMAL';
+  previewBank.value = null;
+}, { flush: 'sync' });
 watch(fxDisabled, (disabled) => { if (disabled) { releaseAllSlots(); cancelEdit(); } });
 watch(() => memory.state.busy, (busy) => { if (busy) { releaseAllSlots(); cancelEdit(); } }, { flush: 'sync' });
 watch(() => banks.state.requestedBank, releaseAllSlots, { flush: 'sync' });
@@ -299,7 +361,6 @@ onUnmounted(() => { cancelAll(); controls.setFxBusy(props.location, false); wind
   overflow: visible;
   color: #e5e7eb;
   font-family: var(--font-hardware);
-  background: linear-gradient(150deg, #27292e, #15161a 72%);
 }
 
 .bank-heading { position: absolute; top: 10px; left: 16px; display: grid; gap: 3px; }
@@ -340,7 +401,7 @@ onUnmounted(() => { cancelAll(); controls.setFxBusy(props.location, false); wind
 .fx-slot-row :deep(.button-label) { font-size: 12px; }
 .fx-slot-row :deep(.fx-slot-button) {
   position: absolute;
-  top: 197px;
+  top: 199px;
   z-index: 3;
   width: 36px !important;
   min-width: 36px !important;
@@ -348,14 +409,14 @@ onUnmounted(() => { cancelAll(); controls.setFxBusy(props.location, false); wind
   padding: 0 !important;
   border-radius: 50% !important;
 }
-.fx-slot-row :deep(.fx-slot-button:nth-of-type(1)) { left: 56px; }
-.fx-slot-row :deep(.fx-slot-button:nth-of-type(2)) { left: 127px; }
-.fx-slot-row :deep(.fx-slot-button:nth-of-type(3)) { left: 194px; }
+.fx-slot-row :deep(.fx-slot-button:nth-of-type(1)) { left: 53px; }
+.fx-slot-row :deep(.fx-slot-button:nth-of-type(2)) { left: 123px; }
+.fx-slot-row :deep(.fx-slot-button:nth-of-type(3)) { left: 193px; }
 .fx-slot-row :deep(.fx-slot-button:nth-of-type(4)) { left: 262px; }
 .bank-actions :deep(.fx-edit-button) {
   position: absolute;
   z-index: 4;
-  top: 112px;
+  top: 109px;
   width: 38px !important;
   min-width: 38px !important;
   height: 38px !important;
@@ -373,16 +434,14 @@ onUnmounted(() => { cancelAll(); controls.setFxBusy(props.location, false); wind
   text-transform: uppercase;
 }
 
-.fx-bank-input { border-right: 1px solid #111216; }
-.fx-bank-track { border-left: 1px solid #111216; }
 .fx-bank-input :deep(.hardware-knob-wrapper.fx-bank-knob) { left: 70px; }
 .fx-bank-track :deep(.hardware-knob-wrapper.fx-bank-knob) { left: 145px; }
-.fx-bank-input .bank-actions :deep(.fx-edit-button) { left: 264px; }
-.fx-bank-track .bank-actions :deep(.fx-edit-button) { left: 61px; }
-.fx-bank-track .fx-slot-row :deep(.fx-slot-button:nth-of-type(1)) { left: 62px; }
-.fx-bank-track .fx-slot-row :deep(.fx-slot-button:nth-of-type(2)) { left: 131px; }
-.fx-bank-track .fx-slot-row :deep(.fx-slot-button:nth-of-type(3)) { left: 197px; }
-.fx-bank-track .fx-slot-row :deep(.fx-slot-button:nth-of-type(4)) { left: 268px; }
+.fx-bank-input .bank-actions :deep(.fx-edit-button) { left: 261px; }
+.fx-bank-track .bank-actions :deep(.fx-edit-button) { top: 107px; left: 58px; }
+.fx-bank-track .fx-slot-row :deep(.fx-slot-button:nth-of-type(1)) { left: 59px; }
+.fx-bank-track .fx-slot-row :deep(.fx-slot-button:nth-of-type(2)) { left: 129px; }
+.fx-bank-track .fx-slot-row :deep(.fx-slot-button:nth-of-type(3)) { left: 199px; }
+.fx-bank-track .fx-slot-row :deep(.fx-slot-button:nth-of-type(4)) { left: 270px; }
 .bank-status {
   position: absolute;
   top: 176px;
@@ -407,31 +466,40 @@ onUnmounted(() => { cancelAll(); controls.setFxBusy(props.location, false); wind
   .fx-bank { padding: 0; }
 }
 
-/* Passive concentric housings stay inside the existing FX key hit areas. */
-.fx-slot-row :deep(.fx-slot-button)::before,
-.fx-slot-row :deep(.fx-slot-button)::after {
-  content: '';
-  position: absolute;
-  border-radius: 50%;
-  pointer-events: none;
+/* The panel print stays fixed as the cap turns. Track FX mirrors Input FX. */
+.fx-bank-print { position: absolute; top: -2px; width: 164px; height: 182px; color: #b8c0ce; pointer-events: none; }
+.fx-bank-input .fx-bank-print { left: 140px; }
+.fx-bank-track .fx-bank-print { right: 140px; transform: scaleX(-1); }
+
+/* Indicate keyboard focus inside the cap; software selection adds no outer rim. */
+.fx-slot-row :deep(.fx-slot-button.hardware-button.is-selected:not(:focus-visible):not(.is-disabled)) { outline: none; }
+.fx-slot-row :deep(.fx-slot-button.hardware-button:focus-visible) { outline-offset: -5px; }
+.fx-slot-row :deep(.fx-slot-button.appearance-classic .led-ring) { inset: 3px; border-width: 4px; }
+.fx-slot-row :deep(.fx-slot-button[data-led-on="false"] .led-ring) { border-color: #43444a; }
+.fx-slot-row :deep(.fx-slot-button .led-ring.led-red) {
+  --fx-lens: #ffbec4;
+  --fx-light: #ff3651;
 }
-.fx-slot-row :deep(.fx-slot-button)::before {
-  inset: 1px;
-  border: 2px solid #777e88;
-  box-shadow: 0 1px 2px #050609, inset 0 1px 1px #c1c7cf;
+.fx-slot-row :deep(.fx-slot-button .led-ring.led-pink) {
+  --fx-lens: #ffe1ff;
+  --fx-light: #ef8bff;
 }
-.fx-slot-row :deep(.fx-slot-button)::after {
-  inset: 9px;
-  border: 1px solid #07090c;
-  box-shadow: 0 1px 1px rgba(185, 193, 204, .34), inset 0 2px 3px #090b0f;
+.fx-slot-row :deep(.fx-slot-button .led-ring.led-blue) {
+  --fx-lens: #d4ebff;
+  --fx-light: #438fff;
+}
+.fx-slot-row :deep(.fx-slot-button[data-led-on="true"] .led-ring) {
+  border-color: var(--fx-lens);
+  box-shadow: 0 0 3px 1px color-mix(in srgb, var(--fx-light) 75%, transparent),
+    0 0 8px color-mix(in srgb, var(--fx-light) 35%, transparent);
 }
 
 /* Passive ring and printing; edit handlers and LED-off contract are retained. */
 .bank-actions :deep(.fx-edit-button) { border: 4px solid #bcc8d9; background: #23262e; box-shadow: 0 0 0 3px #090c11,inset 0 0 0 2px #0b0e14; }
-.bank-actions :deep(.fx-edit-button .button-label) { position: absolute; top: -39px; border: 1px solid #c7ccd5; border-radius: 9px; padding: 0 8px; font-size: 12px; line-height: 15px; }
+.bank-actions :deep(.fx-edit-button .button-label) { position: absolute; top: -46px; border: 1px solid #c7ccd5; border-radius: 9px; padding: 0 8px; font-size: 12px; line-height: 15px; }
 .bank-actions :deep(.fx-edit-button .led-dot) { display: none; }
-.fx-edit-hold { position: absolute; z-index: 4; top: 94px; width: 100px; text-align: center; color: #d6dce5; font: 8px/10px Arial,sans-serif; pointer-events: none; }
-.fx-bank-input .fx-edit-hold { left: 233px; }
-.fx-bank-track .fx-edit-hold { left: 30px; }
+.fx-edit-hold { position: absolute; z-index: 4; top: 87px; width: 100px; text-align: center; color: #d6dce5; font: 8px/10px Arial,sans-serif; pointer-events: none; }
+.fx-bank-input .fx-edit-hold { left: 230px; }
+.fx-bank-track .fx-edit-hold { top: 85px; left: 27px; }
 
 </style>

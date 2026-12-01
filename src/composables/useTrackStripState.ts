@@ -40,7 +40,13 @@ const isLivePitchMode = (value: unknown): value is LivePitchMode => (
   value === 'OFF' || value === 'LIVE_MONO' || value === 'LIVE_POLY'
 );
 
-export function useTrackStripState(trackId: number, memoryBusy: () => boolean = () => false) {
+interface StopPreview {
+  readState(): TrackState;
+  canStop(): boolean;
+  apply(clear: boolean): void;
+}
+
+export function useTrackStripState(trackId: number, memoryBusy: () => boolean = () => false, preview: () => boolean = () => false, stopPreview?: StopPreview) {
   const engine = AudioEngine.getInstance();
   const trackAudio = engine.tracks[trackId - 1]!;
   const isAutoRecArmed = () => (trackAudio as unknown as { autoRecArmed?: boolean }).autoRecArmed === true;
@@ -148,7 +154,8 @@ export function useTrackStripState(trackId: number, memoryBusy: () => boolean = 
   let stopPressTriggered = false;
   let stopPressSource: 'pointer' | 'keyboard' | null = null;
   let stopPressPointerId: number | null = null;
-  let stopPressTrackState = trackAudio.state;
+  let stopPressTrackState: TrackState | null = trackAudio.state;
+  let stopPressStartedInPreview = false;
   const LONG_PRESS_DURATION = 2000;
 
   type StopPressSource = 'pointer' | 'keyboard';
@@ -493,7 +500,7 @@ export function useTrackStripState(trackId: number, memoryBusy: () => boolean = 
   };
 
   const handleTrackSelect = () => {
-    if (!trackAvailable.value) return;
+    if (!preview() && !trackAvailable.value) return;
     focus.setCurrentTrack(trackId);
   };
 
@@ -542,29 +549,48 @@ export function useTrackStripState(trackId: number, memoryBusy: () => boolean = 
     }
   };
 
+  function clearTrackFromStop(): void {
+    if (memoryBusy()) return;
+    if (preview()) {
+      if (stopPreview?.canStop()) stopPreview.apply(true);
+      return;
+    }
+    if (isClearing.value || !trackTransportEnabled.value || !getPitchRuntimeReady()
+      || classicControls.state.controlLayer !== 'NORMAL') return;
+    isClearing.value = true;
+    const reportClearError = (error: unknown) => classicControls.reportError('CLEAR FAILED', error instanceof Error ? error.message : String(error));
+    try { Promise.resolve(trackAudio.clear()).catch(reportClearError); }
+    catch (error) { reportClearError(error); }
+    clearVisualTimer = window.setTimeout(() => {
+      isClearing.value = false;
+      clearVisualTimer = null;
+    }, 300);
+  }
+
   const startStopPress = (sourceOrEvent?: StopPressSource | PointerEvent | MouseEvent | TouchEvent | KeyboardEvent) => {
     const source = resolveStopPressSource(sourceOrEvent);
-    if (!trackTransportEnabled.value || !getPitchRuntimeReady() || classicControls.state.controlLayer !== 'NORMAL' || stopPressActive.value) return;
+    if (stopPressActive.value || (!preview() && (!trackTransportEnabled.value || !getPitchRuntimeReady() || classicControls.state.controlLayer !== 'NORMAL'))) return;
     stopPressActive.value = true;
-    stopPressTrackState = trackAudio.state;
+    stopPressStartedInPreview = preview();
+    stopPressTrackState = stopPressStartedInPreview ? stopPreview?.readState() ?? null : trackAudio.state;
     stopPressTriggered = false;
     stopPressSource = source;
+    if (stopPressStartedInPreview && !stopPreview) return;
     stopPressTimer = window.setTimeout(() => {
       stopPressTimer = null;
+      if (stopPressStartedInPreview) {
+        stopPressTriggered = true;
+        if (preview() && stopPressActive.value && stopPreview?.canStop() && stopPreview.readState() === stopPressTrackState) clearTrackFromStop();
+        return;
+      }
+      if (preview()) return;
       if (!stopPressActive.value || !trackTransportEnabled.value || !getPitchRuntimeReady() || classicControls.state.controlLayer !== 'NORMAL' || trackAudio.state !== stopPressTrackState) {
         stopPressActive.value = false;
         stopPressSource = null;
         return;
       }
       stopPressTriggered = true;
-      isClearing.value = true;
-      const reportClearError = (error: unknown) => classicControls.reportError('CLEAR FAILED', error instanceof Error ? error.message : String(error));
-      try { Promise.resolve(trackAudio.clear()).catch(reportClearError); }
-      catch (error) { reportClearError(error); }
-      clearVisualTimer = window.setTimeout(() => {
-        isClearing.value = false;
-        clearVisualTimer = null;
-      }, 300);
+      clearTrackFromStop();
     }, LONG_PRESS_DURATION);
   };
 
@@ -577,7 +603,9 @@ export function useTrackStripState(trackId: number, memoryBusy: () => boolean = 
       window.clearTimeout(stopPressTimer);
       stopPressTimer = null;
     }
-    if (!stopPressTriggered && trackTransportEnabled.value && getPitchRuntimeReady() && classicControls.state.controlLayer === 'NORMAL' && trackAudio.state === stopPressTrackState) {
+    if (stopPressStartedInPreview) {
+      if (preview() && !stopPressTriggered && stopPreview?.canStop() && stopPreview.readState() === stopPressTrackState) stopPreview.apply(false);
+    } else if (!preview() && !stopPressTriggered && trackTransportEnabled.value && getPitchRuntimeReady() && classicControls.state.controlLayer === 'NORMAL' && trackAudio.state === stopPressTrackState) {
       const reportStopError = (error: unknown) => classicControls.reportError('STOP FAILED', error instanceof Error ? error.message : String(error));
       try { Promise.resolve(trackAudio.triggerStop()).catch(reportStopError); }
       catch (error) { reportStopError(error); }
@@ -614,7 +642,7 @@ export function useTrackStripState(trackId: number, memoryBusy: () => boolean = 
   };
 
   const handleStopPointerDown = (event: PointerEvent) => {
-    if (!trackTransportEnabled.value || event.button !== 0 || event.isPrimary === false || stopPressPointerId !== null) return;
+    if ((!preview() && !trackTransportEnabled.value) || event.button !== 0 || event.isPrimary === false || stopPressPointerId !== null) return;
     stopPressPointerId = event.pointerId;
     try {
       (event.currentTarget as HTMLElement | null)?.setPointerCapture?.(event.pointerId);
@@ -715,6 +743,7 @@ export function useTrackStripState(trackId: number, memoryBusy: () => boolean = 
     handleHqPlaybackRateChange,
     handleHqNativeEngineChange,
     startStopPress,
+    clearTrackFromStop,
     stopPressActive,
     endStopPress,
     cancelStopPress,

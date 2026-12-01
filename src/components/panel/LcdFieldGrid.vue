@@ -15,6 +15,7 @@ export interface LcdField {
   max: number;
   step: number;
   disabled: boolean;
+  previewEditable?: boolean;
   reason: string;
   format?: (value: number) => string;
   kind?: 'number' | 'enum' | 'boolean' | 'action';
@@ -33,6 +34,7 @@ const props = withDefaults(defineProps<{
   fields: readonly LcdField[];
   selectedIndex?: number;
   layout?: 'cards' | 'parameter-dials';
+  preview?: boolean;
 }>(), {
   selectedIndex: 0,
   layout: 'cards',
@@ -107,6 +109,7 @@ function dialNormalized(field: LcdField): number | null {
 function updateNumber(index: number, event: Event): void {
   const target = event.target;
   if (!(target instanceof HTMLInputElement)) return;
+  if (props.preview) { target.value = String(cards.value[index]?.value ?? 0); return; }
   const value = Number(target.value);
   if (Number.isFinite(value)) emit('update', index, value);
 }
@@ -114,6 +117,7 @@ function updateNumber(index: number, event: Event): void {
 function updateEnum(index: number, field: LcdField, event: Event): void {
   const target = event.target;
   if (!(target instanceof HTMLInputElement)) return;
+  if (props.preview && !field.previewEditable) { target.value = String(enumIndex(field)); return; }
   const option = field.options?.[Number(target.value)];
   if (option) emit('update', index, option.value);
 }
@@ -153,13 +157,13 @@ function activateField(index: number): void {
           <output class="lcd-dial-value" :class="{ 'has-details': hasDetails(field) }" :data-lcd-text="field.key" :for="fieldId(field.key)" :title="textFor(field).fullText">{{ field.kind === 'action' ? '' : textFor(field).shortValue }}</output>
           <div class="lcd-dial-control">
             <button v-if="field.kind === 'boolean'" type="button" class="lcd-field-toggle lcd-pixel-switch"
-              :id="fieldId(field.key)" :data-testid="fieldId(field.key)" :disabled="field.disabled"
+              :id="fieldId(field.key)" :data-testid="fieldId(field.key)" :disabled="!preview && field.disabled"
               :aria-pressed="field.value >= 50" :aria-label="field.label + ': ' + displayValue(field)"
               :aria-description="field.reason || undefined" :title="field.reason || undefined" @click="toggleBoolean(index, field)">
               <span aria-hidden="true" class="lcd-switch-thumb" :class="{ 'is-on': field.value >= 50 }"></span>
             </button>
             <button v-else-if="field.kind === 'action'" type="button" class="lcd-field-action lcd-dial-action"
-              :id="fieldId(field.key)" :data-testid="fieldId(field.key)" :disabled="field.disabled" :aria-label="field.label"
+              :id="fieldId(field.key)" :data-testid="fieldId(field.key)" :disabled="!preview && field.disabled" :aria-label="field.label"
               :aria-description="field.reason || undefined" :title="textFor(field).fullText" :data-lcd-text="field.key" @click="activateField(index)">{{ textFor(field).shortLabel }}</button>
             <template v-else>
               <LcdParameterDial v-if="dialNormalized(field) !== null" :normalized="dialNormalized(field)!" :data-testid="`lcd-dial-${field.key}`" />
@@ -167,7 +171,7 @@ function activateField(index: number): void {
               <input :id="fieldId(field.key)" :data-testid="fieldId(field.key)" class="lcd-dial-input" type="range"
                 :min="field.kind === 'enum' ? 0 : field.min" :max="field.kind === 'enum' ? Math.max(0, (field.options?.length ?? 1) - 1) : field.max"
                 :step="field.kind === 'enum' ? 1 : field.step" :value="field.kind === 'enum' ? enumIndex(field) : field.value"
-                :disabled="field.disabled || !Number.isFinite(field.value) || (field.kind === 'enum' && !field.options?.length)"
+                :disabled="(!preview && field.disabled) || !Number.isFinite(field.value) || (field.kind === 'enum' && !field.options?.length)"
                 :data-option-labels="field.options ? JSON.stringify(field.options.map(option => option.label)) : undefined"
                 :aria-label="field.label" :aria-valuetext="displayValue(field)" :aria-description="field.reason || undefined" :title="field.reason || undefined"
                 @input="field.kind === 'enum' ? updateEnum(index, field, $event) : updateNumber(index, $event)">
@@ -280,20 +284,21 @@ function activateField(index: number): void {
 
 .lcd-field-grid.lcd-parameter-columns { grid-template-columns: repeat(4, minmax(0, 1fr)); grid-template-rows: minmax(0, 1fr); gap: 2px; }
 .lcd-parameter-columns .lcd-field-card,
-.lcd-parameter-columns .lcd-field-card.is-number { display: grid; grid-template-rows: 12px 32px minmax(0, 1fr); align-content: start; justify-items: center; gap: 1px; padding: 0 1px; }
+.lcd-parameter-columns .lcd-field-card.is-number { display: grid; grid-template-rows: 12px 26px minmax(0, 1fr); align-content: start; justify-items: center; gap: 1px; padding: 0 1px; }
 .lcd-parameter-columns .lcd-field-card { position: relative; }
 .lcd-field-details { position: absolute; top: 0; right: 0; z-index: 2; width: 10px; height: 12px; margin: 0; padding: 0; border: 0; background: transparent; color: inherit; font: 12px/10px monospace; cursor: pointer; }
 .lcd-dial-value.has-details { box-sizing: border-box; padding-right: 10px; }
 .lcd-dial-value { display: block; width: 100%; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; text-align: center; font-size: 11px; line-height: 12px; }
-.lcd-dial-control { position: relative; display: flex; align-items: center; justify-content: center; width: 100%; height: 32px; }
-.lcd-dial-input { position: absolute; inset: 0; width: 100%; height: 32px; margin: 0; opacity: 0; cursor: ew-resize; touch-action: none; }
+.lcd-dial-control { position: relative; display: flex; align-items: center; justify-content: center; width: 100%; height: 26px; }
+.lcd-dial-control :deep(.lcd-parameter-dial) { width: 26px; height: 26px; }
+.lcd-dial-input { position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; opacity: 0; cursor: ew-resize; touch-action: none; }
 .lcd-parameter-columns .lcd-field-card:focus-within { outline: 1px solid currentColor; outline-offset: -1px; }
 .lcd-field-grid.lcd-parameter-columns .lcd-field-card .lcd-dial-label { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; align-self: start; max-width: 100%; max-height: 22px; text-align: center; white-space: normal; overflow-wrap: normal; word-break: normal; hyphens: none; font-size: 10px; line-height: 11px; letter-spacing: 0; }
 .lcd-dial-placeholder { font-size: 18px; }
-.lcd-parameter-columns .lcd-pixel-switch { position: relative; min-width: 11px; width: 11px; min-height: 28px; height: 28px; padding: 0; border: 2px solid currentColor; }
-.lcd-switch-thumb { position: absolute; left: 1px; right: 1px; top: 16px; height: 6px; background: currentColor; }
+.lcd-parameter-columns .lcd-pixel-switch { position: relative; min-width: 11px; width: 11px; min-height: 25px; height: 25px; padding: 0; border: 2px solid currentColor; }
+.lcd-switch-thumb { position: absolute; left: 1px; right: 1px; top: 13px; height: 6px; background: currentColor; }
 .lcd-switch-thumb.is-on { top: 2px; }
-.lcd-parameter-columns .lcd-dial-action { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; justify-content: center; width: 100%; height: 32px; overflow: hidden; overflow-wrap: normal; word-break: normal; text-align: center; font-size: 10px; line-height: 11px; }
+.lcd-parameter-columns .lcd-dial-action { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; justify-content: center; width: 100%; height: 26px; overflow: hidden; overflow-wrap: normal; word-break: normal; text-align: center; font-size: 10px; line-height: 11px; }
 
 .lcd-field-card {
   display: flex;

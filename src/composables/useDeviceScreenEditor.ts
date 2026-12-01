@@ -29,6 +29,8 @@ import { useRc505FxSwitchSettings } from './useRc505FxSwitchSettings';
 import { assertTrackFxApplyConfirmed } from '../audio/TrackFxApplyStatus';
 import { useRc505Memory } from './useRc505Memory';
 import { useRc505LoopIndicator, type Rc505LoopIndicatorMode } from './useRc505LoopIndicator';
+import { useRc505LoopStatusColors } from './useRc505LoopStatusColors';
+import { RC505_LOOP_STATUS_PALETTE, type Rc505LoopStatusState } from '../ui/rc505/rc505ControlTypes';
 import { rc505LcdFieldText } from '../ui/rc505/Rc505LcdFieldText';
 
 export type DeviceScreenFieldKind = 'number' | 'enum' | 'boolean' | 'action';
@@ -52,6 +54,7 @@ export interface DeviceScreenField {
   max?: number;
   step?: number;
   disabled?: boolean;
+  previewEditable?: boolean;
   reason?: string;
   format?: (value: number) => string;
   setValue?: (value: number) => void | boolean | Promise<void | boolean>;
@@ -61,6 +64,8 @@ export interface DeviceScreenField {
 export interface DeviceScreenEditorOptions {
   surface?: 'classic' | 'enhanced';
   panel?: DeviceEditorPanel;
+  loopIndicator?: ReturnType<typeof useRc505LoopIndicator>;
+  loopStatusColors?: ReturnType<typeof useRc505LoopStatusColors>;
   setInputMacro?: (value: number) => void;
   setTrackMacro?: (value: number) => void;
   setInputParameter?: (group: string, key: string, value: number) => void;
@@ -254,7 +259,8 @@ const MONITORING_WARNING = [
 export function useDeviceScreenEditor(options: DeviceScreenEditorOptions = {}) {
   const device = options.panel ?? useDevicePanel();
   const semanticMemory = useRc505Memory();
-  const loopIndicator = useRc505LoopIndicator();
+  const loopIndicator = options.loopIndicator ?? useRc505LoopIndicator();
+  const loopStatusColors = options.loopStatusColors ?? useRc505LoopStatusColors();
   const classic = options.surface === 'classic';
   const controls = useRc505Controls();
   const confirmAction = options.confirm ?? ((message: string) => eventConfirmation(message, options.surface ?? 'enhanced'));
@@ -1361,14 +1367,26 @@ export function useDeviceScreenEditor(options: DeviceScreenEditorOptions = {}) {
     }
     if (classicView?.kind === 'editor' && classicView.target === 'menu' && classicView.category === 'setup') {
       const modes: readonly Rc505LoopIndicatorMode[] = ['STATUS', 'LOOP_POSITION', 'LEVEL'];
+      const palette = RC505_LOOP_STATUS_PALETTE;
+      const colorOptions = fieldOptions(palette.map(({ label }) => label));
+      const colorField = (state: Rc505LoopStatusState) => makeEnumField(
+        `loop-status-color-${state}`, state.toUpperCase(),
+        palette.findIndex(({ color }) => color === loopStatusColors.colors.value[state]),
+        colorOptions, (index) => {
+          const option = palette[index];
+          if (option) loopStatusColors.setColor(state, option.color);
+        }, { previewEditable: options.loopStatusColors !== undefined },
+      );
+      const firstColorPage = ['rec', 'play', 'dub', 'stop'] as const;
       return [[makeEnumField('loop-indicator-mode', 'LOOP INDICATOR', modes.indexOf(loopIndicator.mode.value),
         fieldOptions(modes), (index) => loopIndicator.setMode(modes[index] ?? 'STATUS'), {
+          previewEditable: options.loopIndicator !== undefined,
           format: () => loopIndicator.mode.value,
           reason: 'LEVEL uses the current runtime track meter; unavailable providers stay unavailable. LOOP POSITION/LEVEL ring drawings are engineering approximations, not hardware-verified LED mappings.',
         }), makeActionField('loop-indicator-visual-limit', 'RING MAPPING', () => {}, {
           disabled: true, reason: 'The official guide names the modes but does not give a numeric LED segment mapping; physical LED behavior has not been observed.',
           format: () => 'APPROX · NOT HARDWARE-VERIFIED',
-        })]];
+        })], firstColorPage.map(colorField), [colorField('blank')]];
     }
     if (classicView?.kind === 'editor' && classicView.target === 'memory') {
       if (classicView.category === 'name') {
@@ -1469,7 +1487,9 @@ export function useDeviceScreenEditor(options: DeviceScreenEditorOptions = {}) {
   const pageTitle = computed(() => {
     const view = classic ? useDevicePanel().classicState.value.view : null;
     if (view?.kind === 'editor' && view.target === 'memory') return view.category.toUpperCase();
-    if (view?.kind === 'editor' && view.target === 'menu' && view.category === 'setup') return 'SETUP · LOOP INDICATOR';
+    if (view?.kind === 'editor' && view.target === 'menu' && view.category === 'setup') {
+      return view.pageIndex > 0 ? 'LOOP STATUS COLOR' : 'SETUP · LOOP INDICATOR';
+    }
     if (view?.kind === 'editor' && view.target === 'menu' && view.category.startsWith('output')) return view.category === 'output' ? 'OUTPUT' : view.category === 'output-routing' ? 'OUTPUT / ROUTING' : 'ROUTING / INPUT/RHYTHM';
     const titles: Record<DevicePanelPage, string> = {
       home: 'HOME', mixer: 'MIXER', menu: 'MENU', memory: 'MEMORY · PCM/TEMPO', 'input-fx': `INPUT FX · ${currentInputSlot.value?.type || 'EMPTY'}`,
@@ -1485,6 +1505,10 @@ export function useDeviceScreenEditor(options: DeviceScreenEditorOptions = {}) {
     const classicView = classic ? useDevicePanel().classicState.value.view : null;
     if (classicView?.kind === 'editor' && classicView.target === 'memory' && classicView.category === 'name') return `NAME: ${semanticMemory.state.name || '(EMPTY)'} · CHARACTER SET APPROXIMATION`;
     if (classicView?.kind === 'editor' && classicView.target === 'menu' && classicView.category === 'setup') {
+      if (classicView.pageIndex > 0) {
+        const audio = engine.getUiStatus();
+        return audio.ready || audio.engineRunning ? 'REC/PLAY KEY' : 'AUDIO OFF · PREVIEW';
+      }
       return `LOOP RING VISUAL APPROXIMATION · ${engine.getMode().toUpperCase()} METER AVAILABILITY IS LIVE.`;
     }
     if (classicView?.kind === 'editor' && classicView.category === 'output-input-rhythm') return 'PARTIAL SOFTWARE ROUTE · GLOBAL INPUT THRU';
@@ -1529,15 +1553,16 @@ export function useDeviceScreenEditor(options: DeviceScreenEditorOptions = {}) {
     if (selectedFieldIndex.value >= nextFields.length) selectedFieldIndex.value = Math.max(0, nextFields.length - 1);
   });
 
-  function enter(page?: DevicePanelPage): void {
+  function enter(page?: DevicePanelPage, preview = false): void {
     if (page) {
       device.openPage(page);
       return;
     }
     const selected = fields.value[selectedFieldIndex.value];
     if (!selected || selected.disabled) return;
-    if (selected.kind === 'action') void selected.activate?.();
-    else if (typeof document !== 'undefined') document.getElementById(`lcd-field-${selected.key}`)?.focus({ preventScroll: true });
+    if (selected.kind === 'action') {
+      if (!preview) void selected.activate?.();
+    } else if (typeof document !== 'undefined') document.getElementById(`lcd-field-${selected.key}`)?.focus({ preventScroll: true });
   }
 
   function exit(): void {

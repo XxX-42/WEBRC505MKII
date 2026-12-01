@@ -1,4 +1,4 @@
-import type { Rc505ControlLayer, Rc505LedColor, Rc505ResolvedControlState } from './rc505ControlTypes';
+import { DEFAULT_RC505_LOOP_STATUS_COLORS, type Rc505ControlLayer, type Rc505LedColor, type Rc505LoopStatusColors, type Rc505ResolvedControlState } from './rc505ControlTypes';
 import type { TrackFxApplyStatus } from '../../audio/TrackFxApplyStatus';
 
 /** AUTO REC is documented as blinking rapidly; the manual gives no cadence. */
@@ -9,6 +9,7 @@ export interface Rc505TrackControlInput {
   hasPhrase: boolean | null;
   selected: boolean;
   available: boolean;
+  loopStatusColors?: Rc505LoopStatusColors;
   ready: boolean;
   recordReady?: boolean;
   recordUnavailableReason?: string;
@@ -44,8 +45,16 @@ export function resolveRc505TrackControls(input: Rc505TrackControlInput) {
       stop: resolved('MARK_BACK', false, 'off', false, 'MARK BACK hardware state transitions are not yet verified.'),
     };
   }
-  const colors: Record<string, Rc505LedColor> = { RECORDING: 'red', PLAYING: 'green', OVERDUBBING: 'yellow' };
-  const record = resolved('REC_PLAY', ready && input.recordReady !== false, colors[input.state] ?? 'off', false,
+  const profile = input.loopStatusColors ?? DEFAULT_RC505_LOOP_STATUS_COLORS;
+  const colors: Partial<Record<string, Rc505LedColor>> = {
+    RECORDING: profile.rec,
+    PLAYING: profile.play,
+    OVERDUBBING: profile.dub,
+    STOPPED: input.hasPhrase === false ? profile.blank : profile.stop,
+    EMPTY: profile.blank,
+  };
+  const color = input.available ? colors[input.state] ?? 'off' : 'off';
+  const record = resolved('REC_PLAY', ready && input.recordReady !== false, color, false,
     input.recordUnavailableReason || 'Audio input or transport is not ready.');
   if (input.state === 'REC_STANDBY' && input.autoRecArmed === true) {
     // Red and 500ms are visual engineering approximations; only rapid blinking is official.

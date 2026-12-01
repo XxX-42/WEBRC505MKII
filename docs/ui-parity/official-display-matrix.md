@@ -51,7 +51,7 @@ The manual says turning knobs changes levels and pushing input knobs mutes. Ster
 | Fade/loop stop pending | REC/PLAY blinks until playback stops in STOP MODE FADE/LOOP; blink color and exact cadence are unspecified. | Parameter Guide v1.3 p. 2 | OFFICIAL_CONFIRMED / color UNKNOWN |
 | Undo/redo state | REC/PLAY green indicates undo available, red indicates redo available, off indicates neither. | Owner’s Manual p. 9 | OFFICIAL_CONFIRMED |
 | FX A–D | Red means effect on; pink marks the current operable/editable effect while on; unlit means off. Pink is not explicitly documented as meaning the editor screen is open. Selected bank is blue in bank selection. | Owner’s Manual pp. 4–5 | OFFICIAL_CONFIRMED |
-| Loop Indicator modes | STATUS, LOOP POSITION, LEVEL. The guide’s table names no-phrase/stopped, phrase/stopped, recording, overdubbing, and playback, and includes unlit/lit/blink, tempo, loop-position, and playback-level indications. The text extraction does not preserve the exact pictogram-to-state mapping. | Parameter Guide v1.3 p. 30 | Modes and described concepts OFFICIAL_CONFIRMED; detailed patterns UNKNOWN |
+| Loop Indicator modes | STATUS is off on an empty track, steady on a stopped phrase, tempo-blinking during recording and overdub, and follows position within one measure during playback. LOOP POSITION and LEVEL follow phrase position and playback level respectively during playback and overdub. | Parameter Guide v1.3 p. 30 (rendered table) | Mode and motion OFFICIAL_CONFIRMED; exact LED timing and geometry UNKNOWN |
 
 ## Official sources
 

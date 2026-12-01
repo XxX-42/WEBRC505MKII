@@ -33,7 +33,7 @@ async function pageTo(index: number) {
 }
 async function render(index = 6) {
   wrapper = mount(CenterMainPanel, {
-    props: { inputFxValue: 80, trackFxValue: 90, inputFxDisabled: false, inputFxReason: '', trackFxDisabled: false, trackFxReason: '' },
+    props: { preview: false, inputFxValue: 80, trackFxValue: 90, inputFxDisabled: false, inputFxReason: '', trackFxDisabled: false, trackFxReason: '' },
     global: { stubs: { HardwareKnob: true } },
   });
   await pageTo(index);

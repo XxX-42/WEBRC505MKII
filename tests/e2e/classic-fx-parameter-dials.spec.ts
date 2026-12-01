@@ -156,6 +156,7 @@ for (const root of ['menu', 'loop'] as const) {
   test(`Classic ${root.toUpperCase()} root pages map each of at most four columns to its encoder`, async ({ page }) => {
     await page.setViewportSize({ width: 1920, height: 1080 });
     await page.goto('/?audio=browser&ui=classic');
+    await startBrowserAudio(page);
     const screen = lcdScreen(page);
     await page.locator(`[data-panel-control="${root}"]`).click();
     await expect(screen).toHaveAttribute('data-classic-screen', `${root}-root`);

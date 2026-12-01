@@ -5,11 +5,11 @@ const lcd = (page: Page) => page.getByTestId('rc505-lcd-screen');
 const control = (page: Page, name: string) => page.locator(`[data-panel-control="${name}"]`);
 
 for (const bank of ['input', 'track'] as const) {
-  test(`${bank} FX EDIT and slot chord supports two real touch points without toggling the slot`, async ({ browser }) => {
-    const context = await browser.newContext({ viewport: { width: 1920, height: 1080 }, hasTouch: true, permissions: ['microphone'] });
+  test(`${bank} FX EDIT and slot chord supports two real touch points without toggling the slot`, async ({ browser, baseURL }) => {
+    const context = await browser.newContext({ baseURL, viewport: { width: 1920, height: 1080 }, hasTouch: true, permissions: ['microphone'] });
     const page = await context.newPage();
     try {
-      await page.goto('http://127.0.0.1:4174/?audio=browser&ui=classic');
+      await page.goto('/?audio=browser&ui=classic');
       await startBrowserAudio(page);
       const edit = page.getByTestId(`${bank}-fx-edit-button`);
       const slot = page.getByTestId(`${bank}-fx-slot-b`);
@@ -50,6 +50,7 @@ for (const bank of ['input', 'track'] as const) {
 
 test('all seven PLAY pages keep the same four physical encoder roles and five-track displays', async ({ page }) => {
   await page.goto('/?audio=browser&ui=classic');
+  await startBrowserAudio(page);
   const pages = ['memory-number', 'track-status', 'loop-tracks', 'loop-status', 'loop-level', 'input-fx', 'track-fx'];
   for (const id of pages) {
     await expect(lcd(page)).toHaveAttribute('data-classic-screen', id);
@@ -63,7 +64,7 @@ test('all seven PLAY pages keep the same four physical encoder roles and five-tr
     }
     await control(page, 'page-next').click();
   }
-  await expect(lcd(page)).toHaveAttribute('data-classic-screen', 'memory-number');
+  await expect(lcd(page)).toHaveAttribute('data-classic-screen', 'track-fx');
 });
 
 

@@ -1,7 +1,19 @@
 <template>
-  <section class="rc505-face" data-testid="rc505-physical-face" aria-label="BOSS RC-505mkII top control panel">
+  <section
+    ref="faceplate"
+    class="rc505-face"
+    data-testid="rc505-physical-face"
+    :data-preview="preview ? 'true' : undefined"
+    aria-label="BOSS RC-505mkII top control panel"
+    @pointermove.passive="updatePointerLight"
+    @pointerleave="resetPointerLight"
+    @pointercancel="resetPointerLight"
+  >
     <header class="face-branding" aria-label="BOSS RC-505mkII">
-      <div class="connection-legends" aria-hidden="true"><span>MIC 1　　　MIC 2　　　L—INST 1—R　　　L—INST 2—R</span><span>MAIN　　SUB 1　　SUB 2　　PHONES　　CTL/EXP</span><span>IN　 MIDI　 OUT　　 USB　　 POWER　　 DC IN</span></div>
+      <div class="connection-legends" aria-hidden="true">
+        <span v-for="[label, x] in portLegends" :key="label" class="port-legend" :style="{ left: x + 'px' }">{{ label }}</span>
+        <span v-for="group in portGroups" :key="group.label" class="port-group" :style="{ left: group.x + 'px', width: group.width + 'px' }">{{ group.label }}</span>
+      </div>
       <div class="boss-mark">BOSS</div>
       <div class="model-mark">
         <span class="model-name">RC-505mkII</span>
@@ -11,6 +23,8 @@
 
     <div class="face-upper" data-panel="hardware-top">
       <FxBankControls
+        :preview="preview"
+        :key="`input:${audioStatus.mode}`"
         location="input"
         title="INPUT FX"
         color="red"
@@ -20,6 +34,7 @@
       />
 
       <CenterMainPanel
+        :preview="preview"
         :input-fx-value="inputFxValue"
         :track-fx-value="trackFxValue"
         :input-fx-disabled="inputFxDisabled"
@@ -33,6 +48,8 @@
       />
 
       <FxBankControls
+        :preview="preview"
+        :key="`track:${audioStatus.mode}`"
         location="track"
         title="TRACK FX"
         color="red"
@@ -42,7 +59,7 @@
       />
     </div>
 
-    <TrackBay />
+    <TrackBay :preview="preview" />
     <div hidden aria-hidden="true" class="lcd-fx-controllers">
       <InputFxPanel ref="inputFxEditor" />
       <TrackFxPanel ref="trackFxEditor" />
@@ -52,10 +69,12 @@
 </template>
 
 <script setup lang="ts">
-import { computed, ref } from 'vue';
+import { computed, onMounted, onUnmounted, ref } from 'vue';
+import { AudioEngine } from '../../audio/AudioEngine';
 import { useFxPanelState } from '../../composables/useFxPanelState';
 import { useTrackFxTargetState } from '../../composables/useTrackFxTargetState';
 import { useDevicePanel } from '../../composables/useDevicePanel';
+import { provideClassicPanelPreview } from '../../composables/useClassicPanelPreview';
 import CenterMainPanel from './CenterMainPanel.vue';
 import FxBankControls from './FxBankControls.vue';
 import InputFxPanel from './InputFxPanel.vue';
@@ -64,7 +83,71 @@ import TrackFxPanel from './TrackFxPanel.vue';
 
 interface FxEditorHandle { updateActiveValue(value: number): void; setLcdParameter(group: string, key: string, value: number): void }
 
+// Printed positions on the 1520 × 846 face.
+const portLegends = [
+  ['MIC 1', 165], ['MIC 2', 275], ['L—INST 1—R', 430], ['L—INST 2—R', 553],
+  ['MAIN', 645], ['SUB 1', 709], ['SUB 2', 773], ['PHONES', 838], ['CTL/EXP', 903],
+  ['IN', 1033], ['OUT', 1127], ['USB', 1245], ['POWER', 1315], ['DC IN', 1384],
+] as const;
+const portGroups = [
+  { label: 'INPUT', x: 154, width: 432 },
+  { label: 'OUTPUT', x: 634, width: 223 },
+  { label: 'MIDI', x: 1028, width: 108 },
+];
 const device = useDevicePanel();
+const engine = AudioEngine.getInstance();
+const audioStatus = ref(engine.getUiStatus());
+const preview = computed(() => !audioStatus.value.ready && !audioStatus.value.engineRunning);
+provideClassicPanelPreview(() => preview.value, () => audioStatus.value.mode);
+let unsubscribeStatus: (() => void) | undefined;
+const faceplate = ref<HTMLElement | null>(null);
+let reducedMotion: MediaQueryList | undefined;
+let pointerFrame: number | null = null;
+let pointerX = 0;
+let pointerY = 0;
+
+function updatePointerLight(event: PointerEvent): void {
+  if (event.pointerType !== 'mouse' || reducedMotion?.matches) return;
+  pointerX = event.clientX;
+  pointerY = event.clientY;
+  if (pointerFrame !== null) return;
+
+  pointerFrame = window.requestAnimationFrame(() => {
+    pointerFrame = null;
+    const face = faceplate.value;
+    if (!face) return;
+    const bounds = face.getBoundingClientRect();
+    if (!bounds.width || !bounds.height) return;
+    const x = Math.min(1, Math.max(0, (pointerX - bounds.left) / bounds.width));
+    const y = Math.min(1, Math.max(0, (pointerY - bounds.top) / bounds.height));
+    // Keep the reflection closer to its resting position than to the pointer.
+    face.style.setProperty('--face-light-x', (33 + 24 * x).toFixed(1) + '%');
+    face.style.setProperty('--face-light-y', (18 + 16 * y).toFixed(1) + '%');
+  });
+}
+
+function resetPointerLight(): void {
+  if (pointerFrame !== null) {
+    window.cancelAnimationFrame(pointerFrame);
+    pointerFrame = null;
+  }
+  faceplate.value?.style.removeProperty('--face-light-x');
+  faceplate.value?.style.removeProperty('--face-light-y');
+}
+
+onMounted(() => {
+  unsubscribeStatus = engine.onStatusChange(status => { audioStatus.value = status; });
+  reducedMotion = window.matchMedia?.('(prefers-reduced-motion: reduce)');
+  reducedMotion?.addEventListener('change', resetPointerLight);
+  window.addEventListener('blur', resetPointerLight);
+});
+
+onUnmounted(() => {
+  unsubscribeStatus?.();
+  reducedMotion?.removeEventListener('change', resetPointerLight);
+  window.removeEventListener('blur', resetPointerLight);
+  resetPointerLight();
+});
 const inputBank = useFxPanelState('input');
 const trackBank = useTrackFxTargetState();
 const inputFxEditor = ref<FxEditorHandle | null>(null);
@@ -82,7 +165,7 @@ const inputFxReason = computed(() => inputBank.fxUnavailableReason.value || (inp
 const trackFxReason = computed(() => trackSharedBank.fxUnavailableReason.value || (trackFxEmpty.value ? 'Select an effect first to edit its value.' : 'Track FX is unavailable on this audio runtime.'));
 
 function openFxEditor(target: 'input-fx' | 'track-fx'): void {
-  if (target === 'track-fx') trackBank.selectTarget('shared');
+  if (target === 'track-fx' && !preview.value) trackBank.selectTarget('shared');
   device.classicDispatch({ type: 'OPEN_EDITOR', target, category: target });
   device.openPage(target);
 }
@@ -102,19 +185,30 @@ function setTrackFxParameter(group: string, key: string, value: number): void {
 
 <style scoped>
 .rc505-face {
+  --face-light-x: 45%;
+  --face-light-y: 26%;
+  --face-sheen: radial-gradient(ellipse 85% 76% at var(--face-light-x) var(--face-light-y),
+    rgb(184 195 221 / 5%) 0%, rgb(184 195 221 / 2%) 42%, transparent 90%);
+  position: relative;
   width: 1520px;
   min-width: 1520px;
   height: 846px;
   min-height: 846px;
   overflow: hidden;
-  border: 1px solid #52565d;
-  border-radius: 24px 24px 8px 8px;
+  border: 1px solid transparent;
+  border-radius: 24px 24px 0 0;
   color: #e6e8ec;
-  background:
-    linear-gradient(112deg, transparent 0 19.8%, rgba(255,255,255,.028) 19.9% 20%, transparent 20.1% 79.8%, rgba(0,0,0,.32) 79.9% 80%, transparent 80.1%),
-    radial-gradient(ellipse at 46% 5%, rgba(106, 53, 70, .15), transparent 52%),
-    linear-gradient(180deg, #37363d 0%, #211f26 10%, #16161b 100%);
-  box-shadow: 0 22px 44px rgba(0,0,0,.48), inset 0 1px rgba(255,255,255,.22), inset 0 -3px rgba(0,0,0,.72);
+}
+
+.rc505-face::before {
+  content: '';
+  position: absolute;
+  inset: 0 0 auto;
+  height: 600px;
+  border-radius: 23px 23px 25px 25px;
+  background: var(--face-sheen), linear-gradient(90deg, #43464d 0%, #202126 2% 98%, #43464d 100%);
+  box-shadow: inset 0 0 0 2px #4d5058, inset 0 -4px 0 #2c2e34;
+  pointer-events: none;
 }
 
 /* Memory transactions temporarily lock controls. Keep their physical material
@@ -151,9 +245,7 @@ function setTrackFxParameter(group: string, key: string, value: number): void {
   height: 269px;
   min-height: 269px;
   border-bottom: 1px solid #6a2b40;
-  background:
-    radial-gradient(ellipse at 50% 0%, rgba(130,118,132,.14), transparent 56%),
-    linear-gradient(180deg, #39363e 0%, #29262e 66%, #201e25 100%);
+  background: var(--face-sheen), linear-gradient(180deg, #202126, #1c1c21);
 }
 .face-upper::after {
   content: '';
@@ -174,31 +266,19 @@ function setTrackFxParameter(group: string, key: string, value: number): void {
 .face-upper > :deep(.fx-bank) { min-width: 0; min-height: 0; overflow: visible; }
 .face-upper > :deep(.fx-bank .bank-status) { display: none; }
 .track-header { display: none; }
-.rc505-face :deep(.track-bay) {
-  width: 1375px;
-  height: 524px;
-  min-width: 1375px;
-  margin-inline: auto;
-  padding-bottom: 0;
-  position: relative;
-  border-top: 3px solid #2f1d2a;
-  background: linear-gradient(180deg, #281c28 0%, #17171c 8px, transparent 8px);
-}
 
-/* Noninteractive stepped perimeter around the five-track deck. */
-.rc505-face :deep(.track-bay)::after {
+/* The cap reflection leaves the edge, lettering and indicator light alone. */
+.rc505-face :deep(.hardware-button.appearance-classic::before),
+.rc505-face :deep(.stop-disc::before),
+.rc505-face :deep(.hardware-knob-wrapper.appearance-classic .knob-cap::before) {
   content: '';
   position: absolute;
-  inset: 0;
-  z-index: 2;
-  border: 5px solid transparent;
-  border-radius: 7px 7px 12px 12px;
-  box-shadow: inset 2px 0 #53565d, inset -2px 0 #34373d,
-    inset 0 -3px #51545b, inset 0 4px 0 #08090b,
-    inset 6px 0 0 #111318, inset -6px 0 0 #0c0e12;
+  inset: 3px;
+  border-radius: inherit;
+  background: radial-gradient(ellipse at var(--face-light-x) var(--face-light-y),
+    rgb(202 215 243 / 9%), rgb(202 215 243 / 4%) 30%, transparent 62%);
   pointer-events: none;
 }
-
 .menu-page { display: grid; gap: 10px; max-width: 760px; margin-inline: auto; font-family: var(--font-hardware); }
 .drawer-intro { margin: 0 0 4px; color: #d0d6df; font-size: 14px; line-height: 1.5; }
 .menu-action {
@@ -224,35 +304,36 @@ function setTrackFxParameter(group: string, key: string, value: number): void {
 .menu-action small { color: #d0d6df; font-size: 14px; line-height: 1.45; }
 .menu-action > span:last-child { color: #75caff; font-size: 25px; }
 
-.rc505-face :deep(.screen-shell) { top: 28px; left: 295px; width: 268px; height: 125px; }
+.rc505-face :deep(.screen-shell) { top: 28px; left: 295px; width: 268px; height: 125px; padding: 8px 32px; }
 /* High-confidence physical silhouettes from the complete frontal photograph. */
 .face-upper::after { height: 9px; border-top: 1px solid #d0d1d6; background: linear-gradient(#bebfc8,#8c8e98); box-shadow: 0 1px 2px #090a0d; }
 .rc505-face :deep(.fx-slot-button) { width: 48px !important; min-width: 48px !important; height: 48px !important; transform: translate(-6px,-6px); }
+.rc505-face :deep(.fx-slot-button .button-label) {
+  font-size: 19px;
+  letter-spacing: 0;
+  transform: scaleX(1.75);
+}
 /* Keep the alignment offset while depressing the FX cap at 25% of its 1px travel. */
 .rc505-face :deep(.fx-slot-button.appearance-classic:active:not(:disabled)),
 .rc505-face :deep(.fx-slot-button.appearance-classic.is-pressed:not(:disabled)) {
   transform: translate(-6px, -5.75px);
 }
-.rc505-face :deep(.bank-heading) { top: 159px; left: 215px; }
-.rc505-face :deep(.fx-bank-track .bank-heading) { left: 48px; }
+.rc505-face :deep(.bank-heading) { top: 157px; left: 140px; width: 164px; text-align: right; }
+.rc505-face :deep(.fx-bank-track .bank-heading) { left: auto; right: 140px; text-align: left; }
 .rc505-face :deep(.bank-heading h2) { color: #d84956; font-size: 16px; }
 .rc505-face :deep(.bank-kicker) { display: none; }
-.rc505-face :deep([data-panel-control="all-transport"]),
-.rc505-face :deep([data-panel-control="undo-redo"]),
-.rc505-face :deep([data-panel-control="rhythm-start"]),
-.rc505-face :deep([data-panel-control="tap-tempo"]) { border-radius: 22px; height: 40px; }
-.rc505-face :deep([data-panel-control="rhythm-start"]),
-.rc505-face :deep([data-panel-control="tap-tempo"]) { width: 78px; min-width: 78px; }
 .face-upper > :deep(.center-main-panel) { z-index: 1; }
-.rc505-face :deep([data-panel-control="rhythm-start"]) { left: 766px; }
 
 /* Static front-panel printing: engineering approximation, not an official logo asset. */
-.face-branding { position: relative; background: #202126; border-bottom: 0; }
-.connection-legends { position: absolute; left: 140px; right: 130px; top: 6px; display: flex; justify-content: space-between; gap: 16px; color: #d6d7dc; font: 8px Arial,sans-serif; white-space: nowrap; pointer-events: none; }
-.face-branding::after { content: ''; position: absolute; left: 140px; right: 130px; top: 27px; height: 20px; background: #df2635; clip-path: polygon(0 0,100% 0,100% 9%,73% 9%,70% 100%,32% 100%,29% 9%,0 9%); pointer-events: none; }
+.face-branding { position: relative; z-index: 3; pointer-events: none; background: #202126; border-bottom: 0; }
+.connection-legends { position: absolute; inset: 0; pointer-events: none; color: #d6d7dc; font: bold 8.5px/10px Arial, sans-serif; white-space: nowrap; }
+.port-legend { position: absolute; top: 22px; transform: translateX(-50%); }
+.port-group { position: absolute; top: 29px; display: flex; align-items: center; gap: 3px; }
+.port-group::before, .port-group::after { content: ''; flex: 1; height: 1px; background: currentColor; }
+.face-branding::after { content: ''; position: absolute; left: 140px; right: 141px; top: 43px; height: 22px; z-index: 1; background: #df2635; clip-path: polygon(0 0,100% 0,100% 9%,73% 9%,69% 100%,31% 100%,27% 9%,0 9%); pointer-events: none; }
 .boss-mark { position: absolute; z-index: 6; top: 54px; left: 225px; display: flex; align-items: center; gap: 5px; color: #d4d7df; font: 900 28px/1 Arial,sans-serif; letter-spacing: -.07em; text-shadow: 0 1px #08090b; pointer-events: none; }
 .boss-mark::before { content: ''; width: 20px; height: 22px; border: 2px solid #c7cbd4; background: linear-gradient(90deg,transparent 40%,#c7cbd4 41% 51%,transparent 52%),linear-gradient(0deg,transparent 45%,#c7cbd4 46% 55%,transparent 56%); box-shadow: inset 0 0 0 3px #24252a; }
-.model-mark { position: absolute; z-index: 2; left: 50%; top: 30px; transform: translateX(-50%); gap: 7px; white-space: nowrap; line-height: 17px; }
+.model-mark { position: absolute; z-index: 2; left: 50%; top: 46px; text-transform: none; transform: translateX(-50%) scaleX(1.34); gap: 7px; white-space: nowrap; line-height: 17px; }
 .model-name,.model-subtitle { color: #17191d; font-family: Arial,sans-serif; font-weight: 900; font-size: 17px; letter-spacing: .015em; text-shadow: none; }
 
 </style>

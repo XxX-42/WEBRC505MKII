@@ -28,7 +28,7 @@
           size="sm"
           :led-color="resolvedControls.fx.ledColor"
           :led-on="resolvedControls.fx.ledOn"
-          :disabled="!resolvedControls.fx.enabled"
+          :disabled="!preview && !resolvedControls.fx.enabled"
           :disabled-reason="resolvedControls.fx.unavailableReason"
           label="FX"
           class="track-function-button"
@@ -45,13 +45,13 @@
           :led-color="resolvedControls.track.ledColor"
           :led-on="resolvedControls.track.ledOn"
           :selected="resolvedControls.track.selected"
-          :disabled="!resolvedControls.track.enabled"
+          :disabled="!preview && !resolvedControls.track.enabled"
           :disabled-reason="resolvedControls.track.unavailableReason"
           label="TRACK"
           class="track-function-button"
           appearance="classic"
           data-track-control="select"
-          :data-phrase-status="audioEngine.getTrackHasPhrase?.(trackId) === null ? 'unknown' : audioEngine.getTrackHasPhrase?.(trackId) ? 'present' : 'empty'"
+          :data-phrase-status="hasDisplayedPhrase === null ? 'unknown' : hasDisplayedPhrase ? 'present' : 'empty'"
           :data-hardware-role="resolvedControls.track.hardwareRole"
           :aria-label="undoLayer ? `Track ${trackId} ${resolvedControls.track.hardwareRole}: ${resolvedControls.track.unavailableReason}` : trackButtonAriaLabel"
           data-hardware-control="button"
@@ -62,10 +62,10 @@
           class="stop-disc"
           :class="{ 'is-pressed': stopPressActive, 'is-busy': stopOperationBusy }"
           type="button"
-          :disabled="!resolvedControls.stop.enabled"
+          :disabled="!preview && !resolvedControls.stop.enabled"
           :aria-busy="stopOperationBusy ? 'true' : undefined"
           :data-hardware-role="resolvedControls.stop.hardwareRole"
-          :title="resolvedControls.stop.unavailableReason || trackInteractionDisabledReason || 'Hold to clear this track'"
+          :title="resolvedControls.stop.unavailableReason || trackInteractionDisabledReason || 'Double-click or hold to clear this track'"
           :aria-label="undoLayer ? `Track ${trackId} MARK BACK unavailable` : 'Stop track (hold to clear)'"
           data-hardware-control="button"
           @pointerdown="handleStopPointerDown"
@@ -73,6 +73,7 @@
           @pointercancel="handleStopPointerCancel"
           @lostpointercapture="handleStopLostPointerCapture"
           @click="handleStopClick"
+          @dblclick="handleStopDoubleClick"
           @keydown.space.prevent="handleStopKeyDown"
           @keyup.space.prevent="handleStopKeyUp"
           @keydown.enter.prevent="handleStopKeyDown"
@@ -89,7 +90,8 @@
           :model-value="playLevel"
           :confirmed-only="nativeLevelDisplay"
           :led-color="faderLedColor"
-          :disabled="!levelControlEnabled || semanticMemory.state.busy"
+          :disabled="(!preview && !levelControlEnabled) || semanticMemory.state.busy"
+          :preview-only="preview"
           :max="200"
           :disabled-reason="trackLevelUnavailableReason"
           :aria-label="levelControlAriaLabel"
@@ -103,8 +105,10 @@
 
     <div class="main-button-column">
       <div class="halo-wrapper">
-        <LoopHalo :track-id="trackId" appearance="classic" :indicator-mode="loopIndicatorMode" :status-color="resolvedControls.record.ledColor"
-          :position="loopIndicatorPosition" :level="loopIndicatorLevel" class="halo-layer" />
+        <LoopHalo :track-id="trackId" appearance="classic" :indicator-mode="loopIndicatorMode"
+          :status="preview || (audioReady && trackAvailable) ? displayedTrackState : null" :has-phrase="hasDisplayedPhrase === true"
+          :read-position="readLoopIndicatorPosition" :level="loopIndicatorLevel"
+          :read-level="preview ? readPreviewLoopLevel : undefined" :simulated="preview" class="halo-layer" />
         <HardwareButton
           shape="circle"
           size="lg"
@@ -112,7 +116,7 @@
           :led-on="resolvedControls.record.ledOn"
           :led-blink-period-ms="resolvedControls.record.ledBlinkPeriodMs ?? 0"
           :data-led-blink-period-ms="resolvedControls.record.ledBlinkPeriodMs ?? 0"
-          :disabled="!resolvedControls.record.enabled"
+          :disabled="!preview && !resolvedControls.record.enabled"
           :busy="recordOperationBusy"
           :disabled-reason="resolvedControls.record.unavailableReason || recordActionDisabledReason"
           :aria-label="undoLayer ? `Track ${trackId} ${resolvedControls.record.hardwareRole}` : 'Record or play track'"
@@ -121,10 +125,18 @@
           label="▶ / ●"
           data-panel-control="record-play"
           data-hardware-control="button"
+          :class="{ 'rec-play-pointer-focus': recPlayPointerFocus }"
+          @pointerdown.capture="recPlayPointerFocus = true"
+          @keydown.capture="recPlayPointerFocus = false"
+          @blur="recPlayPointerFocus = false"
           @press="handleTrackRecPlay"
         >
           <template #label>
-            <span class="rec-play-symbols" aria-hidden="true"><span>▶ /</span><span class="record-symbol"></span></span>
+            <span class="rec-play-symbols" aria-hidden="true">
+              <span class="play-symbol"></span>
+              <span class="slash-symbol"></span>
+              <span class="record-symbol"></span>
+            </span>
           </template>
         </HardwareButton>
       </div>
@@ -150,7 +162,7 @@ import { useDevicePanel } from '../../composables/useDevicePanel';
 import { useRc505Controls } from '../../composables/useRc505Controls';
 import { useRc505Memory } from '../../composables/useRc505Memory';
 import { latestMixerWrites } from '../../composables/latestMixerWrites';
-import { useRc505LoopIndicator } from '../../composables/useRc505LoopIndicator';
+import { useClassicPanelLoopIndicator, useClassicPanelLoopStatusColors, useClassicPanelPreview } from '../../composables/useClassicPanelPreview';
 import { resolveRc505TrackControls } from '../../ui/rc505/Rc505ControlStateResolver';
 import { useTrackStripState } from '../../composables/useTrackStripState';
 import HardwareButton from '../ui/HardwareButton.vue';
@@ -159,16 +171,20 @@ import LoopHalo from '../LoopHalo.vue';
 
 const props = defineProps<{
   trackId: number;
+  preview: boolean;
 }>();
 
 const device = useDevicePanel();
 const controls = useRc505Controls();
 const semanticMemory = useRc505Memory();
-const undoLayer = computed(() => controls.state.controlLayer === 'UNDO_REDO');
+const panelPreview = useClassicPanelPreview();
+const previewTrack = computed(() => panelPreview.track(props.trackId));
+const undoLayer = computed(() => props.preview ? panelPreview.undoLayerActive.value : controls.state.controlLayer === 'UNDO_REDO');
 const audioEngine = AudioEngine.getInstance();
-const loopIndicator = useRc505LoopIndicator();
-const loopIndicatorMode = computed(() => loopIndicator.mode.value);
+const { mode: loopIndicatorMode } = useClassicPanelLoopIndicator(() => props.preview);
+const { colors: loopStatusColors } = useClassicPanelLoopStatusColors(() => props.preview);
 const audioStatusRevision = ref(0);
+const recPlayPointerFocus = ref(false);
 const nativeLevelDisplay = computed(() => { audioStatusRevision.value; return audioEngine.getMode() === 'native'; });
 const controlOperationPending = ref(false);
 const audioReady = computed(() => {
@@ -178,7 +194,11 @@ const audioReady = computed(() => {
 const trackDrawerOpen = computed(() => device.state.page === 'track' && device.currentTrackId.value === props.trackId);
 
 watch(() => semanticMemory.state.busy, busy => { if (busy) latestMixerWrites.invalidate(); }, { flush: 'sync' });
-const trackController = useTrackStripState(props.trackId, () => semanticMemory.state.busy);
+const trackController = useTrackStripState(props.trackId, () => semanticMemory.state.busy, () => props.preview, {
+  readState: () => previewTrack.value.state,
+  canStop: () => !undoLayer.value && !semanticMemory.state.busy,
+  apply: (clear) => panelPreview.stopTrack(props.trackId, clear),
+});
 const {
   trackState,
   autoRecArmed,
@@ -212,6 +232,10 @@ const {
   handleStopKeyUp,
 } = trackController;
 
+function handleStopDoubleClick(): void {
+  if (!stopPressActive.value && resolvedControls.value.stop.enabled) trackController.clearTrackFromStop();
+}
+
 function handleStopClick(event: MouseEvent): void {
   // Pointer releases already stop the track; key handlers prevent native clicks.
   // Assistive technology and HTMLElement.click() activate without a press sequence.
@@ -221,15 +245,20 @@ function handleStopClick(event: MouseEvent): void {
 }
 
 const trackTransportReady = computed(() => trackTransportEnabled.value && audioReady.value);
-const loopIndicatorPosition = computed(() => {
+const displayedTrackState = computed(() => props.preview ? previewTrack.value.state : trackState.value);
+const hasDisplayedPhrase = computed(() => {
   runtimeRevision.value;
-  if (loopIndicatorMode.value !== 'LOOP_POSITION' || audioEngine.getTrackHasPhrase(props.trackId) !== true) return null;
-  const position = audioEngine.trackPositions?.[props.trackId - 1];
-  return Number.isFinite(position) ? Math.max(0, Math.min(1, position!)) : null;
+  return props.preview ? previewTrack.value.hasPhrase : audioEngine.getTrackHasPhrase?.(props.trackId) ?? null;
 });
+function readLoopIndicatorPosition() {
+  const measureOnly = loopIndicatorMode.value === 'STATUS';
+  if (props.preview) return panelPreview.readPosition(props.trackId, measureOnly);
+  return measureOnly ? audioEngine.getTrackPlaybackMeasurePosition(props.trackId) : audioEngine.getTrackPlaybackProgress(props.trackId);
+}
+const readPreviewLoopLevel = () => panelPreview.readLevel(props.trackId);
 const loopIndicatorLevel = computed(() => {
   runtimeRevision.value;
-  if (loopIndicatorMode.value !== 'LEVEL') return null;
+  if (props.preview || loopIndicatorMode.value !== 'LEVEL') return null;
   const meter = audioEngine.getTrackMeter(props.trackId);
   return meter.available && Number.isFinite(meter.peak) ? Math.max(0, Math.min(1, meter.peak)) : null;
 });
@@ -250,12 +279,28 @@ const recordActionDisabledReason = computed(() => recordActionPending.value
     : trackInteractionDisabledReason.value);
 
 function resolveControls(operationPending: boolean) {
+  if (props.preview) {
+    return resolveRc505TrackControls({
+      state: previewTrack.value.state,
+      loopStatusColors: loopStatusColors.value,
+      hasPhrase: previewTrack.value.hasPhrase,
+      selected: isCurrentTrack.value,
+      available: true,
+      ready: true,
+      layer: undoLayer.value ? 'UNDO_REDO' : 'NORMAL',
+      history: panelPreview.history(props.trackId),
+      fxApplied: previewTrack.value.fxOn,
+      fxApplySupported: true,
+      operationPending,
+    });
+  }
   audioStatusRevision.value;
   runtimeRevision.value;
   trackState.value;
   const history = audioEngine.getTrackHistoryStatus?.(props.trackId) ?? { canUndo: false, canRedo: false, busy: false };
   return resolveRc505TrackControls({
     state: trackState.value,
+    loopStatusColors: loopStatusColors.value,
     autoRecArmed: autoRecArmed.value,
     hasPhrase: audioEngine.getTrackHasPhrase?.(props.trackId) ?? null,
     selected: isCurrentTrack.value, available: trackAvailable.value,
@@ -271,9 +316,11 @@ const controlsWithoutOperation = computed(() => resolveControls(semanticMemory.s
 const recordOperationBusy = computed(() => controlOperationPending.value && !resolvedControls.value.record.enabled && controlsWithoutOperation.value.record.enabled);
 const stopOperationBusy = computed(() => controlOperationPending.value && !resolvedControls.value.stop.enabled && controlsWithoutOperation.value.stop.enabled);
 const trackFxDisabledReason = computed(() => resolvedControls.value.fx.unavailableReason);
-watch(() => resolvedControls.value.stop.enabled, (enabled) => { if (!enabled) cancelStopPress(); }, { flush: 'sync' });
+watch(() => resolvedControls.value.stop.enabled, (enabled) => { if (!enabled && !props.preview) cancelStopPress(); }, { flush: 'sync' });
+watch([() => props.preview, undoLayer, displayedTrackState], () => cancelStopPress(), { flush: 'sync' });
 async function handleTrackRecPlay(): Promise<void> {
   if (!resolvedControls.value.record.enabled) return;
+  if (props.preview) { panelPreview.pressRecord(props.trackId); return; }
   if (!undoLayer.value) { handleRecPlay(); return; }
   controlOperationPending.value = true;
   try {
@@ -297,6 +344,7 @@ async function performMark(operation: 'set' | 'clear'): Promise<void> {
 }
 async function handleTrackFx(): Promise<void> {
   if (!resolvedControls.value.fx.enabled) return;
+  if (props.preview) { panelPreview.toggleTrackFx(props.trackId); return; }
   if (undoLayer.value) { await performMark('clear'); return; }
   controlOperationPending.value = true;
   try {
@@ -309,8 +357,11 @@ async function handleTrackFx(): Promise<void> {
   finally { controlOperationPending.value = false; audioStatusRevision.value += 1; }
 }
 function openTrackEditor(): void {
-  if (!resolvedControls.value.track.enabled) return;
-  if (undoLayer.value) { void performMark('set'); return; }
+  if (semanticMemory.state.busy || (!props.preview && !resolvedControls.value.track.enabled)) return;
+  if (undoLayer.value) {
+    if (!props.preview) void performMark('set');
+    return;
+  }
   handleTrackSelect();
   device.classicDispatch({ type: 'OPEN_EDITOR', target: 'track', category: 'track' });
   device.openSelectedTrack();
@@ -337,7 +388,7 @@ onMounted(() => {
 onUnmounted(() => { unsubscribeAudioStatus?.(); unregisterTrackController?.(); });
 
 const stateLabel = computed(() => {
-  switch (trackState.value) {
+  switch (displayedTrackState.value) {
     case TrackState.EMPTY:
       return 'EMPTY';
     case TrackState.RECORDING:
@@ -353,26 +404,41 @@ const stateLabel = computed(() => {
     case TrackState.REC_FINISHING:
       return 'FINISH';
     default:
-      return trackState.value;
+      return displayedTrackState.value;
   }
 });
 </script>
 
 <style scoped>
 .track-strip {
+  --track-button-axis: 74px;
+  --track-function-width: 88px;
   box-sizing: border-box;
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  min-height: 385px;
-  padding: 9px 9px 12px;
-  border-left: 1px solid rgba(255, 255, 255, 0.1);
-  border-right: 1px solid rgba(0, 0, 0, 0.86);
+  border: 1px solid #0b0c0f;
+  border-left-color: #383a40;
+  border-bottom-color: #464850;
+  border-radius: 0 0 4px 4px;
   background:
-    linear-gradient(115deg, transparent 0 67%, rgba(255,255,255,.018) 67.2% 67.5%, transparent 67.7%),
-    linear-gradient(180deg, #26252b 0%, #17171c 42%, #111115 100%);
+    linear-gradient(180deg, #414349 0 8px, transparent 12px),
+    linear-gradient(180deg, #202127, #17181c 46%, #121317);
   color: #f4f4f7;
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.04);
+}
+
+.track-strip:first-child { --track-button-axis: 71.5px; border-bottom-left-radius: 22px; }
+.track-strip:last-child { --track-button-axis: 75px; border-bottom-right-radius: 22px; }
+
+.track-strip + .track-strip {
+  border-inline-start-color: #101115;
+}
+
+.track-strip + .track-strip::before {
+  content: '';
+  position: absolute;
+  inset: 0 auto 0 0;
+  width: 8px;
+  background: linear-gradient(90deg, #18191e, #0b0c10 29%, #121319 68%, #34353b 88%, transparent);
+  box-shadow: inset 0 2px 2px #090a0c, inset 0 -1px #090a0c;
+  pointer-events: none;
 }
 
 /* Selected-track outline disabled at user request.
@@ -381,7 +447,7 @@ const stateLabel = computed(() => {
 }
 */
 
-.track-strip.disabled {
+.track-strip.disabled :deep(.hardware-fader.is-disabled) {
   opacity: 0.84;
 }
 
@@ -460,14 +526,15 @@ const stateLabel = computed(() => {
   height: 48px;
   padding: 0;
   border-radius: 50%;
-  border: 2px solid rgba(210, 220, 235, 0.82);
-  background: radial-gradient(circle at 35% 30%, #31343a 0%, #191b21 72%);
+  --stop-cap: radial-gradient(circle at 35% 30%, #30333a, #1c1e23 72%);
+  border: 2px solid transparent;
+  background: var(--stop-cap) padding-box, linear-gradient(160deg, #ccdef1, #bcd0e5 50%, #a5b6d0) border-box;
   box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.16);
   cursor: pointer;
   touch-action: none;
 }
 
-.stop-disc:hover:not(:disabled) { border-color: #fff; background: radial-gradient(circle at 35% 30%, #444850 0%, #191b21 72%); }
+.stop-disc:hover:not(:disabled) { --stop-cap: radial-gradient(circle at 35% 30%, #3c4048, #1c1e23 72%); }
 .stop-disc:focus-visible { outline: 3px solid #6bc5ff; outline-offset: 3px; }
 .stop-disc:disabled { opacity: 0.62; cursor: not-allowed; }
 .stop-disc:disabled.is-busy { opacity: 1; }
@@ -516,20 +583,12 @@ const stateLabel = computed(() => {
 .halo-wrapper::before {
   content: '';
   position: absolute;
-  inset: 4px;
-  border-radius: 50%;
-  border: 7px solid rgba(15, 15, 18, 0.96);
-  box-shadow:
-    inset 0 0 0 2px rgba(255, 255, 255, 0.08),
-    0 10px 18px rgba(0, 0, 0, 0.34);
-}
-
-.halo-wrapper::after {
-  content: '';
-  position: absolute;
   inset: 0;
+  border: 2px solid #292b30;
   border-radius: 50%;
-  border: 4px solid rgba(255, 255, 255, 0.06);
+  background: radial-gradient(circle, #121318 56%, #26282e 57%, #08090c 65%, #1b1d22 69%, #0d0e11 73%);
+  box-shadow: inset 0 1px 2px #4b4d53, 0 2px 4px #090a0c;
+  pointer-events: none;
 }
 
 .halo-layer {
@@ -764,7 +823,7 @@ const stateLabel = computed(() => {
   position: relative;
   display: block;
   box-sizing: border-box;
-  width: 275px;
+  width: 100%;
   height: 520px;
   min-height: 520px;
   padding: 0;
@@ -801,18 +860,18 @@ const stateLabel = computed(() => {
 .track-button-stack > :deep([data-track-control="fx"]),
 .track-button-stack > :deep([data-track-control="select"]) {
   position: absolute !important;
-  left: 35px;
+  left: calc(var(--track-button-axis) - var(--track-function-width) / 2);
   box-sizing: border-box;
-  width: 80px !important;
-  min-width: 80px !important;
-  height: 36px !important;
-  min-height: 36px !important;
+  width: var(--track-function-width) !important;
+  min-width: var(--track-function-width) !important;
+  height: 46px !important;
+  min-height: 46px !important;
   padding: 0 8px !important;
   border-radius: 5px !important;
   background: linear-gradient(180deg, #5c6067 0%, #30333a 56%, #191b20 100%) !important;
   box-shadow: inset 0 1px rgba(255, 255, 255, 0.18), 0 2px 4px rgba(0, 0, 0, 0.72) !important;
 }
-.track-button-stack > :deep([data-track-control="fx"]) { top: 48px; }
+.track-button-stack > :deep([data-track-control="fx"]) { top: 41px; }
 .track-button-stack > :deep([data-track-control="select"]) { top: 114px; }
 .track-button-stack > :deep([data-track-control="fx"] .button-label),
 .track-button-stack > :deep([data-track-control="select"] .button-label) {
@@ -828,7 +887,7 @@ const stateLabel = computed(() => {
 .track-button-stack > .stop-disc { position: absolute; top: 212px; left: 51px; width: 48px; height: 48px; }
 .track-button-stack > .stop-disc.is-pressed:not(:disabled) {
   transform: translateY(1px);
-  background: radial-gradient(circle at 34% 28%, #23262c, #101217 75%);
+  --stop-cap: radial-gradient(circle at 34% 28%, #23262c, #101217 75%);
   box-shadow: inset 0 3px 7px rgba(0,0,0,.8), 0 1px 2px #000;
 }
 .slider-column {
@@ -859,8 +918,6 @@ const stateLabel = computed(() => {
   width: 203px;
   height: 203px;
 }
-.halo-wrapper::before { inset: 4px; border-width: 7px; pointer-events: none; }
-.halo-wrapper::after { inset: 0; border-width: 3px; pointer-events: none; }
 .halo-layer,
 :deep(.halo-layer.loop-halo-container) {
   position: absolute !important;
@@ -882,18 +939,29 @@ const stateLabel = computed(() => {
   min-height: 129px !important;
   pointer-events: auto;
 }
+.halo-wrapper > :deep([data-panel-control="record-play"]:focus-visible) {
+  outline: 2px dotted #d3d7df;
+}
+.halo-wrapper > :deep([data-panel-control="record-play"].rec-play-pointer-focus:focus-visible) {
+  outline: none;
+}
 .halo-wrapper > :deep([data-panel-control="record-play"] .button-label) {
   position: relative;
   z-index: 4;
   margin: 0;
-  color: #ffffff;
-  font: 700 28px/1 var(--font-hardware);
-  letter-spacing: 0.05em;
-  text-shadow: 0 1px 2px #050609;
+  color: var(--record-ink, #d3d7df);
   pointer-events: none;
 }
-.rec-play-symbols { display: inline-flex; align-items: center; gap: 8px; }
-.record-symbol { display: inline-block; flex: 0 0 20px; width: 20px; height: 20px; border-radius: 50%; background: currentColor; }
+.rec-play-symbols {
+  display: grid;
+  grid-template-columns: 28px 18px 21px;
+  align-items: center;
+  gap: 3px;
+}
+.rec-play-symbols > span { background: currentColor; }
+.play-symbol { height: 22px; clip-path: polygon(0 0, 100% 50%, 0 100%); }
+.slash-symbol { height: 25px; clip-path: polygon(68% 0, 100% 0, 32% 100%, 0 100%); }
+.record-symbol { height: 21px; border-radius: 50%; }
 .loop-indicator-row { position: absolute; top: 267px; left: 44px; display: flex; gap: 7px; width: 170px; justify-content: center; }
 .loop-indicator-row { width: 1px !important; height: 1px !important; overflow: hidden !important; clip: rect(0,0,0,0) !important; clip-path: inset(50%); white-space: nowrap; }
 .indicator-chip { min-width: auto; min-height: 0; padding: 1px 2px; border: 0; border-radius: 0; background: transparent; font-size: 11px; line-height: 1; letter-spacing: 0.06em; }
@@ -904,13 +972,17 @@ const stateLabel = computed(() => {
 /* Complete front reference, normalized to the 1520 x 846 face.
    The photograph is not calibrated; lens colors remain engineering approximations. */
 .track-strip-header { top: 279px; left: 32px; align-items: flex-start; }
-.track-label { font-size: 29px; font-weight: 900; }
+.track-label {
+  font-size: 29px;
+  font-weight: 900;
+  transform: scaleX(2);
+  transform-origin: left center;
+}
 .track-button-stack > :deep([data-track-control="fx"]),
 .track-button-stack > :deep([data-track-control="select"]) { border-radius: 22px !important; background: linear-gradient(#35363c,#17181d) !important; }
-.track-button-stack > :deep([data-track-control="select"]) { top: 121px; }
-.clear-note { top: 178px; }
-.track-button-stack > .stop-disc { top: 197px; left: 35px; width: 80px; height: 80px; border-width: 6px; }
-.stop-disc .stop-square { width: 17px; height: 17px; }
+.clear-note { top: 179px; left: calc(var(--track-button-axis) - 40px); font-size: 10px; letter-spacing: 0; }
+.track-button-stack > .stop-disc { top: 200px; left: calc(var(--track-button-axis) - 42px); width: 84px; height: 84px; border-width: 7px; }
+.stop-disc .stop-square { width: 17px; height: 17px; background: #aebfd7; }
 .slider-column { top: 29px; left: 166px; width: 73px; height: 248px; background: linear-gradient(90deg,#292b30,#08090b 15% 85%,#34363c); border-top: 6px solid #0a0b0d; border-bottom: 9px solid #33353b; }
 :deep(.slider-column .hardware-fader) { height: 233px; min-height: 233px; }
 :deep(.slider-column .fader-track-container) { height: 233px; min-height: 233px; flex: 0 0 233px; }
@@ -918,10 +990,78 @@ const stateLabel = computed(() => {
 :deep(.slider-column .fader-groove) { width: 16px; }
 :deep(.slider-column .fader-cap) { width: 73px !important; height: 36px !important; background: linear-gradient(#25272b 0 42%,#d9dde3 43% 54%,#1e2024 55%) !important; border: 1px solid #07080a; border-radius: 2px; }
 :deep(.slider-column .cap-ridge) { opacity: 0; }
-.halo-wrapper { top: 291px; left: 20px; width: 220px; height: 220px; }
-.track-button-stack > :deep(.track-function-button .led-dot) { position: absolute; inset: 2px; width: auto; height: auto; margin: 0; border: 3px solid #8e929c; border-radius: inherit; background: transparent; box-shadow: inset 0 0 1px #15161b; pointer-events: none; }
-.track-button-stack > :deep(.track-function-button .led-dot.led-red) { border-color: var(--led-red-recording); background: transparent; box-shadow: 0 0 4px var(--led-red-recording); }
-.track-button-stack > :deep(.track-function-button .led-dot.led-green) { border-color: var(--led-green-playing); background: transparent; box-shadow: 0 0 4px var(--led-green-playing); }
-.track-button-stack > :deep(.track-function-button .button-label) { position: relative; z-index: 1; }
+.halo-wrapper { top: 289px; left: 24px; width: 220px; height: 220px; }
+.track-strip:first-child .halo-wrapper { left: 22px; }
+.track-strip:first-child .track-top,
+.track-strip:first-child .main-button-column,
+.track-strip:first-child .track-strip-header { margin-left: 13px; }
+
+.halo-wrapper > :deep([data-panel-control="record-play"][data-led-color="red"]) {
+  --record-ink: #fbd0d8;
+  --record-glow: #e63858;
+}
+.halo-wrapper > :deep([data-panel-control="record-play"][data-led-color="green"]) {
+  --record-ink: #b0fce0;
+  --record-glow: #1fd98e;
+}
+.halo-wrapper > :deep([data-panel-control="record-play"][data-led-color="yellow"]) {
+  --record-ink: #ffeca8;
+  --record-glow: #f5bc2b;
+}
+.halo-wrapper > :deep([data-panel-control="record-play"][data-led-color="blue"]) {
+  --record-ink: #b8e0ff;
+  --record-glow: #368cff;
+}
+.halo-wrapper > :deep([data-panel-control="record-play"][data-led-color="purple"]) {
+  --record-ink: #ebd1ff;
+  --record-glow: #a96af3;
+}
+.halo-wrapper > :deep([data-panel-control="record-play"][data-led-color="cyan"]) {
+  --record-ink: #b4faff;
+  --record-glow: #22cde5;
+}
+.halo-wrapper > :deep([data-panel-control="record-play"][data-led-color="white"]) {
+  --record-ink: #f1f3f6;
+  --record-glow: #aebdce;
+}
+.halo-wrapper > :deep([data-panel-control="record-play"] .led-ring) {
+  inset: 7px;
+  border-width: 5px;
+}
+.halo-wrapper > :deep([data-panel-control="record-play"][data-led-on="true"] .led-ring) {
+  border-color: var(--record-ink, #d3d7df);
+  box-shadow: 0 0 3px 1px color-mix(in srgb, var(--record-glow, #8d96a3) 65%, transparent),
+    0 0 8px color-mix(in srgb, var(--record-glow, #8d96a3) 32%, transparent);
+}
+.halo-wrapper > :deep([data-panel-control="record-play"][data-led-on="false"] .led-ring) {
+  border-color: #30343a;
+}
+.track-button-stack > :deep(.track-function-button.hardware-button.is-selected:not(:focus-visible)) { outline: none; }
+.track-button-stack > :deep(.track-function-button.hardware-button:focus-visible) { outline-offset: -4px; }
+.track-button-stack > :deep(.track-function-button[data-led-color="red"]) {
+  --track-lens-core: #ffc1cf;
+  --track-lens-glow: #e83754;
+}
+.track-button-stack > :deep(.track-function-button[data-led-color="green"]) {
+  --track-lens-core: #aafde0;
+  --track-lens-glow: #13c581;
+}
+.track-button-stack > :deep(.track-function-button .led-dot) {
+  position: absolute; inset: 2px; width: auto; height: auto; margin: 0;
+  border: 4px solid #a0aaba; border-radius: inherit;
+  background: transparent; box-shadow: inset 0 0 1px #15161b; pointer-events: none;
+}
+.track-button-stack > :deep(.track-function-button[data-led-on="true"] .led-dot) {
+  border: 5px solid var(--track-lens-core, #d0d8e4);
+  box-shadow: 0 0 3px 1px color-mix(in srgb, var(--track-lens-glow, #9ca6b4) 65%, transparent),
+    0 0 8px color-mix(in srgb, var(--track-lens-glow, #9ca6b4) 32%, transparent);
+}
+.track-button-stack > :deep(.track-function-button .button-label) {
+  position: relative; z-index: 1; font-size: 15px; letter-spacing: .09em;
+  color: #d6d9de;
+}
+.track-button-stack > :deep(.track-function-button[data-led-on="true"] .button-label) {
+  color: var(--track-lens-core, #d0d8e4);
+}
 :deep(.slider-column .fader-groove::before) { display: none; }
 </style>

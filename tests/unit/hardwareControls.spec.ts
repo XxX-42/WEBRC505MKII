@@ -437,6 +437,7 @@ describe('LoopHalo indicator modes', () => {
     beginPath: vi.fn(),
     arc: vi.fn(),
     stroke: vi.fn(),
+    createRadialGradient: vi.fn(() => ({ addColorStop: vi.fn() })),
     lineCap: 'butt',
     lineWidth: 0,
     strokeStyle: '',
@@ -446,48 +447,105 @@ describe('LoopHalo indicator modes', () => {
 
   const mountHalo = (props: Record<string, unknown>) => {
     const context = makeContext();
+    let nextFrame: FrameRequestCallback | undefined;
     vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue(context);
-    vi.stubGlobal('requestAnimationFrame', vi.fn(() => 1));
+    vi.stubGlobal('requestAnimationFrame', vi.fn((callback: FrameRequestCallback) => {
+      nextFrame = callback;
+      return 1;
+    }));
     vi.stubGlobal('cancelAnimationFrame', vi.fn());
     const wrapper = mount(LoopHalo, { props: { trackId: 1, ...props } });
-    return { wrapper, context };
+    return { wrapper, context, drawFrame: (time: number) => nextFrame?.(time) };
   };
 
-  it('renders Classic status as a static data-backed indicator', () => {
+  it('shows the actual measure position independently of the REC/PLAY key color', () => {
     const { wrapper, context } = mountHalo({
-      appearance: 'classic', indicatorMode: 'STATUS', status: 'PLAYING', statusColor: 'green',
+      appearance: 'classic', indicatorMode: 'STATUS', status: 'PLAYING', statusColor: 'green', readPosition: () => 0.5,
     });
 
     expect(wrapper.attributes('data-indicator-mode')).toBe('STATUS');
     expect(wrapper.attributes('data-state')).toBe('PLAYING');
+    expect(wrapper.attributes('data-indicator-pattern')).toBe('measure-position');
     expect(wrapper.attributes('aria-label')).toBe('Track 1 status PLAYING');
-    expect(context.stroke).toHaveBeenCalled();
-    expect(context.strokeStyle).toBe('#00ff66');
+    const gradients = vi.mocked(context.createRadialGradient).mock.results;
+    expect(gradients[0]?.value.addColorStop).toHaveBeenCalledWith(0, '#ff003300');
+    expect(gradients).toHaveLength(17);
+    expect(context.arc).toHaveBeenCalledWith(64, 64, 49, 123 * Math.PI / 180, 272.5 * Math.PI / 180);
+    expect(context.arc).toHaveBeenCalledWith(64, 64, 61.8, expect.any(Number), expect.any(Number));
+    expect(context.arc).toHaveBeenCalledWith(64, 64, 39, expect.any(Number), expect.any(Number));
     expect(wrapper.get('canvas').classes()).not.toContain('state-playing');
     wrapper.unmount();
   });
 
-  it('does not derive a Classic status color from local track state', () => {
+  it('does not fabricate a measure position when runtime telemetry is unavailable', () => {
     const { wrapper, context } = mountHalo({
       appearance: 'classic', indicatorMode: 'STATUS', status: 'PLAYING',
     });
 
     expect(wrapper.attributes('data-state')).toBe('PLAYING');
-    expect(context.strokeStyle).toBe('#1a1a1a');
+    expect(wrapper.attributes('data-availability')).toBe('unavailable');
+    expect(context.createRadialGradient).not.toHaveBeenCalled();
+    wrapper.unmount();
+  });
+
+  it.each([
+    ['RECORDING', 'STATUS', 'tempo-blink'],
+    ['REC_FINISHING', 'STATUS', 'tempo-blink'],
+    ['OVERDUBBING', 'STATUS', 'tempo-blink'],
+    ['OVERDUBBING', 'LOOP_POSITION', 'loop-position'],
+    ['OVERDUBBING', 'LEVEL', 'level'],
+  ])('blinks the outer ring during %s in %s at 84 BPM', (status, indicatorMode, pattern) => {
+    const { wrapper, context, drawFrame } = mountHalo({ appearance: 'classic', status, indicatorMode, position: 0.25, level: 0 });
+    expect(wrapper.attributes('data-indicator-pattern')).toBe(pattern);
+    expect(context.createRadialGradient).toHaveBeenCalledTimes(17);
+    const latestFrame = performance.now();
+    vi.mocked(context.stroke).mockClear();
+    const period = 60_000 / 84;
+    drawFrame(latestFrame + period * 0.4);
+    expect(context.stroke).not.toHaveBeenCalled();
+    drawFrame(latestFrame + period * 0.6);
+    expect(context.stroke).toHaveBeenCalledTimes(7);
+    vi.mocked(context.stroke).mockClear();
+    drawFrame(latestFrame + period + 25);
+    expect(vi.mocked(context.stroke).mock.calls.length).toBeGreaterThan(7);
     wrapper.unmount();
   });
 
   it('clamps normalized loop position and exposes an accessible percentage', () => {
     const { wrapper, context } = mountHalo({
-      appearance: 'classic', indicatorMode: 'LOOP_POSITION', position: 1.4,
+      appearance: 'classic', indicatorMode: 'LOOP_POSITION', status: 'OVERDUBBING', position: 1.4,
     });
 
     expect(wrapper.attributes('data-availability')).toBe('available');
     expect(wrapper.attributes('aria-label')).toBe('Track 1 loop position 100 percent');
-    expect(context.arc).toHaveBeenCalledTimes(2);
+    expect(context.createRadialGradient).toHaveBeenCalledTimes(17);
     const arcCalls = (context.arc as unknown as ReturnType<typeof vi.fn>).mock.calls;
-    const arcArgs = arcCalls[1];
-    expect(arcArgs[4]).toBeCloseTo(Math.PI * 1.5);
+    const arcArgs = arcCalls[0];
+    // A full sweep leaves a 66-degree gap centered below the button.
+    expect(arcArgs[4] - arcArgs[3]).toBeCloseTo(Math.PI * 294 / 180);
+    wrapper.unmount();
+  });
+
+  it.each(['STATUS', 'LOOP_POSITION', 'LEVEL'] as const)('advances the Classic %s display by one mapped cell at a time', indicatorMode => {
+    let value = 0.13;
+    const readValue = () => value;
+    const { wrapper, context, drawFrame } = mountHalo({
+      appearance: 'classic',
+      indicatorMode,
+      status: 'PLAYING',
+      ...(indicatorMode === 'LEVEL' ? { readLevel: readValue, simulated: true } : { readPosition: readValue }),
+    });
+    const start = 123 * Math.PI / 180;
+    expect(context.arc).toHaveBeenCalledWith(64, 64, 49, start, 176.5 * Math.PI / 180);
+
+    vi.mocked(context.arc).mockClear();
+    value = 0.18;
+    drawFrame(performance.now());
+    expect(context.arc).not.toHaveBeenCalled();
+
+    value = 0.19;
+    drawFrame(performance.now());
+    expect(context.arc).toHaveBeenCalledWith(64, 64, 49, start, 196 * Math.PI / 180);
     wrapper.unmount();
   });
 
@@ -500,7 +558,7 @@ describe('LoopHalo indicator modes', () => {
     expect(wrapper.attributes('data-availability')).toBe('unavailable');
     expect(wrapper.attributes('aria-label')).toBe('Track 1 level unavailable');
     expect(wrapper.attributes('data-visual-mapping')).toBe('engineering-approximation');
-    expect(context.arc).toHaveBeenCalledTimes(1);
+    expect(context.createRadialGradient).not.toHaveBeenCalled();
     wrapper.unmount();
   });
 });

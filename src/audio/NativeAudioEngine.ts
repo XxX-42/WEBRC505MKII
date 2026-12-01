@@ -2857,6 +2857,22 @@ export class NativeAudioEngine {
   public runLoopbackTest() { return Promise.reject(new Error('Loopback test is not implemented in native v1.')); }
   public setLatency(_latencyMs: number) { return; }
 
+  public getReportedTrackPlaybackProgress(trackId: number): number | null {
+    if (!this.getUiStatus().ready) return null;
+    const track = this.latestStatus?.nativeTracks?.find(entry => entry.trackId === trackId);
+    const progress = track?.loopProgress;
+    return typeof progress === 'number' && Number.isFinite(progress) && progress >= 0 && progress <= 1
+      ? progress : null;
+  }
+
+  public getReportedTrackLoopDuration(trackId: number): number | null {
+    const status = this.latestStatus;
+    const frames = status?.nativeTracks?.find(entry => entry.trackId === trackId)?.loopLengthSamples;
+    if (!status?.engineRunning || !Number.isFinite(status.sampleRate) || status.sampleRate <= 0
+      || typeof frames !== 'number' || !Number.isSafeInteger(frames) || frames <= 0) return null;
+    return frames / status.sampleRate;
+  }
+
   public updateTrackTelemetry(trackId: number, state: TrackState, progress: number) {
     const stateIndex = TRACK_STATE_VALUES.indexOf(state);
     Atomics.store(this.trackStates, trackId - 1, Math.max(0, stateIndex));

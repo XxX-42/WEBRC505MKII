@@ -90,6 +90,7 @@ const props = withDefaults(defineProps<{
   size?: number; // size in px
   step?: number;
   disabled?: boolean;
+  previewOnly?: boolean;
   disabledReason?: string;
   ariaLabel?: string;
   appearance?: 'standard' | 'classic';
@@ -157,7 +158,7 @@ const touchPushHoldMs = 350;
 
 const liveValue = ref(props.modelValue);
 // Relative gestures express intent; only parent readback is evidence of a value.
-const displayedValue = computed(() => props.interactionMode === 'relative' || props.confirmedOnly ? props.modelValue : liveValue.value);
+const displayedValue = computed(() => !props.previewOnly && (props.interactionMode === 'relative' || props.confirmedOnly) ? props.modelValue : liveValue.value);
 const displayValue = computed(() => Number.isInteger(displayedValue.value)
   ? String(displayedValue.value)
   : displayedValue.value.toFixed(2).replace(/\.?0+$/, ''));
@@ -293,11 +294,18 @@ const updateLegacyValueFromPointer = (e: PointerEvent) => {
   if (newValue > props.max) newValue = props.max;
 
   liveValue.value = newValue;
-  emit('update:modelValue', newValue);
+  if (!props.previewOnly) emit('update:modelValue', newValue);
 };
+
+function previewRelativeTurn(delta: number) {
+  if (!props.previewOnly) return;
+  const step = props.step > 0 ? props.step : 1;
+  liveValue.value = Math.max(props.min, Math.min(props.max, liveValue.value + delta * step));
+}
 
 const emitRelativeSteps = (delta: number, gesture: 'rotate' | 'pressRotate') => {
   if (delta === 0) return;
+  previewRelativeTurn(delta);
   const source = interactionDetail('pointer', gesture, activePointerType.value);
   if (gesture === 'pressRotate') emit('pressRotate', delta, source);
   else emit('rotate', delta, source);
@@ -375,7 +383,10 @@ const finishPointerGesture = (cancelReason?: EncoderCancelReason) => {
   }
   pointerTarget.value = null;
 
-  if (pointerInteractionMode !== 'relative') { liveValue.value = props.modelValue; return; }
+  if (pointerInteractionMode !== 'relative') {
+    if (!props.previewOnly) liveValue.value = props.modelValue;
+    return;
+  }
   if (cancelReason) {
     emit('cancel', cancelReason, detail);
     return;
@@ -405,7 +416,7 @@ const setKeyboardValue = (value: number) => {
   const nextValue = Math.max(props.min, Math.min(props.max, value));
   if (nextValue === liveValue.value) return;
   liveValue.value = nextValue;
-  emit('update:modelValue', nextValue);
+  if (!props.previewOnly) emit('update:modelValue', nextValue);
 };
 
 const handleKeyDown = (event: KeyboardEvent) => {
@@ -498,6 +509,7 @@ const handleKeyDown = (event: KeyboardEvent) => {
 
 const emitKeyboardSteps = (delta: number, gesture: 'rotate' | 'pressRotate') => {
   if (delta === 0) return;
+  previewRelativeTurn(delta);
   const detail = interactionDetail('keyboard', gesture, undefined, keyboardPushHeld ? keyboardGestureStartedKey : props.interactionContextKey);
   if (gesture === 'pressRotate') emit('pressRotate', delta, detail);
   else emit('rotate', delta, detail);
@@ -547,8 +559,14 @@ watch(() => props.disabled, (disabled) => {
   }
 });
 
+watch(() => props.previewOnly, () => {
+  liveValue.value = props.modelValue;
+  if (activePointerId.value !== null) cancelPointerGesture('context-change');
+  if (keyboardPushHeld) cancelKeyboardGesture('context-change');
+}, { flush: 'sync' });
 watch(() => props.interactionContextKey, (next, previous) => {
   if (next === previous) return;
+  if (props.previewOnly) liveValue.value = props.modelValue;
   if (activePointerId.value !== null) cancelPointerGesture('context-change');
   if (keyboardPushHeld) cancelKeyboardGesture('context-change');
 });
@@ -720,7 +738,6 @@ onUnmounted(() => {
 /* Passive machined housing on the two large FX knobs; value and disabled state unchanged. */
 .hardware-knob-wrapper.appearance-classic.fx-bank-knob .knob-stage { width: 140px; height: 140px; }
 .hardware-knob-wrapper.appearance-classic.fx-bank-knob .knob-stage::before { inset: -13px; opacity: 1; background: repeating-conic-gradient(#aeb4bf 0deg .6deg,transparent .8deg 9deg); mask: radial-gradient(farthest-side,transparent 86%,#000 87% 90%,transparent 91%); }
-.hardware-knob-wrapper.appearance-classic.fx-bank-knob .knob-stage::after { content: ''; position: absolute; inset: -17px; border: 3px solid #b8c0ce; border-bottom-color: transparent; border-left-color: transparent; border-radius: 50%; transform: rotate(-43deg); box-shadow: 0 0 0 5px #121418; pointer-events: none; }
 .hardware-knob-wrapper.appearance-classic.fx-bank-knob .knob-cap { background: radial-gradient(circle at 44% 34%,#303238 0 55%,#17191e 68%,#08090c 72%,#363941 74%,#0b0c0f 78%); box-shadow: inset 0 1px 2px #646771,inset 0 -5px 6px #08090c,0 0 0 7px #15171c,0 0 0 9px #080a0d,0 5px 8px #000; }
 .hardware-knob-wrapper.appearance-classic.fx-bank-knob .knob-texture { mask: radial-gradient(farthest-side,transparent 72%,#000 74%); opacity: .8; }
 

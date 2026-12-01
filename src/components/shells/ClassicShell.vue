@@ -40,27 +40,35 @@ const viewportRef = ref<HTMLElement | null>(null);
 const stageRef = ref<HTMLElement | null>(null);
 const zoom = ref(0.8);
 const availableSize = ref({ width: 0, height: 0 });
+const faceplateInset = ref(24);
 let resizeObserver: ResizeObserver | null = null;
 let userZoomed = false;
 const tooNarrow = computed(() => {
   const { width, height } = availableSize.value;
-  return width < 1520 * 0.8 + 24 || height < 846 * 0.8 + 24;
+  return width < 1520 * 0.8 + faceplateInset.value || height < 846 * 0.8 + faceplateInset.value;
 });
 
 function markUserZoomed(): void {
   userZoomed = true;
 }
 
-function fitFace(): void {
+function measureFit(): number | null {
   const viewport = viewportRef.value;
   const stage = stageRef.value;
-  if (!viewport || !stage) return;
-  const widthRatio = (viewport.clientWidth - 24) / stage.scrollWidth;
-  const heightRatio = (viewport.clientHeight - 24) / stage.scrollHeight;
-  zoom.value = Math.min(1.2, Math.max(0.8, Math.min(widthRatio, heightRatio, 1)));
+  if (!viewport || !stage) return null;
   availableSize.value = { width: viewport.clientWidth, height: viewport.clientHeight };
+  faceplateInset.value = 2 * Number.parseFloat(getComputedStyle(viewport).getPropertyValue('--faceplate-gutter'));
+  const widthRatio = (viewport.clientWidth - faceplateInset.value) / stage.scrollWidth;
+  const heightRatio = (viewport.clientHeight - faceplateInset.value) / stage.scrollHeight;
+  return Math.max(0.8, Math.min(widthRatio, heightRatio, 1));
+}
+
+function fitFace(): void {
+  const scale = measureFit();
+  if (scale === null) return;
+  zoom.value = scale;
   userZoomed = true;
-  viewport.scrollTo({ left: 0, top: 0, behavior: 'smooth' });
+  viewportRef.value?.scrollTo({ left: 0, top: 0, behavior: 'smooth' });
 }
 
 function adjustZoom(delta: number): void {
@@ -81,14 +89,8 @@ const stageStyle = computed(() => ({ transform: `scale(${zoom.value})` }));
 
 async function measureInitialScale(): Promise<void> {
   await nextTick();
-  const viewport = viewportRef.value;
-  const stage = stageRef.value;
-  if (!viewport || !stage) return;
-  availableSize.value = { width: viewport.clientWidth, height: viewport.clientHeight };
-  if (userZoomed) return;
-  const widthRatio = (viewport.clientWidth - 24) / stage.scrollWidth;
-  const heightRatio = (viewport.clientHeight - 24) / stage.scrollHeight;
-  zoom.value = Math.min(1, Math.max(0.8, Math.min(widthRatio, heightRatio, 1)));
+  const scale = measureFit();
+  if (scale !== null && !userZoomed) zoom.value = scale;
 }
 
 onMounted(() => {
@@ -161,6 +163,7 @@ onBeforeUnmount(() => {
 .pan-separator { width: 1px; height: 18px; margin-inline: 3px; background: rgba(255, 255, 255, 0.14); }
 
 .classic-viewport {
+  --faceplate-gutter: 12px;
   flex: 1 1 auto;
   min-width: 0;
   min-height: 0;
@@ -175,8 +178,14 @@ onBeforeUnmount(() => {
 }
 
 .classic-viewport:focus-visible { outline: 2px solid #6ec7ff; outline-offset: -3px; }
-.classic-fit { position: relative; overflow: visible; margin: 12px auto; }
+.classic-fit { position: relative; overflow: clip; margin: var(--faceplate-gutter) auto; }
 .classic-stage { position: absolute; top: 0; left: 0; transform-origin: top left; }
+
+@media (max-height: 800px) {
+  .classic-shell { padding-block: 3px; }
+  .viewport-toolbar { min-height: 29px; padding-bottom: 3px; }
+  .classic-viewport { --faceplate-gutter: 4px; }
+}
 
 @media (max-width: 640px) {
   .classic-shell { padding: 6px; }
@@ -185,7 +194,8 @@ onBeforeUnmount(() => {
   .viewport-actions button { min-width: 27px; height: 25px; padding-inline: 5px; }
   .zoom-slider-label { gap: 4px; }
   .zoom-slider-label input { width: 72px; }
-  .classic-fit { margin: 8px; }
+  .classic-viewport { --faceplate-gutter: 8px; }
+  .classic-fit { margin-inline: var(--faceplate-gutter); }
   .viewport-warning { flex: 0 0 auto; font-size: 11px; }
 }
 </style>

@@ -4,7 +4,9 @@
     :class="[`appearance-${appearance}`, `mode-${effectiveMode.toLowerCase().replace('_', '-')}`]"
     :data-appearance="appearance"
     :data-indicator-mode="effectiveMode"
-    :data-visual-mapping="effectiveMode === 'STATUS' ? 'status-color' : 'engineering-approximation'"
+    :data-visual-mapping="appearance === 'classic' ? 'engineering-approximation' : 'legacy'"
+    :data-indicator-pattern="classicPattern"
+    :data-simulated="simulated ? 'true' : undefined"
     :data-state="currentState ?? 'unavailable'"
     :data-availability="isAvailable ? 'available' : 'unavailable'"
     role="img"
@@ -28,6 +30,7 @@ import { AudioEngine } from '../audio/AudioEngine';
 
 type Appearance = 'enhanced' | 'classic';
 type IndicatorMode = 'STATUS' | 'LOOP_POSITION' | 'LEVEL' | 'LEGACY';
+type ClassicPattern = 'off' | 'steady' | 'tempo-blink' | 'measure-position' | 'loop-position' | 'level';
 type LedColor = 'off' | 'red' | 'green' | 'yellow' | 'pink' | 'blue' | 'white' | 'purple' | 'cyan';
 
 const props = withDefaults(defineProps<{
@@ -35,18 +38,24 @@ const props = withDefaults(defineProps<{
   appearance?: Appearance;
   indicatorMode?: Exclude<IndicatorMode, 'LEGACY'>;
   status?: TrackState | null;
-  /** Explicit status LED color from the shared control resolver. */
+  /** Enhanced-only status color. Classic uses a separate outer indicator. */
   statusColor?: LedColor | null;
+  hasPhrase?: boolean;
   position?: number | null;
+  readPosition?: () => number | null;
   /** Normalized level from 0 to 1; no engine level meter is inferred. */
   level?: number | null;
+  readLevel?: () => number | null;
+  simulated?: boolean;
   ariaLabel?: string;
 }>(), {
   appearance: 'enhanced',
   indicatorMode: undefined,
   status: undefined,
   statusColor: undefined,
+  hasPhrase: false,
   position: undefined,
+  readPosition: undefined,
   level: undefined,
   ariaLabel: '',
 });
@@ -54,13 +63,38 @@ const props = withDefaults(defineProps<{
 const canvas = ref<HTMLCanvasElement | null>(null);
 let ctx: CanvasRenderingContext2D | null = null;
 let animationFrame: number | null = null;
+let lastClassicFrame: string | null = null;
+let lastBlinkFrame: number | null = null;
+let blinkPhase = 0;
+let classicHighlights: CanvasGradient[] | null = null;
+let classicDiffuser: { color: string; paint: CanvasGradient } | null = null;
 
 const currentState = ref<TrackState | null>(props.status ?? null);
 const currentProgress = ref<number | null>(normalize(props.position));
-const currentLevel = computed(() => normalize(props.level));
+const sampledLevel = ref<number | null>(null);
+const currentLevel = computed(() => props.readLevel ? sampledLevel.value : normalize(props.level));
 const effectiveMode = computed<IndicatorMode>(() => props.indicatorMode
   ?? (props.appearance === 'classic' ? 'STATUS' : 'LEGACY'));
+const RECORDING_INDICATOR_BPM = 84;
+const classicPattern = computed<ClassicPattern | undefined>(() => {
+  if (props.appearance !== 'classic') return undefined;
+  const state = currentState.value;
+  const loopAudible = state === TrackState.PLAYING || state === TrackState.OVERDUBBING;
+  if (effectiveMode.value === 'LEVEL') return loopAudible ? 'level' : 'off';
+  if (effectiveMode.value === 'LOOP_POSITION') return loopAudible ? 'loop-position' : 'off';
+
+  switch (state) {
+    case TrackState.STOPPED: return props.hasPhrase ? 'steady' : 'off';
+    case TrackState.RECORDING:
+    case TrackState.REC_FINISHING:
+    case TrackState.OVERDUBBING: return 'tempo-blink';
+    case TrackState.PLAYING: return 'measure-position';
+    default: return 'off';
+  }
+});
+
 const isAvailable = computed(() => {
+  if (classicPattern.value === 'measure-position') return currentProgress.value !== null;
   if (effectiveMode.value === 'LEVEL') return currentLevel.value !== null;
   if (effectiveMode.value === 'LOOP_POSITION') return currentProgress.value !== null;
   return currentState.value !== null;
@@ -73,7 +107,7 @@ function normalize(value: number | null | undefined): number | null {
 
 const computedAriaLabel = computed(() => {
   if (props.ariaLabel) return props.ariaLabel;
-  const trackLabel = props.trackId ? `Track ${props.trackId}` : 'Track';
+  const trackLabel = (props.simulated ? 'Preview: ' : '') + (props.trackId ? `Track ${props.trackId}` : 'Track');
   if (effectiveMode.value === 'LEVEL') {
     return currentLevel.value === null
       ? `${trackLabel} level unavailable`
@@ -101,7 +135,7 @@ const animationClass = computed(() => {
   }
 });
 
-const draw = () => {
+const draw = (now = performance.now()) => {
   if (!ctx || !canvas.value) return;
 
   readTrackSignals();
@@ -112,9 +146,16 @@ const draw = () => {
   const cy = h / 2;
   const r = (w / 2) - 6; // Radius
   
+  if (props.appearance === 'classic') {
+    drawClassicIndicator(cx, cy, now);
+    animationFrame = requestAnimationFrame(draw);
+    return;
+  }
+
+  lastClassicFrame = null;
   ctx.clearRect(0, 0, w, h);
-  
-  if (props.appearance === 'classic' || effectiveMode.value !== 'LEGACY') {
+
+  if (effectiveMode.value !== 'LEGACY') {
     drawExplicitIndicator(cx, cy, r);
     animationFrame = requestAnimationFrame(draw);
     return;
@@ -219,7 +260,14 @@ const readTrackSignals = () => {
     currentState.value = null;
   }
 
-  if (props.position !== undefined) {
+  if (props.readLevel) {
+    sampledLevel.value = classicPattern.value === 'level' ? normalize(props.readLevel()) : null;
+  }
+
+  if (props.readPosition) {
+    const positionVisible = classicPattern.value === 'measure-position' || classicPattern.value === 'loop-position';
+    currentProgress.value = positionVisible ? normalize(props.readPosition()) : null;
+  } else if (props.position !== undefined) {
     currentProgress.value = normalize(props.position);
   } else if (needsPosition && validIndex) {
     const positions = AudioEngine.getInstance().trackPositions;
@@ -259,6 +307,126 @@ const LED_PALETTE: Record<Exclude<LedColor, 'off'>, string> = {
   white: '#f0f0f0',
   purple: '#a855f7',
   cyan: '#22d3ee',
+};
+
+// Angles measured on the front photo, clockwise from the right. The
+// photographs show bright cells under a diffuser and fixed silver details.
+const CLASSIC_LENS_RADIUS = 49;
+const CLASSIC_LENS_START = 123;
+const CLASSIC_LENS_END = 417;
+const CLASSIC_EMITTER_CENTERS = [128, 148, 167, 186, 206, 226, 245, 263, 282, 300, 318, 336, 354, 372, 390, 410];
+const CLASSIC_EMITTER_ENDS = CLASSIC_EMITTER_CENTERS.map((center, index) => {
+  const nextCenter = CLASSIC_EMITTER_CENTERS[index + 1];
+  return nextCenter === undefined ? CLASSIC_LENS_END : (center + nextCenter) / 2;
+});
+const CLASSIC_HIGHLIGHT_SPAN = 10;
+const CLASSIC_SILVER_DETAILS = [
+  { radius: 61.8, start: 175, end: 185, width: 2.5, color: '#a7aeb9' },
+  { radius: 61.8, start: 188, end: 218, width: 2.1, color: '#959da9' },
+  { radius: 39, start: 353, end: 361, width: 3.6, color: '#a9b2bf' },
+  { radius: 39, start: 6, end: 31, width: 3.3, color: '#909ba9' },
+  { radius: 62.2, start: 261, end: 294, width: 1, color: '#535861' },
+  { radius: 61.8, start: 337, end: 350, width: 1.1, color: '#5e636c' },
+];
+
+function radians(degrees: number): number {
+  return degrees * Math.PI / 180;
+}
+
+function strokeClassicArc(
+  context: CanvasRenderingContext2D, cx: number, cy: number, radius: number,
+  start: number, end: number, width: number, paint: string | CanvasGradient,
+) {
+  context.beginPath();
+  context.arc(cx, cy, radius, radians(start), radians(end));
+  context.lineWidth = width;
+  context.strokeStyle = paint;
+  context.stroke();
+}
+
+function tintWithWhite(color: string, amount: number): string {
+  const value = Number.parseInt(color.slice(1), 16);
+  const channels = [value >> 16, (value >> 8) & 255, value & 255];
+  return `rgb(${channels.map(channel => Math.round(channel + (255 - channel) * amount)).join(', ')})`;
+}
+
+function getClassicIllumination(now: number): number {
+  const pattern = classicPattern.value;
+  const overdubbing = currentState.value === TrackState.OVERDUBBING;
+  if (pattern === 'tempo-blink' || overdubbing) {
+    const elapsed = Math.max(0, now - (lastBlinkFrame ?? now));
+    lastBlinkFrame = now;
+    blinkPhase = (blinkPhase + elapsed * RECORDING_INDICATOR_BPM / 60_000) % 1;
+    if (blinkPhase >= 0.5) return 0;
+  } else {
+    lastBlinkFrame = null;
+    blinkPhase = 0;
+  }
+  // Keep one visible lamp as a capture cue even when the meter is silent.
+  const captureCue = overdubbing ? 1 / CLASSIC_EMITTER_CENTERS.length : 0;
+  switch (pattern) {
+    case 'steady':
+    case 'tempo-blink': return 1;
+    case 'measure-position':
+    case 'loop-position': return Math.max(currentProgress.value ?? 0, captureCue);
+    case 'level': return Math.max(currentLevel.value ?? 0, captureCue);
+    default: return 0;
+  }
+}
+
+const drawClassicIndicator = (cx: number, cy: number, now: number) => {
+  if (!ctx) return;
+  // The official photo shows red outside the green PLAY key. The guide
+  // describes outer motion, without publishing an outer color table.
+  const color = effectiveMode.value === 'STATUS' ? '#ff0033' : '#aeb6c2';
+  // The playback cursor and meter advance by whole emitters. The diffuser
+  // joins adjacent lit emitters without introducing dark seams between them.
+  const litCount = Math.ceil(getClassicIllumination(now) * CLASSIC_EMITTER_CENTERS.length);
+  const end = CLASSIC_EMITTER_ENDS[litCount - 1] ?? CLASSIC_LENS_START;
+  const frame = `${color}:${litCount}`;
+  if (frame === lastClassicFrame) return;
+  lastClassicFrame = frame;
+
+  ctx.clearRect(0, 0, cx * 2, cy * 2);
+  ctx.lineCap = 'butt';
+  strokeClassicArc(ctx, cx, cy, CLASSIC_LENS_RADIUS, CLASSIC_LENS_START, CLASSIC_LENS_END, 10, '#292b32');
+  for (const detail of CLASSIC_SILVER_DETAILS) {
+    strokeClassicArc(ctx, cx, cy, detail.radius, detail.start, detail.end, detail.width, detail.color);
+  }
+  if (end <= CLASSIC_LENS_START) return;
+
+  // The arc is a single lit diffuser. Soft highlights fade into its color.
+  const context = ctx;
+  if (classicDiffuser?.color !== color) {
+    const halfWidth = 5.5;
+    const paint = context.createRadialGradient(cx, cy, CLASSIC_LENS_RADIUS - halfWidth, cx, cy, CLASSIC_LENS_RADIUS + halfWidth);
+    const centerColor = tintWithWhite(color, 0.16);
+    paint.addColorStop(0, color + '00');
+    paint.addColorStop(0.16, color + '76');
+    paint.addColorStop(0.32, centerColor);
+    paint.addColorStop(0.68, centerColor);
+    paint.addColorStop(0.84, color + '76');
+    paint.addColorStop(1, color + '00');
+    classicDiffuser = { color, paint };
+  }
+  strokeClassicArc(context, cx, cy, CLASSIC_LENS_RADIUS, CLASSIC_LENS_START, end, 11, classicDiffuser.paint);
+
+  classicHighlights ??= CLASSIC_EMITTER_CENTERS.map(center => {
+    const x = cx + Math.cos(radians(center)) * CLASSIC_LENS_RADIUS;
+    const y = cy + Math.sin(radians(center)) * CLASSIC_LENS_RADIUS;
+    const glow = context.createRadialGradient(x, y, 0, x, y, 7.3);
+    glow.addColorStop(0, 'rgba(255, 255, 255, 0.52)');
+    glow.addColorStop(0.42, 'rgba(255, 255, 255, 0.23)');
+    glow.addColorStop(1, 'rgba(255, 255, 255, 0)');
+    return glow;
+  });
+
+  for (let index = 0; index < litCount; index += 1) {
+    const center = CLASSIC_EMITTER_CENTERS[index]!;
+    const start = Math.max(CLASSIC_LENS_START, center - CLASSIC_HIGHLIGHT_SPAN);
+    const stop = Math.min(center + CLASSIC_HIGHLIGHT_SPAN, end);
+    strokeClassicArc(context, cx, cy, CLASSIC_LENS_RADIUS, start, stop, 8, classicHighlights[index]!);
+  }
 };
 
 const drawExplicitIndicator = (cx: number, cy: number, radius: number) => {

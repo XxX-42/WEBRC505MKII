@@ -75,13 +75,13 @@ function goHome(): void {
 function changePage(direction: -1 | 1): void {
   if (drawerPages.has(devicePanelState.page)) {
     const count = Math.max(1, devicePanelState.editorPageCount);
-    devicePanelState.editorPageIndex = (devicePanelState.editorPageIndex + direction + count) % count;
+    devicePanelState.editorPageIndex = Math.max(0, Math.min(count - 1, devicePanelState.editorPageIndex + direction));
     clearPageActionStatus();
     return;
   }
   const pages: Array<'home' | 'mixer'> = ['home', 'mixer'];
   const currentIndex = pages.indexOf(devicePanelState.page as 'home' | 'mixer');
-  devicePanelState.page = pages[(currentIndex + direction + pages.length) % pages.length]!;
+  devicePanelState.page = pages[Math.max(0, Math.min(pages.length - 1, currentIndex + direction))]!;
 }
 
 function openSelectedTrack(): void {

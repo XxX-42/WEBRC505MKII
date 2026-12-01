@@ -340,6 +340,7 @@ export interface LivePolyTempoFollowSnapshot {
 export class TrackAudio {
     /** Read-only committed phrase existence; first recording is not a phrase yet. */
     public get hasCommittedPhrase(): boolean { return this.audioBuffer !== null; }
+    public get committedLoopDurationSeconds(): number | null { return this.audioBuffer?.duration ?? null; }
     public track: Track;
     public state: TrackState = TrackState.EMPTY;
 
@@ -2190,8 +2191,9 @@ export class TrackAudio {
                 Atomics.store(this.sharedStates, this.trackIndex, Object.values(TrackState).indexOf(this.state));
             }
 
-            // Update Position
-            if (this.state === TrackState.PLAYING && this.audioBuffer && (this.sourceNode || this.livePolyPitchActiveInternal)) {
+            // The same playback read-head remains active during overdub.
+            const isLooping = this.state === TrackState.PLAYING || this.state === TrackState.OVERDUBBING;
+            if (isLooping && this.audioBuffer && (this.sourceNode || this.livePolyPitchActiveInternal)) {
                 // Rough estimation of position
                 // ideally we capture start time of sourceNode
                 // For now, let's just increment a local counter or use modulo if we knew start time

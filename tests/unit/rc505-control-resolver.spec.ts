@@ -11,6 +11,21 @@ describe('Classic hardware control semantics', () => {
   it.each([['RECORDING', 'red'], ['PLAYING', 'green'], ['OVERDUBBING', 'yellow'], ['STOPPED', 'off'], ['EMPTY', 'off']])('resolves %s transport to %s', (state, color) => {
     expect(resolveRc505TrackControls({ ...base, state }).record.ledColor).toBe(color);
   });
+  const customColors = { rec: 'white', play: 'blue', dub: 'purple', stop: 'green', blank: 'cyan' } as const;
+  it.each([
+    ['RECORDING', false, 'white'], ['PLAYING', true, 'blue'], ['OVERDUBBING', true, 'purple'],
+    ['STOPPED', true, 'green'], ['STOPPED', false, 'cyan'], ['EMPTY', false, 'cyan'],
+  ] as const)('uses the selected key color for %s (phrase: %s)', (state, hasPhrase, color) => {
+    expect(resolveRc505TrackControls({ ...base, state, hasPhrase, loopStatusColors: customColors }).record)
+      .toMatchObject({ ledColor: color, ledOn: true });
+  });
+  it('keeps unavailable tracks dark and uses the Undo layer colors regardless of the profile', () => {
+    expect(resolveRc505TrackControls({ ...base, available: false, loopStatusColors: customColors }).record.ledOn).toBe(false);
+    expect(resolveRc505TrackControls({
+      ...base, state: 'STOPPED', hasPhrase: true, layer: 'UNDO_REDO', loopStatusColors: customColors,
+      history: { ...base.history, canRedo: true },
+    }).record.ledColor).toBe('red');
+  });
   it('blinks only an explicitly AutoRec-armed standby button using a labeled visual approximation', () => {
     expect(resolveRc505TrackControls({ ...base, state: 'REC_STANDBY', autoRecArmed: true }).record)
       .toMatchObject({ ledOn: true, ledColor: 'red', ledBlinkPeriodMs: RC505_AUTO_REC_LED_BLINK_PERIOD_MS, blink: 'ENGINEERING_APPROXIMATION' });

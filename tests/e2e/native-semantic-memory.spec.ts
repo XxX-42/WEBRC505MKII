@@ -176,6 +176,27 @@ test('Native semantic Memory atomically publishes five PCM loops, seven FX banks
     await expect(page.getByTestId('input-fx-slot-a')).toHaveAttribute('data-fx-enabled', 'true');
     await expect(page.getByTestId('track-fx-slot-a')).toHaveAttribute('data-fx-enabled', 'true');
     expect(fxWrites).toBe(writesBeforeHydration);
+    const lcd = page.getByTestId('rc505-lcd-screen');
+    const next = page.locator('[data-panel-control="page-next"]');
+    await next.click();
+    await next.click();
+    await expect(lcd).toHaveAttribute('data-classic-screen', 'loop-tracks');
+    const strip = page.locator('.track-strip[data-track-id="1"]');
+    const icon = lcd.locator('.play-track[data-track="1"] .play-icon');
+    await expect(icon).toHaveAttribute('data-state', 'stopped');
+    await strip.locator('[data-panel-control="record-play"]').click();
+    await expect(icon).toHaveAttribute('data-state', 'active');
+    const progress = icon.locator('.play-progress');
+    await expect(progress).toHaveCount(1);
+    const firstProgress = await progress.getAttribute('style');
+    await expect.poll(() => progress.getAttribute('style')).not.toBe(firstProgress);
+    await lcd.screenshot({ path: test.info().outputPath('native-loop-tracks.png') });
+    await next.click();
+    await next.click();
+    await expect(lcd.locator('.play-meter[data-track="1"]')).toHaveAttribute('data-available', 'true');
+    await lcd.screenshot({ path: test.info().outputPath('native-loop-level.png') });
+    await strip.locator('.stop-disc').click();
+    await expect(strip.locator('.track-state')).toHaveText('STOP');
     expect(pageErrors).toEqual([]); expect(host.exitCode).toBeNull();
   } catch (error) {
     await test.info().attach('native-semantic-memory-diagnostics.json', { body: JSON.stringify({ stderr, pageErrors }, null, 2), contentType: 'application/json' });
