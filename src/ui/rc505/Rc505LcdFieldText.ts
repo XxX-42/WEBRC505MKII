@@ -2,7 +2,9 @@ export interface Rc505LcdTextField {
   label: string;
   value: number;
   kind?: 'number' | 'enum' | 'boolean' | 'action';
+  min?: number;
   max?: number;
+  disabled?: boolean;
   options?: readonly { label: string; value: number }[];
   format?: (value: number) => string;
   reason?: string;
@@ -34,6 +36,18 @@ export function fullRc505FieldValue(field: Rc505LcdTextField): string {
   if (field.kind === 'boolean') return field.value >= 50 ? 'ON' : 'OFF';
   if (field.kind === 'enum') return field.options?.find(option => option.value === field.value)?.label ?? String(field.value);
   return `${Math.round(field.value)}${field.max === 100 ? '%' : ''}`;
+}
+
+export function normalizedRc505LcdDial(field: Rc505LcdTextField): number | null {
+  if (field.disabled || !Number.isFinite(field.value) || field.kind === 'action' || field.kind === 'boolean') return null;
+  if (field.kind === 'enum') {
+    const options = field.options ?? [];
+    const index = options.findIndex(option => option.value === field.value);
+    return index >= 0 && options.length > 1 ? index / (options.length - 1) : null;
+  }
+  const { min, max } = field;
+  if (min === undefined || max === undefined || !Number.isFinite(min) || !Number.isFinite(max) || max <= min) return null;
+  return Math.max(0, Math.min(1, (field.value - min) / (max - min)));
 }
 
 export function rc505LcdFieldText(field: Rc505LcdTextField): { shortLabel: string; shortValue: string; fullText: string } {

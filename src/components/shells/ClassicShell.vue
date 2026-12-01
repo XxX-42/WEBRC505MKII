@@ -22,6 +22,14 @@
       </div>
     </div>
 
+    <div class="lcd-scale-tools" role="group" aria-label="LCD 分辨率">
+      <span>LCD 分辨率</span>
+      <button v-for="resolution in RC505_LCD_RESOLUTIONS" :key="resolution" type="button" :aria-pressed="lcdResolution === resolution"
+        :data-testid="'lcd-scale-' + resolution" @click="lcdResolution = resolution">
+        {{ RC505_LCD_WIDTH * resolution }} × {{ RC505_LCD_HEIGHT * resolution }}
+      </button>
+    </div>
+
     <div ref="viewportRef" class="classic-viewport" tabindex="0" aria-label="Scrollable RC-505mkII faceplate">
       <div class="classic-fit" :style="fitStyle">
         <div ref="stageRef" class="classic-stage" :style="stageStyle">
@@ -33,12 +41,16 @@
 </template>
 
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue';
+import { computed, nextTick, onBeforeUnmount, onMounted, provide, ref } from 'vue';
+import { RC505_LCD_WIDTH, RC505_LCD_HEIGHT } from '../../ui/rc505/Rc505LcdRaster';
+import { RC505_LCD_RESOLUTIONS, rc505LcdDisplaySettings, type Rc505LcdResolution } from '../../ui/rc505/Rc505LcdResolution';
 import Rc505Face from '../panel/Rc505Face.vue';
 
 const viewportRef = ref<HTMLElement | null>(null);
 const stageRef = ref<HTMLElement | null>(null);
+const lcdResolution = ref<Rc505LcdResolution>(1);
 const zoom = ref(0.8);
+provide(rc505LcdDisplaySettings, { resolution: lcdResolution, faceplateZoom: zoom });
 const availableSize = ref({ width: 0, height: 0 });
 const faceplateInset = ref(24);
 let resizeObserver: ResizeObserver | null = null;
@@ -178,6 +190,29 @@ onBeforeUnmount(() => {
 }
 
 .classic-viewport:focus-visible { outline: 2px solid #6ec7ff; outline-offset: -3px; }
+.lcd-scale-tools {
+  display: flex;
+  flex: 0 0 auto;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  padding-block: 4px;
+  color: #e1e5ee;
+  font-size: 12px;
+}
+.lcd-scale-tools button {
+  min-width: 36px;
+  padding: 3px 5px;
+  border: 1px solid #687585;
+  border-radius: 4px;
+  background: #242a33;
+  color: #e1e5ee;
+  font: inherit;
+  cursor: pointer;
+}
+.lcd-scale-tools button[aria-pressed="true"] { border-color: #b9d4ef; background: #364b63; }
+.lcd-scale-tools button:focus-visible { outline: 2px solid #b9d4ef; outline-offset: 1px; }
 .classic-fit { position: relative; overflow: clip; margin: var(--faceplate-gutter) auto; }
 .classic-stage { position: absolute; top: 0; left: 0; transform-origin: top left; }
 

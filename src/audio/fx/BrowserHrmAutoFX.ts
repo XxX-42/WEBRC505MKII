@@ -419,7 +419,7 @@ export class BrowserHrmAutoFX implements FXBase {
     }
     if (message?.type !== 'hrm-auto-target') return;
     if (
-      !this.voiceNodes || !Number.isSafeInteger(message.frame) ||
+      !this.voiceNodes || !Number.isSafeInteger(message.frame) || (message.frame as number) < 0 ||
       !Number.isInteger(message.voiceCount) || (message.voiceCount as number) < 0 || (message.voiceCount as number) > 2 ||
       !Number.isFinite(message.target1) || !Number.isFinite(message.target2)
     ) {
@@ -442,9 +442,9 @@ export class BrowserHrmAutoFX implements FXBase {
     const oldVoiceCount = this.currentVoiceCount;
     const oldTarget1 = this.currentTarget1;
     const oldTarget2 = this.currentTarget2;
-    this.currentVoiceCount = voiceCount;
-    this.currentTarget1 = target1;
-    this.currentTarget2 = target2;
+    const firstChanged = voiceCount >= 1 && (oldVoiceCount < 1 || Math.abs(oldTarget1 - target1) >= 0.01);
+    const secondChanged = voiceCount >= 2 && (oldVoiceCount < 2 || Math.abs(oldTarget2 - target2) >= 0.01);
+    if (oldVoiceCount === voiceCount && !firstChanged && !secondChanged) return;
 
     const maxLatency = this.latencySeconds;
     const outputTime = (message.frame as number) / this.context.sampleRate + maxLatency;
@@ -452,17 +452,15 @@ export class BrowserHrmAutoFX implements FXBase {
       this.failRuntime('Browser HRM AUTO target event missed its Signalsmith scheduling deadline.');
       return;
     }
+    this.currentVoiceCount = voiceCount;
+    this.currentTarget1 = target1;
+    this.currentTarget2 = target2;
 
     const targets = [target1, target2] as const;
     for (let voice = 0; voice < 2; voice += 1) {
-      const active = voice < voiceCount;
-      const target = targets[voice]!;
-      const changed = active && (
-        oldVoiceCount <= voice ||
-        Math.abs((voice === 0 ? oldTarget1 : oldTarget2) - target) >= 0.01
-      );
-      if (!changed) continue;
+      if (!(voice === 0 ? firstChanged : secondChanged)) continue;
       const node = this.voiceNodes[voice]!;
+      const target = targets[voice]!;
       const voiceOutputTime = (message.frame as number) / this.context.sampleRate + node.latencySeconds;
       try {
         void (this.officialActive

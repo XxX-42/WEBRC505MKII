@@ -41,6 +41,12 @@ export function unavailableFxPlaySlot(slot: string, state: string, reason: strin
   return createSlot(slot, '--', 'UNKNOWN', state, reason);
 }
 
+export function previewFxPlaySlot(slot: string, type: string, active: boolean): FxPlaySlot {
+  const empty = !type || type === 'NONE';
+  return { ...createSlot(slot, empty ? 'EMPTY' : type.replace(/^DSP (?=[LBH]PF$)/, ''), !empty && active ? 'ON' : 'OFF', 'PREVIEW'),
+    confirmed: false };
+}
+
 export function nativeFxPlaySlot(slot: string, readback: NativeFxReadback): FxPlaySlot {
   return readback.disabled || readback.activeLabel === '—'
     ? unavailableFxPlaySlot(slot, readback.state, readback.reason)

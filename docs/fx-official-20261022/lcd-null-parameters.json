@@ -1,0 +1,108 @@
+{
+  "evidence": "Declared capability audit. Null means no matching admitted parameter key in the Browser registry or Native schema. PCM results are reported separately.",
+  "slotParameters": [
+    {
+      "effect": "RING.MOD",
+      "manualPage": 35,
+      "key": "mode",
+      "browser": null,
+      "native": null
+    },
+    {
+      "effect": "G2B",
+      "manualPage": 35,
+      "key": "mode",
+      "browser": null,
+      "native": null
+    },
+    {
+      "effect": "AUTO RIFF",
+      "manualPage": 36,
+      "key": "phrase",
+      "browser": null,
+      "native": null
+    },
+    {
+      "effect": "SLOW GEAR",
+      "manualPage": 36,
+      "key": "mode",
+      "browser": null,
+      "native": null
+    },
+    {
+      "effect": "TRANSPOSE",
+      "manualPage": 36,
+      "key": "mode",
+      "browser": null,
+      "native": null
+    },
+    {
+      "effect": "PITCH BEND",
+      "manualPage": 36,
+      "key": "mode",
+      "browser": null,
+      "native": null
+    },
+    {
+      "effect": "ROBOT",
+      "manualPage": 36,
+      "key": "mode",
+      "browser": null,
+      "native": null
+    },
+    {
+      "effect": "VOCODER",
+      "manualPage": 37,
+      "key": "carrier_thru",
+      "browser": null,
+      "native": null
+    },
+    {
+      "effect": "OCTAVE",
+      "manualPage": 39,
+      "key": "mode",
+      "browser": null,
+      "native": null
+    },
+    {
+      "effect": "PATTERN SLICER",
+      "manualPage": 40,
+      "key": "pattern",
+      "browser": null,
+      "native": null
+    },
+    {
+      "effect": "BEAT SCATTER",
+      "manualPage": 43,
+      "key": "type",
+      "browser": null,
+      "native": null
+    }
+  ],
+  "masterParameters": [
+    {
+      "effect": "MASTER FX",
+      "manualPage": 13,
+      "key": "comp",
+      "browser": null,
+      "native": null,
+      "note": "No dedicated MASTER FX parameter binding in the Classic LCD."
+    },
+    {
+      "effect": "MASTER FX",
+      "manualPage": 13,
+      "key": "reverb",
+      "browser": null,
+      "native": null,
+      "note": "No dedicated MASTER FX parameter binding in the Classic LCD."
+    },
+    {
+      "effect": "MASTER FX",
+      "manualPage": 13,
+      "key": "insert",
+      "browser": null,
+      "native": null,
+      "note": "No dedicated MASTER FX parameter binding in the Classic LCD."
+    }
+  ]
+}

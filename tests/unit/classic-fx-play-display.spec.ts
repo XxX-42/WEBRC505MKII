@@ -5,8 +5,8 @@ import { nextTick, reactive, ref } from 'vue';
 const fixture = vi.hoisted(() => ({ engine: null as any, memory: null as any }));
 vi.mock('../../src/audio/AudioEngine', () => ({ AudioEngine: { getInstance: () => fixture.engine } }));
 vi.mock('../../src/composables/useRc505Memory', () => ({ useRc505Memory: () => fixture.memory }));
-vi.mock('../../src/composables/useFxPanelState', () => ({ useFxPanelState: () => ({}) }));
-vi.mock('../../src/composables/useTrackFxTargetState', () => ({ useTrackFxTargetState: () => ({}) }));
+vi.mock('../../src/composables/useFxPanelState', () => ({ useFxPanelState: () => ({ slots: ref([]), activeSlot: ref('A') }) }));
+vi.mock('../../src/composables/useTrackFxTargetState', () => ({ useTrackFxTargetState: () => ({ activeFx: ref(null) }) }));
 vi.mock('../../src/composables/useDeviceScreenEditor', () => ({ useDeviceScreenEditor: () => ({
   active: ref(true), status: ref('EDITING'), fields: ref([]), pageIndex: ref(0), pageCount: ref(1),
   pageTitle: ref('FX EDIT'), selectedFieldIndex: ref(0), selectField: vi.fn(), stepPage: vi.fn(), enter: vi.fn(),
@@ -75,7 +75,8 @@ describe('Classic FX Play component', () => {
     expect(slots().every(slot => slot.attributes('data-confirmed') === 'true')).toBe(true);
     expect(center.get('[data-fx-memory-number]').text()).toBe('23');
     expect(center.get('[data-fx-memory-name]').text()).toBe('Session 23');
-    expect(center.get('[data-fx-tempo]').text()).toBe('♩=137.5');
+    expect(center.get('[data-fx-tempo]').text()).toBe('=137.5');
+    expect(center.get('[data-fx-tempo] svg[data-lcd-glyph="tempo-note"]').exists()).toBe(true);
     expect(center.find('.lcd-row.top').exists()).toBe(false);
     expect(center.find('.lcd-name').exists()).toBe(false);
     expect(center.find('.lcd-status').exists()).toBe(false);
@@ -130,7 +131,8 @@ describe('Classic FX Play component', () => {
     expect(center.findComponent({ name: 'LcdFieldGrid' }).exists()).toBe(true);
     await center.get('[data-panel-control="exit"]').trigger('click');
     expect(center.get('[data-fx-memory-name]').text()).toBe('Session 23');
-    expect(center.get('[data-fx-tempo]').text()).toBe('♩=137.5');
+    expect(center.get('[data-fx-tempo]').text()).toBe('=137.5');
+    expect(center.get('[data-fx-tempo] svg[data-lcd-glyph="tempo-note"]').exists()).toBe(true);
     expect(fixture.engine).toBe(originalEngine);
     fixture.memory.state.available = false; await nextTick();
     expect(center.get('[data-fx-knob-label="1"]').text()).toBe('');
@@ -178,7 +180,9 @@ describe('Classic FX Play component', () => {
     expect(group.findAll('[data-mixer-channel]').map(channel => channel.attributes('data-mixer-channel'))).toEqual(['TRACK1', 'TRACK2', 'TRACK3', 'TRACK4']);
     expect(group.findAll('.lcd-mixer-gain').map(gain => gain.text())).toEqual(['20', '40', '60', '80']);
     expect(group.findAll('[data-meter-available]').map(meter => meter.attributes('data-meter-available'))).toEqual(['true', 'false', 'false', 'false']);
-    expect(group.get('[data-meter-available="true"] span').attributes('style')).toContain('25%');
+    const meterSegments = group.findAll('svg [data-meter-available="true"] rect');
+    expect(meterSegments).toHaveLength(7);
+    expect(meterSegments.map(segment => (segment.element as SVGElement).style.opacity)).toEqual(['1', '0.75', '0', '0', '0', '0', '0']);
     center.findAllComponents({ name: 'HardwareKnob' })[2]!.vm.$emit('rotate', 1); await flushPromises();
     expect(fixture.engine.setMixerLevel).toHaveBeenCalledWith(3, 61);
     expect(group.findAll('.lcd-mixer-gain')[2]!.text()).toBe('61');
@@ -224,11 +228,10 @@ describe('Classic FX Play component', () => {
     expect(fixture.memory.load).toHaveBeenCalledWith(24);
   });
 
-  it('shows a concise Browser startup hint and preserves the diagnostic title', async () => {
+  it('keeps routine Browser startup text outside the Play LCD', async () => {
     fixture.engine.getUiStatus = () => ({ mode: 'browser', ready: false, engineRunning: false, message: 'BROWSER AUDIO NOT INITIALIZED', lastError: '' });
-    const center = await render(0); const status = center.get('.play-feedback');
-    expect(status.text()).toBe('AUDIO OFF');
-    expect(status.attributes('title')).toBe('BROWSER AUDIO NOT INITIALIZED');
+    const center = await render(0);
+    expect(center.find('.play-feedback').exists()).toBe(false);
   });
 
   it('changes encoder gesture context when the Native host identity changes', async () => {

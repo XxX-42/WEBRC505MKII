@@ -19,11 +19,12 @@ export const RC505_PLAY_SCREENS: ReadonlyArray<{ id: Rc505PlayScreenId; label: s
   { id: 'track-fx', label: 'TRACK FX' },
 ];
 
-export type Rc505MixerPageId = 'inputs' | 'tracks' | 'outputs' | 'master';
+export type Rc505MixerPageId = 'inputs' | 'tracks' | 'track-five' | 'outputs' | 'master';
 
 export const RC505_MIXER_PAGES: ReadonlyArray<{ id: Rc505MixerPageId; label: string; channels: readonly string[] }> = [
   { id: 'inputs', label: 'INPUT MIXER', channels: ['MIC1', 'MIC2', 'INST1', 'INST2'] },
   { id: 'tracks', label: 'TRACK MIXER', channels: ['TRACK1', 'TRACK2', 'TRACK3', 'TRACK4'] },
+  { id: 'track-five', label: 'TRACK MIXER', channels: ['TRACK5'] },
   { id: 'outputs', label: 'OUTPUT MIXER', channels: ['MAIN', 'SUB1', 'SUB2', 'LOOP'] },
   { id: 'master', label: 'MASTER MIXER', channels: ['RHYTHM', 'PHONES', 'MASTER'] },
 ];
@@ -88,6 +89,8 @@ export type Rc505DisplayAction =
   | { type: 'EXIT' }
   | { type: 'OPEN_ROOT'; root: Rc505DisplayRoot }
   | { type: 'OPEN_EDITOR'; target: Rc505DisplayEditorTarget; category: string }
+  | { type: 'RHYTHM_EDIT' }
+  | { type: 'TRACK_EDIT'; sameTrack: boolean }
   | { type: 'ENCODER_ROTATE'; encoderIndex: number; delta: number }
   | { type: 'ENCODER_PRESS'; encoderIndex: number }
   | { type: 'ENCODER_PRESS_ROTATE'; encoderIndex: number; delta: number }

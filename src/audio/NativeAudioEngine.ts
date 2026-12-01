@@ -27,6 +27,7 @@ import {
   NATIVE_CATALOG_EMPTY_LABEL,
   NATIVE_CATALOG_FX_LABELS,
   NATIVE_FX_SLOT_IDS,
+  canonicalNativeCatalogParameters,
   nativeCatalogEffectId,
   nativeCatalogFxOptions,
   nativeCatalogMacroParameters,
@@ -2618,7 +2619,7 @@ export class NativeAudioEngine {
   public setCatalogFxParameters(path: NativeFxPath, slotIndex: number, parameters: Record<string, number>, trackId = 0) {
     const state = this.nativeCatalogStates(path, trackId)[slotIndex];
     if (!state || !this.isValidCatalogParameters(parameters) || !this.areOfficialCatalogParametersSupported(state.type, path, trackId, parameters, slotIndex)) return;
-    state.parameters = { ...parameters };
+    state.parameters = { ...canonicalNativeCatalogParameters(state.type, parameters) };
     this.nativeCatalogFxUnknownParameterSlots.delete(this.nativeCatalogSlotKey(path, NATIVE_FX_SLOT_IDS[slotIndex]!, trackId));
     this.nativeCatalogSlotEdited(path, slotIndex, trackId);
   }
@@ -2816,13 +2817,14 @@ export class NativeAudioEngine {
   private nativeCatalogParameters(path: NativeFxPath, slotIndex: number, trackId: number, overrides?: Record<string, number>): Record<string, number> {
     const state = this.nativeCatalogStates(path, trackId)[slotIndex]!;
     const key = this.nativeCatalogSlotKey(path, NATIVE_FX_SLOT_IDS[slotIndex]!, trackId);
-    if (this.nativeCatalogFxUnknownParameterSlots?.has(key)) return { ...(overrides ?? {}) };
+    const authored = canonicalNativeCatalogParameters(state.type, overrides ?? state.parameters);
+    if (this.nativeCatalogFxUnknownParameterSlots?.has(key)) return overrides ? { ...authored } : {};
     if (this.nativeCatalogFxHydratedSlots?.has(key)) {
-      return { ...state.parameters, ...(overrides ?? {}) };
+      return { ...canonicalNativeCatalogParameters(state.type, state.parameters), ...authored };
     }
     const parameters = state.type === 'STEP SLICER'
-      ? { ...this.nativeStepSlicerBridgeParameters(path, slotIndex, trackId), ...(overrides ?? state.parameters) }
-      : state.type ? { ...nativeCatalogMacroParameters(state.type, state.value), ...(overrides ?? state.parameters) } : {};
+      ? { ...this.nativeStepSlicerBridgeParameters(path, slotIndex, trackId), ...authored }
+      : state.type ? { ...nativeCatalogMacroParameters(state.type, state.value), ...authored } : {};
     if (Object.keys(parameters).some(key => key.startsWith('official_'))) {
       const effectId = nativeCatalogEffectId(state.type);
       const advertised = this.latestStatus?.nativeFx?.catalogEffectAvailability?.find(entry => entry.effectId === effectId)?.officialParameters;
@@ -3502,7 +3504,16 @@ export class NativeAudioEngine {
 
   /** Confirm the complete host snapshot, including callback-applied revision and authored parameters. */
   private reconcileNativeCatalogRuntime(runtime: NativeCatalogFxSlotRuntime) {
-    const reported = this.updateNativeCatalogTelemetry(runtime);
+    const reported = this.nativeCatalogSlotFromStatus(runtime.path, runtime.slot, runtime.trackId);
+    const requestedRevision = runtime.requestedRevision;
+    const reportedRevision = reported?.requestedRevision;
+    if ((runtime.pendingApply || runtime.acknowledged) && requestedRevision != null && reportedRevision != null &&
+        Number.isSafeInteger(requestedRevision) && Number.isSafeInteger(reportedRevision) && reportedRevision < requestedRevision) {
+      // A status poll can finish after the write response it predates.
+      // Keep waiting for, or keep, the already observed newer revision.
+      return;
+    }
+    this.updateNativeCatalogTelemetry(runtime, reported);
     runtime.acknowledged = false;
     runtime.pendingApply = false;
     if (runtime.outcomeUnknown) {
@@ -3550,15 +3561,14 @@ export class NativeAudioEngine {
     }
   }
 
-  private updateNativeCatalogTelemetry(runtime: NativeCatalogFxSlotRuntime) {
-    const reported = this.nativeCatalogSlotFromStatus(runtime.path, runtime.slot, runtime.trackId);
+  private updateNativeCatalogTelemetry(runtime: NativeCatalogFxSlotRuntime,
+    reported = this.nativeCatalogSlotFromStatus(runtime.path, runtime.slot, runtime.trackId)) {
     runtime.acknowledgedEffectId = reported?.effectId || null;
     runtime.appliedBypassed = reported?.appliedBypassed ?? null;
     runtime.prepared = reported?.prepared ?? null;
     runtime.processingFaulted = reported?.processingFaulted === true;
     runtime.controlFaulted = reported?.controlFaulted === true;
     runtime.appliedRevision = reported?.appliedRevision ?? null;
-    return reported;
   }
 
   private async refreshStatus() {

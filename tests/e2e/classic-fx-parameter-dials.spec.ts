@@ -7,6 +7,125 @@ const encoder = (page: Page, index: number): Locator => page.locator(`[data-pane
 const nextPage = (page: Page): Locator => page.getByRole('button', { name: 'Next display page', exact: true });
 const exit = (page: Page): Locator => page.getByRole('button', { name: 'Exit current page', exact: true });
 
+test('FX preview before START AUDIO edits the same LCD fields and discards the draft at startup', async ({ page }, info) => {
+  await page.addInitScript(() => {
+    const counters = { microphone: 0, namedWrites: 0 };
+    Object.defineProperty(window, '__previewFxIo', { value: counters });
+    const microphone = navigator.mediaDevices.getUserMedia.bind(navigator.mediaDevices);
+    navigator.mediaDevices.getUserMedia = constraints => {
+      counters.microphone++;
+      return microphone(constraints);
+    };
+    const post = MessagePort.prototype.postMessage;
+    MessagePort.prototype.postMessage = function (message, ...args: unknown[]) {
+      if (message?.type === 'configure' && Object.keys(message.parameters ?? {}).some(key => key.startsWith('official_'))) {
+        counters.namedWrites++;
+      }
+      return Reflect.apply(post, this, [message, ...args]);
+    };
+  });
+  await page.setViewportSize({ width: 1920, height: 1080 });
+  await page.goto('/?audio=browser&ui=classic');
+  const start = page.getByTestId('start-audio');
+  await expect(start).toHaveText('START AUDIO');
+  const localFx = () => page.evaluate(() => localStorage.getItem('webrc505_top_panel'));
+  const savedFx = await localFx();
+  const screen = lcdScreen(page);
+  await page.getByTestId('input-fx-edit-button').click();
+  for (let index = 0; index < 3; index++) await encoder(page, 1).press('ArrowUp');
+  await expect(screen.locator('[data-field-key="type"]')).toContainText('LPF');
+  await expect.poll(async () => (await dialSnapshot(screen)).map(field => field.key)).toEqual([
+    'type', 'input-official_rate', 'input-official_depth', 'input-official_resonance',
+  ]);
+  await expect(encoder(page, 4)).toHaveAttribute('aria-valuenow', '50');
+  await encoder(page, 4).press('ArrowUp');
+  await expect(encoder(page, 4)).toHaveAttribute('aria-valuenow', '51');
+  await screen.screenshot({ path: info.outputPath('lpf-before-start-audio.png') });
+  const inputSlot = page.getByTestId('input-fx-slot-a');
+  await inputSlot.click();
+  await expect(inputSlot).toHaveAttribute('data-led-on', 'true');
+  await nextPage(page).click();
+  await expect(screen.locator('[data-field-key="input-official_cutoff"]')).toBeVisible();
+  await expect(encoder(page, 1)).toHaveAttribute('aria-valuenow', '50');
+  await encoder(page, 1).press('ArrowDown');
+  await expect(encoder(page, 1)).toHaveAttribute('aria-valuenow', '49');
+  await exit(page).click();
+  await page.getByTestId('track-fx-edit-button').click();
+  await selectLcdEnum(page, 'type', 'LPF');
+  await expect(encoder(page, 4)).toHaveAttribute('aria-valuenow', '50');
+  await encoder(page, 4).press('ArrowDown');
+  await expect(encoder(page, 4)).toHaveAttribute('aria-valuenow', '49');
+  await exit(page).click();
+  await page.getByTestId('input-fx-edit-button').click();
+  await expect(encoder(page, 4)).toHaveAttribute('aria-valuenow', '51');
+  expect(await localFx()).toBe(savedFx);
+  expect(await page.evaluate(() => Reflect.get(window, '__previewFxIo'))).toEqual({ microphone: 0, namedWrites: 0 });
+
+  await startBrowserAudio(page);
+  await expect(page.getByTestId('rc505-physical-face')).not.toHaveAttribute('data-preview', 'true');
+  await expect(inputSlot).toHaveAttribute('data-led-on', 'false');
+  await expect(screen.locator('[data-field-key="type"]')).toContainText('FILTER');
+  await expect(screen.locator('[data-field-key="input-official_resonance"]')).toHaveCount(0);
+});
+
+test('LPF follows the pictured four-column order and the resonance encoder writes to the worklet slot', async ({ page }) => {
+  await page.addInitScript(() => {
+    const output: number[] = [];
+    Object.defineProperty(window, '__fxResonanceWrites', { value: output });
+    const post = MessagePort.prototype.postMessage;
+    MessagePort.prototype.postMessage = function (message, ...args: unknown[]) {
+      const value = message?.type === 'configure' ? message.parameters?.official_resonance : undefined;
+      if (typeof value === 'number') output.push(value);
+      return Reflect.apply(post, this, [message, ...args]);
+    };
+  });
+  await page.setViewportSize({ width: 1920, height: 1080 });
+  await page.goto('/?audio=browser&ui=classic');
+  await startBrowserAudio(page);
+  const screen = await openClassicFxEditor(page, 'input');
+  await selectLcdEnum(page, 'type', 'LPF');
+  await expect.poll(async () => (await dialSnapshot(screen)).map(field => field.key)).toEqual([
+    'type', 'input-official_rate', 'input-official_depth', 'input-official_resonance',
+  ]);
+  const resonance = encoder(page, 4);
+  await expect(resonance).toHaveAttribute('aria-valuenow', '50');
+  await resonance.press('ArrowUp');
+  await expect(resonance).toHaveAttribute('aria-valuenow', '51');
+  const saved = await page.evaluate(() => JSON.parse(localStorage.getItem('webrc505_top_panel') || '{}')
+    .inputSlots?.[0]?.namedParametersByType?.['DSP LPF']?.official_resonance);
+  expect(saved).toBe(51);
+  await expect.poll(() => page.evaluate(() => Reflect.get(window, '__fxResonanceWrites'))).toContain(51);
+});
+
+test('STEP SLICER changes the selected step without overwriting other levels', async ({ page }) => {
+  await page.addInitScript(() => {
+    const writes: Record<string, number>[] = [];
+    Object.defineProperty(window, '__stepSlicerWrites', { value: writes });
+    const post = MessagePort.prototype.postMessage;
+    MessagePort.prototype.postMessage = function (message, ...args: unknown[]) {
+      const parameters = message?.type === 'configure' ? message.parameters : undefined;
+      if (parameters && Object.hasOwn(parameters, 'official_step_level_2')) writes.push(parameters);
+      return Reflect.apply(post, this, [message, ...args]);
+    };
+  });
+  await page.setViewportSize({ width: 1920, height: 1080 });
+  await page.goto('/?audio=browser&ui=classic');
+  await startBrowserAudio(page);
+  const screen = await openClassicFxEditor(page, 'input');
+  await selectLcdEnum(page, 'type', 'STEP SLICER');
+  await nextPage(page).click();
+  await expect(screen.locator('[data-field-key="input-official_step_level_1"]')).toBeVisible();
+  await encoder(page, 1).press('ArrowUp');
+  await expect(encoder(page, 1)).toHaveAttribute('aria-valuenow', '2');
+  await expect(screen.locator('[data-field-key="input-official_step_level_2"]')).toBeVisible();
+  await expect(encoder(page, 2)).toHaveAttribute('aria-valuenow', '100');
+  await encoder(page, 2).press('ArrowDown');
+  await expect(encoder(page, 2)).toHaveAttribute('aria-valuenow', '99');
+  await expect.poll(() => page.evaluate(() => Reflect.get(window, '__stepSlicerWrites').at(-1)?.official_step_level_2)).toBe(99);
+  await encoder(page, 1).press('ArrowDown');
+  await expect(encoder(page, 2)).toHaveAttribute('aria-valuenow', '100');
+});
+
 async function openPreampParameters(page: Page): Promise<Locator> {
   await page.goto('/?audio=browser&ui=classic');
   await startBrowserAudio(page);
@@ -138,6 +257,7 @@ test('PLAY FX and MIXER remain their existing layouts', async ({ page }) => {
       const channel = channels.nth(column);
       await expect(channel).toHaveAttribute('data-mixer-channel', mixer.channels[column]!);
       await expect(channel).toHaveAttribute('data-mixer-encoder', String(column + 1));
+      await expect(channel.locator('svg.lcd-mixer-strip')).toBeVisible();
       await expect(channel.locator('.lcd-mixer-fader')).toHaveCount(1);
       const meter = channel.locator('.lcd-mixer-meter');
       await expect(meter).toHaveCount(1);
@@ -147,7 +267,7 @@ test('PLAY FX and MIXER remain their existing layouts', async ({ page }) => {
     }
     if (index + 1 < RC505_MIXER_PAGES.length) await nextPage(page).click();
   }
-  expect(RC505_MIXER_PAGES.map((item) => item.id)).toEqual(['inputs', 'tracks', 'outputs', 'master']);
+  expect(RC505_MIXER_PAGES.map((item) => item.id)).toEqual(['inputs', 'tracks', 'track-five', 'outputs', 'master']);
   expect(RC505_MIXER_PAGES[1]!.channels).toEqual(['TRACK1', 'TRACK2', 'TRACK3', 'TRACK4']);
   await exit(page).click();
 });
@@ -181,8 +301,14 @@ for (const root of ['menu', 'loop'] as const) {
       for (let i = 0; i < expected.length; i += 1) {
         const item = expected[i]!;
         const control = encoder(page, i + 1);
-        await expect(rows.nth(i)).toContainText(item.label);
+        const groupedFx = root === 'loop' && pageIndex === 1 && i < 2;
+        await expect(rows.nth(i).locator('.lcd-root-label')).toHaveText(groupedFx ? item.label.split(' ')[0]! : item.label);
+        if (groupedFx) {
+          await expect(rows.nth(i)).toHaveAttribute('aria-label', new RegExp(item.label));
+          await expect(rootGrid.locator('.lcd-loop-fx-caption')).toHaveText('FX');
+        }
         await expect(rows.nth(i)).toHaveAttribute('data-root-item', item.id);
+        await expect(rows.nth(i).locator('svg.lcd-root-symbol')).toHaveAttribute('data-lcd-icon', item.id);
         await expect(rows.nth(i)).toHaveAttribute('data-root-encoder', String(i + 1));
         await expect(control).toHaveAttribute('aria-label', `${item.label} screen control`);
         if (item.reason) {
@@ -209,6 +335,7 @@ test('long enum values keep their full accessible detail inside the compact LCD'
   await page.goto('/?audio=browser&ui=classic');
   await startBrowserAudio(page);
   await page.getByTestId('rhythm-edit-button').click();
+  await selectLcdEnum(page, 'genre', 'USER');
   await selectLcdEnum(page, 'pattern', '240');
   const field = await findLcdField(page, 'pattern');
   const input = field.getByTestId('lcd-field-pattern');

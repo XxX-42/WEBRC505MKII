@@ -11,7 +11,11 @@ function dispatchPointer(type: string, values: Record<string, unknown>) {
 function shown(wrapper: ReturnType<typeof mount>, value: number, angle: number) {
   expect(wrapper.attributes('aria-valuenow')).toBe(String(value));
   expect(wrapper.attributes('aria-valuetext')).toContain(String(value));
-  expect(wrapper.get('.knob-cap').attributes('style')).toContain(`rotate(${angle}deg)`);
+  if (wrapper.classes().includes('has-endless-visual')) {
+    expect(wrapper.get('.knob-grip').attributes('data-angle')).toBe(String(angle));
+  } else {
+    expect(wrapper.get('.knob-cap').attributes('style')).toContain(`rotate(${angle}deg)`);
+  }
 }
 
 describe('relative encoder confirmed readback', () => {
@@ -44,6 +48,41 @@ describe('relative encoder confirmed readback', () => {
     dispatchPointer('pointermove', { pointerId: 1, pointerType: 'mouse', clientX: 0, clientY: -20 });
     expect(wrapper.emitted('cancel')?.[0]?.[0]).toBe('context-change');
     expect(wrapper.emitted('pressRotate')).toHaveLength(1);
+    wrapper.unmount();
+  });
+  it('rotates an opt-in endless cap continuously while retaining confirmed bounded readback', async () => {
+    const wrapper = mount(HardwareKnob, { props: { modelValue: 100, min: 0, max: 100, interactionMode: 'relative', endlessVisual: true, pushable: true } });
+    expect(wrapper.classes()).toContain('has-endless-visual');
+    const grip = wrapper.get('.knob-grip');
+    const top = () => grip.findAll('path').at(-1)!.attributes('d');
+    const originalProfile = top();
+    expect(originalProfile.split('L')).toHaveLength(30 * 4);
+    await wrapper.trigger('pointerdown', { pointerId: 3, pointerType: 'mouse', button: 0, isPrimary: true, clientX: 0, clientY: 0 });
+    dispatchPointer('pointermove', { pointerId: 3, clientX: 0, clientY: -10 });
+    await nextTick(); shown(wrapper, 100, 13.5);
+    const turnedProfile = top();
+    expect(turnedProfile).not.toBe(originalProfile);
+    expect(wrapper.emitted('rotate')?.map(([delta]) => delta)).toEqual([1]);
+    dispatchPointer('pointermove', { pointerId: 3, clientX: 0, clientY: -11 });
+    await nextTick(); shown(wrapper, 100, 15.75);
+    expect(top()).not.toBe(turnedProfile);
+    dispatchPointer('pointerup', { pointerId: 3 });
+    await wrapper.trigger('keydown', { key: 'ArrowUp' });
+    shown(wrapper, 100, 24.75);
+    await wrapper.setProps({ modelValue: 20 });
+    shown(wrapper, 20, 24.75);
+    wrapper.unmount();
+  });
+  it('preserves endless rotation for press-rotate and cancels on context changes', async () => {
+    const wrapper = mount(HardwareKnob, { props: { modelValue: 50, interactionMode: 'relative', endlessVisual: true, pushable: true, interactionContextKey: 'one' } });
+    await wrapper.trigger('pointerdown', { pointerId: 4, pointerType: 'mouse', button: 0, isPrimary: true, clientX: 0, clientY: 0, shiftKey: true });
+    dispatchPointer('pointermove', { pointerId: 4, clientX: 0, clientY: -8, shiftKey: true });
+    await nextTick(); shown(wrapper, 50, 9);
+    expect(wrapper.emitted('pressRotate')?.map(([delta]) => delta)).toEqual([1]);
+    await wrapper.setProps({ interactionContextKey: 'two' });
+    expect(wrapper.emitted('cancel')?.[0]?.[0]).toBe('context-change');
+    dispatchPointer('pointermove', { pointerId: 4, clientX: 0, clientY: -40 });
+    await nextTick(); shown(wrapper, 50, 9);
     wrapper.unmount();
   });
   it('preserves local drag preview in value mode', async () => {

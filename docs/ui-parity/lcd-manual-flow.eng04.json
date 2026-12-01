@@ -1,0 +1,1324 @@
+{
+  "source": {
+    "url": "https://static.roland.com/assets/media/pdf/RC-505mk2_eng04_W.pdf",
+    "sha256": "06551335e2db7d092a6ae78822020f477aa55addb36b2df6cb865654a603b9bc",
+    "resolution": [
+      128,
+      64
+    ],
+    "imageCount": 34,
+    "placementCount": 42
+  },
+  "states": [
+    {
+      "id": "216",
+      "group": "Play",
+      "title": "MEMORY NUMBER",
+      "screen": "memory-number",
+      "status": "partial",
+      "notes": "Actual current number/name and tempo. Physical lock/pedal indicators are unmodeled.",
+      "occurrences": [
+        {
+          "page": 8,
+          "rect": [
+            37.85,
+            267.89,
+            120.06,
+            308.99
+          ]
+        },
+        {
+          "page": 8,
+          "rect": [
+            37.85,
+            117.54,
+            139.9,
+            168.56
+          ]
+        }
+      ]
+    },
+    {
+      "id": "298",
+      "group": "Play",
+      "title": "MEMORY NUMBER · memory selection example",
+      "screen": "memory-number",
+      "status": "partial",
+      "notes": "A context example of the same screen. Knob 1 selects Memory; indicators vary.",
+      "occurrences": [
+        {
+          "page": 9,
+          "rect": [
+            57.69,
+            308.31,
+            159.74,
+            359.33
+          ]
+        }
+      ]
+    },
+    {
+      "id": "220",
+      "group": "Play",
+      "title": "TRACK STATUS",
+      "screen": "track-status",
+      "status": "implemented",
+      "notes": "Five active/stopped/empty/state glyphs.",
+      "occurrences": [
+        {
+          "page": 8,
+          "rect": [
+            37.85,
+            354.68,
+            120.06,
+            395.78
+          ]
+        }
+      ]
+    },
+    {
+      "id": "272",
+      "group": "Play",
+      "title": "LOOP TRACKS",
+      "screen": "loop-tracks",
+      "status": "implemented",
+      "notes": "Includes actual in-glyph playback progress and explicit unknown progress.",
+      "occurrences": [
+        {
+          "page": 8,
+          "rect": [
+            216.43,
+            277.7,
+            298.64,
+            318.8
+          ]
+        }
+      ]
+    },
+    {
+      "id": "276",
+      "group": "Play",
+      "title": "LOOP STATUS",
+      "screen": "loop-status",
+      "status": "partial",
+      "notes": "Current track state and text represented; hardware-only indicators pending.",
+      "occurrences": [
+        {
+          "page": 8,
+          "rect": [
+            216.43,
+            364.5,
+            298.64,
+            405.6
+          ]
+        }
+      ]
+    },
+    {
+      "id": "280",
+      "group": "Play",
+      "title": "LOOP LEVEL",
+      "screen": "loop-level",
+      "status": "partial",
+      "notes": "Browser draws independent L/R peaks from the existing post-fader analysers. Native retains its aggregate reading when supplied. Hardware meter scale and peak behaviour remain unverified.",
+      "occurrences": [
+        {
+          "page": 8,
+          "rect": [
+            216.43,
+            451.3,
+            298.64,
+            492.4
+          ]
+        }
+      ]
+    },
+    {
+      "id": "284",
+      "group": "Play",
+      "title": "INPUT FX",
+      "screen": "input-fx",
+      "status": "partial",
+      "notes": "Four effect cells with confirmed on/off. Exact label and bank display not entirely mapped.",
+      "occurrences": [
+        {
+          "page": 8,
+          "rect": [
+            395.02,
+            277.7,
+            477.22,
+            318.8
+          ]
+        }
+      ]
+    },
+    {
+      "id": "224",
+      "group": "Play",
+      "title": "TRACK FX",
+      "screen": "track-fx",
+      "status": "partial",
+      "notes": "Four confirmed effect cells; exact abbreviation table partial.",
+      "occurrences": [
+        {
+          "page": 8,
+          "rect": [
+            395.02,
+            373.29,
+            477.22,
+            414.39
+          ]
+        }
+      ]
+    },
+    {
+      "id": "240",
+      "group": "Mixer",
+      "title": "MIXER · inputs",
+      "screen": "mixer-inputs",
+      "status": "partial",
+      "notes": "Four pictured strips. Per-jack gain/meter/mute provider missing.",
+      "occurrences": [
+        {
+          "page": 8,
+          "rect": [
+            37.85,
+            593.38,
+            139.9,
+            644.41
+          ]
+        }
+      ]
+    },
+    {
+      "id": "252",
+      "group": "Mixer",
+      "title": "MIXER · tracks 1–4",
+      "screen": "mixer-tracks",
+      "status": "partial",
+      "notes": "Track gain and Browser L/R peaks are bound to readback. Native uses its aggregate reading. The separate TRACK5 page is a software extension.",
+      "occurrences": [
+        {
+          "page": 8,
+          "rect": [
+            162.86,
+            593.38,
+            264.91,
+            644.41
+          ]
+        }
+      ]
+    },
+    {
+      "id": "244",
+      "group": "Mixer",
+      "title": "MIXER · outputs",
+      "screen": "mixer-outputs",
+      "status": "partial",
+      "notes": "MAIN binding exists. Physical SUB/LOOP output meters and gains unavailable.",
+      "occurrences": [
+        {
+          "page": 8,
+          "rect": [
+            287.8,
+            593.38,
+            389.84,
+            644.41
+          ]
+        }
+      ]
+    },
+    {
+      "id": "248",
+      "group": "Mixer",
+      "title": "MIXER · master",
+      "screen": "mixer-master",
+      "status": "partial",
+      "notes": "RHYTHM and MASTER bindings exist; physical PHONES gain and stereo meters absent.",
+      "occurrences": [
+        {
+          "page": 8,
+          "rect": [
+            412.52,
+            593.38,
+            514.57,
+            644.41
+          ]
+        }
+      ]
+    },
+    {
+      "id": "355",
+      "group": "Rhythm / tempo",
+      "title": "TEMPO prompt",
+      "screen": "tempo",
+      "status": "partial",
+      "notes": "TAP opens; knob 4 edits integer/decimal. Hardware lock/pedal context and exact return timer unverified.",
+      "occurrences": [
+        {
+          "page": 11,
+          "rect": [
+            325.48,
+            373.89,
+            427.53,
+            424.92
+          ]
+        }
+      ]
+    },
+    {
+      "id": "424",
+      "group": "Rhythm / tempo",
+      "title": "RHYTHM · pattern",
+      "screen": "editor-rhythm:1",
+      "status": "partial",
+      "notes": "Four controls mapped. Values depend on the current kit/pattern.",
+      "occurrences": [
+        {
+          "page": 15,
+          "rect": [
+            57.69,
+            261.64,
+            159.74,
+            312.67
+          ]
+        }
+      ]
+    },
+    {
+      "id": "428",
+      "group": "Rhythm / tempo",
+      "title": "RHYTHM · beat / triggers",
+      "screen": "editor-rhythm:2",
+      "status": "partial",
+      "notes": "The pictured editor positions are present. Only BEAT has live readback here; START TRIG, STOP TRIG and INTRO REC are disabled.",
+      "occurrences": [
+        {
+          "page": 15,
+          "rect": [
+            57.69,
+            359.96,
+            159.74,
+            410.98
+          ]
+        },
+        {
+          "page": 15,
+          "rect": [
+            325.57,
+            253.73,
+            427.61,
+            304.75
+          ]
+        }
+      ]
+    },
+    {
+      "id": "367",
+      "group": "Memory",
+      "title": "WRITE · choose WRITE or CLEAR",
+      "screen": "memory-choose",
+      "status": "implemented",
+      "notes": "Dedicated two-choice raster with paired encoders.",
+      "occurrences": [
+        {
+          "page": 12,
+          "rect": [
+            49.19,
+            271.22,
+            151.24,
+            322.24
+          ]
+        },
+        {
+          "page": 12,
+          "rect": [
+            317.06,
+            267.22,
+            419.11,
+            318.24
+          ]
+        }
+      ]
+    },
+    {
+      "id": "371",
+      "group": "Memory",
+      "title": "WRITE · destination",
+      "screen": "memory-write",
+      "status": "implemented",
+      "notes": "Dedicated destination raster, real slot/name, ENTER commits.",
+      "occurrences": [
+        {
+          "page": 12,
+          "rect": [
+            49.19,
+            357.53,
+            151.24,
+            408.55
+          ]
+        }
+      ]
+    },
+    {
+      "id": "375",
+      "group": "Memory",
+      "title": "CLEAR · destination",
+      "screen": "memory-clear",
+      "status": "partial",
+      "notes": "Dedicated selection; names of other slots are unavailable in the existing public state.",
+      "occurrences": [
+        {
+          "page": 12,
+          "rect": [
+            317.06,
+            353.53,
+            419.11,
+            404.55
+          ]
+        }
+      ]
+    },
+    {
+      "id": "384",
+      "group": "Loop / track",
+      "title": "LOOP · first categories",
+      "screen": "loop-root:1",
+      "status": "implemented",
+      "notes": "TRACK / REC / PLAY.",
+      "occurrences": [
+        {
+          "page": 13,
+          "rect": [
+            57.69,
+            257.67,
+            159.74,
+            308.7
+          ]
+        }
+      ]
+    },
+    {
+      "id": "388",
+      "group": "Loop / track",
+      "title": "LOOP · second categories",
+      "screen": "loop-root:2",
+      "status": "implemented",
+      "notes": "INPUT FX / TRACK FX / RHYTHM / NAME with an FX heading shared by first two cells.",
+      "occurrences": [
+        {
+          "page": 13,
+          "rect": [
+            57.69,
+            355.99,
+            159.74,
+            407.01
+          ]
+        }
+      ]
+    },
+    {
+      "id": "392",
+      "group": "Loop / track",
+      "title": "REC · action / quantize / auto rec",
+      "screen": "editor-rec:1",
+      "status": "partial",
+      "notes": "REC ACTION, QUANTIZE and AUTO REC are bound to existing providers. Exact hardware detector/default semantics are unverified.",
+      "occurrences": [
+        {
+          "page": 13,
+          "rect": [
+            57.69,
+            442.3,
+            159.74,
+            493.33
+          ]
+        }
+      ]
+    },
+    {
+      "id": "396",
+      "group": "Loop / track",
+      "title": "REC · bounce",
+      "screen": "editor-rec:2",
+      "status": "partial",
+      "notes": "Bounce controls work where supported. The illustrated five-switch layout uses grouped hardware semantics and is not yet reproduced.",
+      "occurrences": [
+        {
+          "page": 13,
+          "rect": [
+            57.69,
+            540.62,
+            159.74,
+            591.64
+          ]
+        }
+      ]
+    },
+    {
+      "id": "410",
+      "group": "Loop / track",
+      "title": "TRACK · reverse / 1shot / pan / level",
+      "screen": "editor-track:1",
+      "status": "partial",
+      "notes": "Loop controls and readback exist, depending on backend.",
+      "occurrences": [
+        {
+          "page": 14,
+          "rect": [
+            49.19,
+            310.22,
+            151.24,
+            361.25
+          ]
+        }
+      ]
+    },
+    {
+      "id": "414",
+      "group": "Loop / track",
+      "title": "TRACK · start/stop/dub/FX",
+      "screen": "editor-track:2",
+      "status": "partial",
+      "notes": "TRACK paging and LOOP track selection work. Optional START/STOP MODE values are capability-dependent and disabled where unimplemented.",
+      "occurrences": [
+        {
+          "page": 14,
+          "rect": [
+            49.19,
+            440.06,
+            151.24,
+            491.08
+          ]
+        }
+      ]
+    },
+    {
+      "id": "544",
+      "group": "FX",
+      "title": "INPUT FX editor · LPF example",
+      "screen": "editor-input-fx",
+      "status": "partial",
+      "notes": "EDIT, bank hold and slot chord are bridged. First parameter page depends on FX type.",
+      "occurrences": [
+        {
+          "page": 11,
+          "rect": [
+            57.69,
+            347.55,
+            159.74,
+            398.58
+          ]
+        },
+        {
+          "page": 16,
+          "rect": [
+            49.19,
+            286.38,
+            151.24,
+            337.4
+          ]
+        }
+      ]
+    },
+    {
+      "id": "546",
+      "group": "FX",
+      "title": "TRACK FX editor · Beat Scatter example",
+      "screen": "editor-track-fx",
+      "status": "partial",
+      "notes": "EDIT/chord and parameter navigation exist; example-specific control grouping remains partial.",
+      "occurrences": [
+        {
+          "page": 11,
+          "rect": [
+            57.69,
+            599.41,
+            159.74,
+            650.43
+          ]
+        },
+        {
+          "page": 16,
+          "rect": [
+            171.08,
+            286.38,
+            273.13,
+            337.4
+          ]
+        }
+      ]
+    },
+    {
+      "id": "533",
+      "group": "Menu / system",
+      "title": "MENU · INPUT / OUTPUT / MIXER",
+      "screen": "menu-root:1",
+      "status": "implemented",
+      "notes": "Four-position category grid with three documented targets; INPUT is unavailable.",
+      "occurrences": [
+        {
+          "page": 7,
+          "rect": [
+            325.57,
+            450.48,
+            427.61,
+            501.51
+          ]
+        },
+        {
+          "page": 17,
+          "rect": [
+            57.69,
+            217.7,
+            159.74,
+            268.73
+          ]
+        },
+        {
+          "page": 19,
+          "rect": [
+            57.69,
+            386.12,
+            159.74,
+            437.15
+          ]
+        },
+        {
+          "page": 24,
+          "rect": [
+            49.19,
+            216.15,
+            151.24,
+            267.17
+          ]
+        }
+      ]
+    },
+    {
+      "id": "446",
+      "group": "Menu / system",
+      "title": "MENU · SETUP / FACTORY RESET",
+      "screen": "menu-root:3",
+      "status": "partial",
+      "notes": "The category page exists. The manual’s p24 knob 4 for FACTORY RESET does not match software placement; hardware action is disabled.",
+      "occurrences": [
+        {
+          "page": 17,
+          "rect": [
+            57.69,
+            316.02,
+            159.74,
+            367.04
+          ]
+        }
+      ]
+    },
+    {
+      "id": "165",
+      "group": "Menu / system",
+      "title": "INPUT · SETUP / EQ / DYNAMICS",
+      "screen": null,
+      "status": "blocked",
+      "notes": "Physical INPUT category lacks the relevant per-jack provider.",
+      "occurrences": [
+        {
+          "page": 7,
+          "rect": [
+            325.57,
+            529.96,
+            427.61,
+            580.98
+          ]
+        }
+      ]
+    },
+    {
+      "id": "169",
+      "group": "Menu / system",
+      "title": "INPUT: SETUP · phantom power / gain",
+      "screen": null,
+      "status": "blocked",
+      "notes": "No physical phantom/gain provider. Do not issue phantom commands or show example values as live.",
+      "occurrences": [
+        {
+          "page": 7,
+          "rect": [
+            325.57,
+            609.44,
+            427.61,
+            660.46
+          ]
+        }
+      ]
+    },
+    {
+      "id": "450",
+      "group": "Menu / system",
+      "title": "SETUP · contrast / display / indicator / knob mode",
+      "screen": "editor-setup:1",
+      "status": "partial",
+      "notes": "LOOP INDICATOR uses the existing provider; contrast/display-mode/FX knob mode are not mapped as the illustrated page.",
+      "occurrences": [
+        {
+          "page": 17,
+          "rect": [
+            57.69,
+            414.33,
+            159.74,
+            465.36
+          ]
+        }
+      ]
+    },
+    {
+      "id": "454",
+      "group": "Menu / system",
+      "title": "SETUP · auto off / Memory extent",
+      "screen": null,
+      "status": "blocked",
+      "notes": "The illustrated AUTO OFF and Memory extent page is not implemented. Existing software LOOP STATUS COLOR pages are separate, not this node.",
+      "occurrences": [
+        {
+          "page": 17,
+          "rect": [
+            57.69,
+            547.73,
+            159.74,
+            598.76
+          ]
+        }
+      ]
+    },
+    {
+      "id": "472",
+      "group": "Menu / system",
+      "title": "USB · storage / audio / routing",
+      "screen": null,
+      "status": "blocked",
+      "notes": "Physical USB interface unavailable. Owner p19 specifies knob 2 on the USB category page; existing software middle grouping places USB on knob 3.",
+      "occurrences": [
+        {
+          "page": 19,
+          "rect": [
+            57.69,
+            484.44,
+            159.74,
+            535.46
+          ]
+        }
+      ]
+    },
+    {
+      "id": "516",
+      "group": "Menu / system",
+      "title": "FACTORY RESET · scope",
+      "screen": null,
+      "status": "blocked",
+      "notes": "Destructive physical reset unavailable. Owner p24 says knob 4; pictured category placement alone cannot identify that mapping.",
+      "occurrences": [
+        {
+          "page": 24,
+          "rect": [
+            49.19,
+            326.46,
+            151.24,
+            377.48
+          ]
+        }
+      ]
+    }
+  ],
+  "contextNodes": {
+    "play-current": "当前 Play 页",
+    "return-stack": "返回栈／保留打开前的页",
+    "menu-intermediate": "MENU 中间页（无手册截图）",
+    "usb-preparing": "USB PREPARING（文本）",
+    "usb-connecting": "USB CONNECTING（文本）",
+    "factory-executing": "FACTORY EXECUTING（文本）",
+    "write-context": "WRITE 手势的起点（手册未限定）",
+    "factory-category": "显示 FACTORY RESET 的分类页（旋钮映射按 p24 的操作文字）"
+  },
+  "edges": [
+    {
+      "origin": "216",
+      "destination": "220",
+      "control": "PAGE → / ←",
+      "page": 8,
+      "certainty": "unpictured"
+    },
+    {
+      "origin": "220",
+      "destination": "272",
+      "control": "PAGE → / ←",
+      "page": 8,
+      "certainty": "unpictured"
+    },
+    {
+      "origin": "272",
+      "destination": "276",
+      "control": "PAGE → / ←",
+      "page": 8,
+      "certainty": "unpictured"
+    },
+    {
+      "origin": "276",
+      "destination": "280",
+      "control": "PAGE → / ←",
+      "page": 8,
+      "certainty": "unpictured"
+    },
+    {
+      "origin": "280",
+      "destination": "284",
+      "control": "PAGE → / ←",
+      "page": 8,
+      "certainty": "unpictured"
+    },
+    {
+      "origin": "284",
+      "destination": "224",
+      "control": "PAGE → / ←",
+      "page": 8,
+      "certainty": "unpictured"
+    },
+    {
+      "origin": "216",
+      "destination": "298",
+      "control": "旋钮 1 转动 · MEMORY",
+      "page": 9,
+      "certainty": "official"
+    },
+    {
+      "origin": "play-current",
+      "destination": "240",
+      "control": "ENTER",
+      "page": 8,
+      "certainty": "official"
+    },
+    {
+      "origin": "240",
+      "destination": "252",
+      "control": "PAGE → / ←",
+      "page": 8,
+      "certainty": "illustrated"
+    },
+    {
+      "origin": "252",
+      "destination": "244",
+      "control": "PAGE → / ←",
+      "page": 8,
+      "certainty": "illustrated"
+    },
+    {
+      "origin": "244",
+      "destination": "248",
+      "control": "PAGE → / ←",
+      "page": 8,
+      "certainty": "illustrated"
+    },
+    {
+      "origin": "240",
+      "destination": "240",
+      "control": "旋钮 1–4 按下 · 输入静音；转动 · 增益",
+      "page": 8,
+      "certainty": "official"
+    },
+    {
+      "origin": "play-current",
+      "destination": "355",
+      "control": "TAP TEMPO",
+      "page": 11,
+      "certainty": "official"
+    },
+    {
+      "origin": "355",
+      "destination": "355",
+      "control": "旋钮 4 转动；按住转动 · 小数",
+      "page": 11,
+      "certainty": "official"
+    },
+    {
+      "origin": "write-context",
+      "destination": "367",
+      "control": "EXIT + ENTER",
+      "page": 12,
+      "certainty": "official"
+    },
+    {
+      "origin": "367",
+      "destination": "371",
+      "control": "按旋钮 1 / 2 · WRITE",
+      "page": 12,
+      "certainty": "official"
+    },
+    {
+      "origin": "367",
+      "destination": "375",
+      "control": "按旋钮 3 / 4 · CLEAR",
+      "page": 12,
+      "certainty": "official"
+    },
+    {
+      "origin": "371",
+      "destination": "371",
+      "control": "转任意旋钮选择 Memory",
+      "page": 12,
+      "certainty": "official"
+    },
+    {
+      "origin": "371",
+      "destination": "play-current",
+      "control": "ENTER 执行／EXIT 取消",
+      "page": 12,
+      "certainty": "official"
+    },
+    {
+      "origin": "375",
+      "destination": "375",
+      "control": "转任意旋钮选择 Memory",
+      "page": 12,
+      "certainty": "official"
+    },
+    {
+      "origin": "375",
+      "destination": "play-current",
+      "control": "ENTER 执行／EXIT 取消",
+      "page": 12,
+      "certainty": "official"
+    },
+    {
+      "origin": "play-current",
+      "destination": "384",
+      "control": "LOOP",
+      "page": 13,
+      "certainty": "official"
+    },
+    {
+      "origin": "384",
+      "destination": "388",
+      "control": "PAGE → / ←",
+      "page": 13,
+      "certainty": "illustrated"
+    },
+    {
+      "origin": "384",
+      "destination": "392",
+      "control": "按旋钮 2 · REC",
+      "page": 13,
+      "certainty": "official"
+    },
+    {
+      "origin": "392",
+      "destination": "396",
+      "control": "PAGE → / ←",
+      "page": 13,
+      "certainty": "unpictured"
+    },
+    {
+      "origin": "384",
+      "destination": "410",
+      "control": "按旋钮 1 · TRACK",
+      "page": 13,
+      "certainty": "official"
+    },
+    {
+      "origin": "play-current",
+      "destination": "410",
+      "control": "按各轨 TRACK",
+      "page": 14,
+      "certainty": "official"
+    },
+    {
+      "origin": "410",
+      "destination": "414",
+      "control": "PAGE → / ←",
+      "page": 14,
+      "certainty": "unpictured"
+    },
+    {
+      "origin": "410",
+      "destination": "410",
+      "control": "LOOP · 切换编辑轨",
+      "page": 14,
+      "certainty": "official"
+    },
+    {
+      "origin": "414",
+      "destination": "414",
+      "control": "LOOP · 切换编辑轨",
+      "page": 14,
+      "certainty": "official"
+    },
+    {
+      "origin": "play-current",
+      "destination": "424",
+      "control": "RHYTHM EDIT",
+      "page": 15,
+      "certainty": "official"
+    },
+    {
+      "origin": "388",
+      "destination": "424",
+      "control": "按旋钮 3 · RHYTHM",
+      "page": 13,
+      "certainty": "official"
+    },
+    {
+      "origin": "424",
+      "destination": "428",
+      "control": "PAGE → / ←",
+      "page": 15,
+      "certainty": "unpictured"
+    },
+    {
+      "origin": "388",
+      "destination": "544",
+      "control": "按旋钮 1 · INPUT FX",
+      "page": 13,
+      "certainty": "official"
+    },
+    {
+      "origin": "388",
+      "destination": "546",
+      "control": "按旋钮 2 · TRACK FX",
+      "page": 13,
+      "certainty": "official"
+    },
+    {
+      "origin": "play-current",
+      "destination": "544",
+      "control": "INPUT FX EDIT",
+      "page": 16,
+      "certainty": "official"
+    },
+    {
+      "origin": "play-current",
+      "destination": "546",
+      "control": "TRACK FX EDIT",
+      "page": 16,
+      "certainty": "official"
+    },
+    {
+      "origin": "544",
+      "destination": "544",
+      "control": "长按 EDIT · Bank；A–D 选组；EDIT 退出；EDIT+A–D 选效果",
+      "page": 16,
+      "certainty": "official"
+    },
+    {
+      "origin": "546",
+      "destination": "546",
+      "control": "长按 EDIT · Bank；A–D 选组；EDIT 退出；EDIT+A–D 选效果",
+      "page": 16,
+      "certainty": "official"
+    },
+    {
+      "origin": "play-current",
+      "destination": "533",
+      "control": "MENU",
+      "page": 17,
+      "certainty": "official"
+    },
+    {
+      "origin": "533",
+      "destination": "165",
+      "control": "按旋钮 1 · INPUT",
+      "page": 7,
+      "certainty": "official"
+    },
+    {
+      "origin": "165",
+      "destination": "169",
+      "control": "按旋钮 1 · SETUP",
+      "page": 7,
+      "certainty": "official"
+    },
+    {
+      "origin": "533",
+      "destination": "240",
+      "control": "按旋钮 3 · MIXER",
+      "page": 17,
+      "certainty": "official"
+    },
+    {
+      "origin": "533",
+      "destination": "menu-intermediate",
+      "control": "PAGE → · 中间页无原图",
+      "page": 17,
+      "certainty": "unpictured"
+    },
+    {
+      "origin": "menu-intermediate",
+      "destination": "446",
+      "control": "PAGE → / ← · 位置次序待实机",
+      "page": 17,
+      "certainty": "unpictured"
+    },
+    {
+      "origin": "menu-intermediate",
+      "destination": "472",
+      "control": "按旋钮 2 · USB",
+      "page": 19,
+      "certainty": "official"
+    },
+    {
+      "origin": "472",
+      "destination": "usb-preparing",
+      "control": "转旋钮 1 · STORAGE",
+      "page": 19,
+      "certainty": "official"
+    },
+    {
+      "origin": "usb-preparing",
+      "destination": "usb-connecting",
+      "control": "连接 USB · 设备事件",
+      "page": 19,
+      "certainty": "official"
+    },
+    {
+      "origin": "446",
+      "destination": "450",
+      "control": "按对应旋钮 · SETUP",
+      "page": 17,
+      "certainty": "illustrated"
+    },
+    {
+      "origin": "450",
+      "destination": "454",
+      "control": "PAGE → / ←",
+      "page": 17,
+      "certainty": "unpictured"
+    },
+    {
+      "origin": "factory-category",
+      "destination": "516",
+      "control": "按旋钮 4 · FACTORY RESET",
+      "page": 24,
+      "certainty": "official"
+    },
+    {
+      "origin": "516",
+      "destination": "516",
+      "control": "转任意旋钮选择范围",
+      "page": 24,
+      "certainty": "official"
+    },
+    {
+      "origin": "516",
+      "destination": "factory-executing",
+      "control": "ENTER · 执行",
+      "page": 24,
+      "certainty": "official"
+    },
+    {
+      "origin": "factory-executing",
+      "destination": "play-current",
+      "control": "设备完成事件",
+      "page": 24,
+      "certainty": "official"
+    },
+    {
+      "origin": "516",
+      "destination": "return-stack",
+      "control": "EXIT · 取消",
+      "page": 24,
+      "certainty": "official"
+    },
+    {
+      "origin": "240",
+      "destination": "return-stack",
+      "control": "EXIT · 返回上级；必要时重复退出",
+      "page": 8,
+      "certainty": "software"
+    },
+    {
+      "origin": "252",
+      "destination": "return-stack",
+      "control": "EXIT · 返回上级；必要时重复退出",
+      "page": 8,
+      "certainty": "software"
+    },
+    {
+      "origin": "244",
+      "destination": "return-stack",
+      "control": "EXIT · 返回上级；必要时重复退出",
+      "page": 8,
+      "certainty": "software"
+    },
+    {
+      "origin": "248",
+      "destination": "return-stack",
+      "control": "EXIT · 返回上级；必要时重复退出",
+      "page": 8,
+      "certainty": "software"
+    },
+    {
+      "origin": "355",
+      "destination": "return-stack",
+      "control": "EXIT · 返回上级；必要时重复退出",
+      "page": 11,
+      "certainty": "software"
+    },
+    {
+      "origin": "384",
+      "destination": "return-stack",
+      "control": "EXIT 退出；手册未指定每次返回的中间页",
+      "page": 13,
+      "certainty": "official"
+    },
+    {
+      "origin": "388",
+      "destination": "return-stack",
+      "control": "EXIT 退出；手册未指定每次返回的中间页",
+      "page": 13,
+      "certainty": "official"
+    },
+    {
+      "origin": "392",
+      "destination": "return-stack",
+      "control": "EXIT 退出；手册未指定每次返回的中间页",
+      "page": 13,
+      "certainty": "official"
+    },
+    {
+      "origin": "396",
+      "destination": "return-stack",
+      "control": "EXIT 退出；手册未指定每次返回的中间页",
+      "page": 13,
+      "certainty": "official"
+    },
+    {
+      "origin": "410",
+      "destination": "return-stack",
+      "control": "EXIT 退出；手册未指定每次返回的中间页",
+      "page": 14,
+      "certainty": "official"
+    },
+    {
+      "origin": "414",
+      "destination": "return-stack",
+      "control": "EXIT 退出；手册未指定每次返回的中间页",
+      "page": 14,
+      "certainty": "official"
+    },
+    {
+      "origin": "424",
+      "destination": "return-stack",
+      "control": "EXIT 退出；手册未指定每次返回的中间页",
+      "page": 15,
+      "certainty": "official"
+    },
+    {
+      "origin": "428",
+      "destination": "return-stack",
+      "control": "EXIT 退出；手册未指定每次返回的中间页",
+      "page": 15,
+      "certainty": "official"
+    },
+    {
+      "origin": "544",
+      "destination": "return-stack",
+      "control": "EXIT 退出；手册未指定每次返回的中间页",
+      "page": 16,
+      "certainty": "official"
+    },
+    {
+      "origin": "546",
+      "destination": "return-stack",
+      "control": "EXIT 退出；手册未指定每次返回的中间页",
+      "page": 16,
+      "certainty": "official"
+    },
+    {
+      "origin": "533",
+      "destination": "return-stack",
+      "control": "EXIT 退出；手册未指定每次返回的中间页",
+      "page": 17,
+      "certainty": "official"
+    },
+    {
+      "origin": "446",
+      "destination": "return-stack",
+      "control": "EXIT 退出；手册未指定每次返回的中间页",
+      "page": 17,
+      "certainty": "official"
+    },
+    {
+      "origin": "165",
+      "destination": "return-stack",
+      "control": "EXIT 退出；手册未指定每次返回的中间页",
+      "page": 7,
+      "certainty": "official"
+    },
+    {
+      "origin": "169",
+      "destination": "return-stack",
+      "control": "EXIT 退出；手册未指定每次返回的中间页",
+      "page": 7,
+      "certainty": "official"
+    },
+    {
+      "origin": "450",
+      "destination": "return-stack",
+      "control": "EXIT 退出；手册未指定每次返回的中间页",
+      "page": 17,
+      "certainty": "official"
+    },
+    {
+      "origin": "454",
+      "destination": "return-stack",
+      "control": "EXIT 退出；手册未指定每次返回的中间页",
+      "page": 17,
+      "certainty": "official"
+    },
+    {
+      "origin": "472",
+      "destination": "return-stack",
+      "control": "EXIT 退出；手册未指定每次返回的中间页",
+      "page": 19,
+      "certainty": "official"
+    }
+  ],
+  "certainty": {
+    "official": "Manual text explicitly identifies action",
+    "illustrated": "Page order is based on manual drawings; boundary behavior is project-specific",
+    "unpictured": "Manual establishes page family/action, exact adjacency or hardware screen arrangement is unverified",
+    "software": "Project navigation convenience, not established by the page illustration"
+  },
+  "implementation": {
+    "verifiedPixelSpecimens": [
+      "533 (first MENU, MENU/INPUT/OUTPUT/MIXER letters)",
+      "367 / 371 / 375 (WRITE/CLEAR; pixel region tests; symbols drawn by the project)"
+    ],
+    "verifiedControlPaths": [
+      "MENU→MIXER→EXIT",
+      "LOOP PAGE→REC→EXIT",
+      "TRACK PAGE→LOOP changes track",
+      "RHYTHM EDIT→PAGE",
+      "WRITE/CLEAR by encoders 1–4→EXIT, no persistent action",
+      "Play PAGE forward and backward over seven screens with both endpoints clamped",
+      "ENTER from each Play screen→MIXER→EXIT restores that same Play screen",
+      "MIXER PAGE forward and backward, including software TRACK5; ENTER stays on the current Mixer screen",
+      "MIXER encoders for TRACK1, TRACK5, and MAIN receive applied readback; physical input encoders are disabled"
+    ],
+    "note": "Implemented indicates the core display or control is available. It is not a whole-screen pixel parity score. The figures in the manual are examples with fixed values; product scenes use live values.",
+    "browserScreenCaptures": 28,
+    "pixelVerificationByNode": {
+      "533": "Five in-place panel captures with registered per-letter overlays and word IoU; demonstrates typography only.",
+      "355": "Reached by physical TAP button; reference and actual display compared. Hardware-only icons omitted.",
+      "367": "Reached by EXIT+ENTER. Two action regions tested at 128×64.",
+      "371": "Reached by encoder 1/2. Destination selection and real fields; cancel returns without writing.",
+      "375": "Reached by encoder 3/4. Cancel returns without clearing. Names unavailable for another slot."
+    },
+    "playMixerPanelComparison": {
+      "viewport": [1920, 1080],
+      "logicalResolution": [128, 64],
+      "status": "partial",
+      "metric": "Foreground intersection over union in fixed-coordinate, same-value regions",
+      "foregroundIoU": { "before": 0.31848, "after": 0.49624 },
+      "fixtures": ["216", "220", "272", "276", "280", "284", "224", "298", "240", "252", "244", "248"],
+      "exclusions": "Hardware-only I/O readback and icons, meter heights, unmeasured phase, unconfirmed FX bank lettering"
+    }
+  }
+}

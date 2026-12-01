@@ -228,10 +228,11 @@ describe('FX panel runtime selection', () => {
     expect(panel.fxOptions.value).toContain('OCTAVE');
     expect(panel.fxOptions.value).toContain('BEAT SCATTER');
     expect(panel.fxOptions.value).toContain('ROLL');
-    // BEAT SHIFT has an experimental multi-beat look-ahead and remains
-    // explicitly outside the production selector until quality acceptance.
+    expect(panel.fxOptions.value).toContain('BEAT SHIFT');
+    expect(panel.fxOptions.value).toContain('VINYL FLICK');
+    panel.selectSlot('B');
     expect(panel.fxOptions.value).not.toContain('BEAT SHIFT');
-    expect(panel.fxOptions.value).not.toContain('VINYL FLICK (EXPERIMENTAL)');
+    expect(panel.fxOptions.value).not.toContain('VINYL FLICK');
   });
 
   it('keeps BEAT REPEAT out of the Browser input selector', async () => {
@@ -240,6 +241,8 @@ describe('FX panel runtime selection', () => {
     expect(panel.fxOptions.value).toContain('REVERSE REVERB (EXPERIMENTAL)');
     expect(panel.fxOptions.value).not.toContain('BEAT REPEAT');
     expect(panel.fxOptions.value).not.toContain('BEAT SCATTER');
+    expect(panel.fxOptions.value).not.toContain('BEAT SHIFT');
+    expect(panel.fxOptions.value).not.toContain('VINYL FLICK');
     expect(panel.fxOptions.value).toContain('ROLL');
   });
 

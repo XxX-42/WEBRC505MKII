@@ -134,13 +134,9 @@ export async function findLcdField(page: Page, keyOrLabel: string): Promise<Loca
   const firstMatch = await findVisible();
   if (firstMatch) return firstMatch;
 
-  const pageHeader = screen.locator('.lcd-row.top');
-  const header = await pageHeader.innerText();
-  // The header labels are adjacent in the LCD (for example, "RHYTHM1/3"),
-  // so a word boundary before the page number is not reliable.
-  const pageMatch = header.match(/(\d+)\s*\/\s*(\d+)/);
-  const pageCount = pageMatch ? Number(pageMatch[2]) : 1;
-  for (let index = 1; index < pageCount; index += 1) {
+  const counter = (await screen.getAttribute('data-page-counter')) ?? '';
+  const [current = 1, pageCount = 1] = counter.split('/').map(Number);
+  for (let index = Math.max(1, current); index < pageCount; index += 1) {
     await page.getByRole('button', { name: 'Next display page', exact: true }).click();
     const match = await findVisible();
     if (match) return match;

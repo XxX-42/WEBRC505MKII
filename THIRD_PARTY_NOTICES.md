@@ -11,6 +11,8 @@ The first-party project is licensed under GPL-3.0-or-later; see `LICENSE`. The c
 - The Signalsmith WebAssembly module was built using Emscripten. The vendored notice documents upstream module provenance and the local ESM-wrapper patch. The exact Emscripten toolchain build has not yet been recovered, so the generated module's compiler-runtime provenance is not fully pinned in this manifest.
 - Google Fonts are fetched at runtime from Google Fonts; the application does not include font binaries. If font files are later self-hosted, include the exact upstream font license notices.
 
+- The Classic LCD manual font uses Tiny5 by The Tiny5 Project Authors, SIL Open Font License 1.1. ASCII bitmaps are derived from [upstream Tiny5](https://github.com/Gissio/font_Tiny5/tree/04d19efd81a2d684d6ca71bfe6a325efe565a777), including its BDF and independent variable-font rasterizations. The complete license ships at `THIRD_PARTY/tiny5/OFL.txt`.
+
 ## Native build
 
 The default Native bridge build uses FetchContent to obtain the pinned dependencies. Its release target must ship their exact upstream license files beside the executable under `THIRD_PARTY/`:

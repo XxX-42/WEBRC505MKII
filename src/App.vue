@@ -273,8 +273,10 @@ onUnmounted(() => {
 .confirmation-in-lcd .audio-confirmation { box-sizing: border-box; width: 100%; max-height: 100%; overflow: auto; padding: 7px; border: 0; border-radius: 0; background: #c6c0cf; color: #211e28; font-size: 12px; line-height: 1.2; }
 .confirmation-in-lcd h2 { margin-bottom: 4px; font-size: 14px; }
 .confirmation-in-lcd p { margin: 4px 0; }
-.confirmation-in-lcd .confirmation-actions { margin-top: 5px; gap: 8px; }
-.confirmation-in-lcd button { padding: 4px 9px; font-size: 12px; }
+.confirmation-in-lcd .confirmation-actions {
+  position: absolute; left: .8%; right: .8%; top: 84%; bottom: 1.6%; margin: 0; gap: 0;
+}
+.confirmation-in-lcd button { flex: 1 1 0; padding: 0; font-size: 12px; }
 .app-root {
   height: 100dvh;
   width: 100%;

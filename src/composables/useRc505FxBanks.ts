@@ -34,6 +34,7 @@ export interface Rc505FxBanks {
   state: Readonly<Rc505FxBankState>;
   canSelect: ComputedRef<boolean>;
   selectBank(id: FxPresetBankId): Promise<boolean>;
+  getSavedSlots(id: FxPresetBankId): readonly FxSlotState[] | undefined;
 }
 
 interface PendingCandidate {
@@ -534,5 +535,6 @@ export function useRc505FxBanks(location: FxPresetLocation): Rc505FxBanks {
     state: readonly(state),
     canSelect,
     selectBank,
+    getSavedSlots: (id) => documentRef.value?.banks[id].slots,
   };
 }

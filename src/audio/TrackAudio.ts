@@ -1400,7 +1400,7 @@ export class TrackAudio {
         };
     }
 
-    public getPostFaderPreSharedTrackFxMeter(): { peak: number; rms: number } {
+    public getPostFaderPreSharedTrackFxMeter(): { peak: number; rms: number; stereo?: readonly [number, number] } {
         const left = this.sharedTrackFxMeterLeft;
         const right = this.sharedTrackFxMeterRight;
         if (!left || !right) return { peak: 0, rms: 0 };
@@ -1408,15 +1408,18 @@ export class TrackAudio {
         const rightSamples = this.sharedTrackFxMeterSamples[1];
         left.getFloatTimeDomainData(leftSamples);
         right.getFloatTimeDomainData(rightSamples);
-        let peak = 0;
+        let leftPeak = 0;
+        let rightPeak = 0;
         let squareSum = 0;
         for (let index = 0; index < leftSamples.length; index += 1) {
             const leftSample = leftSamples[index]!;
             const rightSample = rightSamples[index]!;
-            peak = Math.max(peak, Math.abs(leftSample), Math.abs(rightSample));
+            leftPeak = Math.max(leftPeak, Math.abs(leftSample));
+            rightPeak = Math.max(rightPeak, Math.abs(rightSample));
             squareSum += leftSample * leftSample + rightSample * rightSample;
         }
-        return { peak, rms: Math.sqrt(squareSum / (leftSamples.length * 2)) };
+        return { peak: Math.max(leftPeak, rightPeak), rms: Math.sqrt(squareSum / (leftSamples.length * 2)),
+            stereo: [leftPeak, rightPeak] };
     }
 
     public get disabledReason(): string {

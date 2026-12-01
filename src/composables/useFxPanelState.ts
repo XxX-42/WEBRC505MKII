@@ -69,7 +69,8 @@ const browserCatalogFxName = (displayName: string) => {
 // Browser banks. Keep the other experimental prototypes hidden while this
 // one is explicitly identified to users as experimental.
 const browserSelectableExperimentalIds = new Set(['reverse-reverb', 'auto-riff', 'hrm-auto-m', 'robot', 'warp']);
-const browserFxOptionsFor = (location: FxLocation) => {
+const browserSourceTransportTypes = ['BEAT SHIFT', 'VINYL FLICK'];
+export const browserFxOptionsFor = (location: FxLocation, slot: FxSlotId = 'A', currentType?: string) => {
   const runtimeTarget = location === 'input' ? 'input-bank-slot' : 'track-bank-slot';
   const wiredCatalogOptions = FX_CATALOG
     .filter((effect) => effect.implementationStatus === 'implemented'
@@ -80,7 +81,10 @@ const browserFxOptionsFor = (location: FxLocation) => {
       && effect.implementationStatus === 'experimental'
       && effect.runtimeImplementations?.some((item) => item.runtime === 'browser' && item.target === runtimeTarget))
     .map((effect) => `${browserCatalogFxName(effect.displayName)} (EXPERIMENTAL)`);
-  return [...new Set([...legacyBrowserFxOptions, ...wiredCatalogOptions, ...experimentalOptions])];
+  const sourceOptions = location === 'track'
+    ? browserSourceTransportTypes.filter(type => slot === 'A' || currentType === type)
+    : [];
+  return [...new Set([...legacyBrowserFxOptions, ...wiredCatalogOptions, ...experimentalOptions, ...sourceOptions])];
 };
 const robotTypeNames = ['ROBOT', 'ROBOT (EXPERIMENTAL)'];
 const isRobotFxType = (type: string) => robotTypeNames.includes(type);
@@ -894,14 +898,14 @@ export function useFxPanelState(location: FxLocation) {
   const slots = computed(() => nativeTrackMode.value
     ? location === 'input' ? nativeFxState.inputSlots : nativeFxState.trackSlots
     : location === 'input' ? state.inputSlots : state.trackSlots);
-  const options = computed(() => {
-    if (!nativeTrackMode.value) return browserFxOptionsFor(location);
-    nativeStatusRevision.value;
-    return [NATIVE_CATALOG_EMPTY_LABEL, ...engine.getNativeCatalogFxOptions(location)];
-  });
   const activeSlot = computed(() => location === 'input'
     ? focus.state.activeInputFxSlot
     : focus.state.activeTrackFxSlot);
+  const options = computed(() => {
+    if (!nativeTrackMode.value) return browserFxOptionsFor(location, activeSlot.value, slots.value.find(slot => slot.id === activeSlot.value)?.type);
+    nativeStatusRevision.value;
+    return [NATIVE_CATALOG_EMPTY_LABEL, ...engine.getNativeCatalogFxOptions(location)];
+  });
   const runtimeStatus = computed(() => {
     nativeStatusRevision.value;
     const slotIndex = slots.value.findIndex((slot) => slot.id === activeSlot.value);

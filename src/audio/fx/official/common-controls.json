@@ -23,5 +23,14 @@
   {"name":"MAX","values_raw":"1–16","default":16},
   {"name":"VAL1–16","values_raw":"1–16","default":null,"notes":"16 step-value controls; interpretation depends on selected TARGET."}
  ],
- "verification":"Printed pages 5,6,34 inspected as rendered images; defaults follow blue/bold marks."
+ "master_fx":{
+  "source_page":13,
+  "assign_source_page":33,
+  "controls":[
+   {"key":"comp","name":"COMP","values_raw":"OFF, 1–40","default":"OFF","range":{"min":1,"max":40,"step":1},"options":["OFF"]},
+   {"key":"reverb","name":"REVERB","values_raw":"0–40","default":0,"range":{"min":0,"max":40,"step":1},"play_encoder":4},
+   {"key":"insert","name":"INSERT","values_raw":"MAIN-L, MAIN-R, SUB1-L, SUB1-R, SUB2-L, SUB2-R, OFF","default":"MAIN-L","options":["MAIN-L","MAIN-R","SUB1-L","SUB1-R","SUB2-L","SUB2-R","OFF"],"stereo_link_options":["MAIN","SUB1","SUB2","OFF"]}
+  ]
+ },
+ "verification":"Printed pages 5,6,13,34 inspected as rendered images; defaults follow blue/bold marks. Page 33 documents external assignment labels and the Play encoder."
 }

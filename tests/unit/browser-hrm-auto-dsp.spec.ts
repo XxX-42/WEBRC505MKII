@@ -87,6 +87,20 @@ describe('Browser HRM AUTO provisional DSP core', () => {
     expect(noMidi.stateQueueDepth).toBe(0);
   });
 
+  it('timestamps an actual control retune at the first rendered frame, even after an idle gap', () => {
+    const dsp = new BrowserHrmAutoDsp(8_000, { officialManualVoice: 0 });
+    runTone(dsp, 220, 50_000, 6_000);
+    const startupEvents = popAll(dsp);
+    expect(startupEvents.length).toBeGreaterThan(0);
+    expect(startupEvents.every(event => event.frame >= 50_000 && event.voices === 1)).toBe(true);
+    expect(dsp.targetSemitones1).toBe(-12);
+
+    dsp.setParameters({ officialManualVoice: 1 });
+    expect(popAll(dsp)).toEqual([]);
+    dsp.processSample(0.1, 90_000);
+    expect(popAll(dsp)).toEqual([expect.objectContaining({ frame: 90_000, voices: 1, target1: 12 })]);
+  });
+
   it('filters MIDI by configured channel and honors the absolute event frame', () => {
     const dsp = new BrowserHrmAutoDsp(48_000, { midiChannel: 2 });
     expect(dsp.enqueueMidiEvent('noteOn', 1, 60, 100, 12)).toBe(true);

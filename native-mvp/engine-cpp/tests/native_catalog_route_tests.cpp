@@ -8,7 +8,10 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdio>
+#include <iostream>
 #include <map>
+#include <memory>
+#include <stdexcept>
 #include <string>
 #include <vector>
 
@@ -2121,9 +2124,134 @@ void testVocoderTrackCarrierLifecycleAndExplicitSilence() {
     NativeAudioCoreTestAccess::setRunning(core, false);
 }
 
+struct OfficialPcmProbe {
+    std::string effect;
+    std::string parameter;
+    NativeCatalogFxPath path;
+    int midiNote;
+    bool voicedInput;
+    std::map<std::string, float> setup;
+
+    std::vector<float> render(const std::vector<float>& stimulus, float initial, float value) const {
+        constexpr unsigned int frames = 48000U * 3U;
+        constexpr unsigned int editAt = 48000U / 4U;
+        constexpr auto slot = NativeEffectSlot::A;
+        auto owned = std::make_unique<NativeAudioCore>();
+        auto& core = *owned;
+        NativeAudioCoreTestAccess::prepareWithoutDevice(core);
+        const bool inputPath = path == NativeCatalogFxPath::Input;
+        NativeAudioCoreTestAccess::setInputChannels(core, inputPath ? 2U : 0U);
+        std::string error;
+        if (inputPath) {
+            if (!core.setMonitoring(true, error)) throw std::runtime_error(error);
+        } else {
+            const auto oneSecond = stimulus.begin() + 48000U * 2U;
+            NativeAudioCoreTestAccess::loadSourceLoop(core, std::vector<float>(stimulus.begin(), oneSecond));
+        }
+
+        auto controls = setup;
+        controls[parameter] = initial;
+        if (!core.setNativeCatalogSlot(slot, effect, controls, false, error, path)) throw std::runtime_error(error);
+        NativeAudioCoreTestAccess::setRunning(core, true);
+        if (!inputPath) {
+            std::uint64_t revision = 0U;
+            if (!core.setNativeTrackFxApply(1U, true, revision, error)) throw std::runtime_error(error);
+        }
+        if (midiNote >= 0 && !core.queueNativeCatalogMidiEvent(effect, path, slot, true, 1, midiNote, 100, 512U, error)) {
+            throw std::runtime_error(error);
+        }
+
+        std::vector<float> output(frames * 2U);
+        const auto process = [&](unsigned int first, unsigned int last) {
+            for (auto frame = first; frame < last;) {
+                const unsigned int count = std::min(128U, last - frame);
+                const float* input = inputPath ? stimulus.data() + frame * 2U : nullptr;
+                if (NativeAudioCoreTestAccess::callback(core, input, output.data() + frame * 2U, count) != 0) {
+                    throw std::runtime_error("Native audio callback failed");
+                }
+                frame += count;
+            }
+        };
+        process(0U, editAt);
+        const auto readSlot = [&, inputPath]() {
+            const auto status = core.getStatus();
+            return inputPath ? status.nativeInputCatalogSlots[0] : status.nativeCatalogSlots[0];
+        };
+        const auto prior = readSlot();
+        if (!core.setNativeCatalogSlot(slot, effect, {{parameter, value}}, false, error, path)) {
+            throw std::runtime_error(error);
+        }
+        process(editAt, frames);
+        const auto applied = readSlot();
+        const auto authored = applied.parameters.find(parameter);
+        if (applied.effectId != effect || !applied.prepared || applied.appliedBypassed ||
+            applied.processingFaulted || applied.controlFaulted ||
+            (value != initial && applied.requestedRevision <= prior.appliedRevision) ||
+            applied.appliedRevision != applied.requestedRevision ||
+            authored == applied.parameters.end() || authored->second != value) {
+            throw std::runtime_error("Native slot did not apply the live parameter revision");
+        }
+        NativeAudioCoreTestAccess::setRunning(core, false);
+        if (!std::all_of(output.begin(), output.end(), [](float sample) { return std::isfinite(sample); })) {
+            throw std::runtime_error("Native callback returned nonfinite PCM");
+        }
+        return output;
+    }
+
+    void compare(float low, float high) const {
+        constexpr double tau = 6.283185307179586;
+        std::vector<float> input(48000U * 3U * 2U);
+        for (std::size_t frame = 0; frame < input.size() / 2U; ++frame) {
+            const double t = static_cast<double>(frame) / 48000.0;
+            const double envelope = frame % 12000U < 7500U ? 0.74 : 0.12;
+            const double tone = 0.29 * std::sin(tau * 220.0 * t) + 0.055 * std::sin(tau * 440.0 * t);
+            const double left = tone + 0.08 * std::sin(tau * 873.0 * t) + 0.035 * std::sin(tau * (800.0 + 920.0 * t) * t);
+            const double right = 0.18 * std::sin(tau * 196.0 * t) + 0.08 * std::sin(tau * 740.0 * t + 0.4);
+            input[frame * 2U] = static_cast<float>(voicedInput ? tone : envelope * left);
+            input[frame * 2U + 1U] = static_cast<float>(voicedInput ? tone : envelope * right);
+        }
+        const auto a = render(input, low, low);
+        const auto b = render(input, low, high);
+        const auto repeat = render(input, low, low);
+        const std::vector<float> silence(a.size(), 0.0f);
+        constexpr unsigned int inspectFrom = 48000U / 2U;
+        const double change = vectorDifferenceRms(a, b, inspectFrom);
+        const double noise = vectorDifferenceRms(a, repeat, inspectFrom);
+        const double signal = std::max(vectorDifferenceRms(a, silence, inspectFrom), vectorDifferenceRms(b, silence, inspectFrom));
+        std::printf("%.17g\t%.17g\t%.17g\n", change, noise, signal);
+    }
+};
+
+int runOfficialPcmProbe() {
+    try {
+        OfficialPcmProbe probe{};
+        std::string path;
+        float low = 0.0f;
+        float high = 0.0f;
+        std::size_t count = 0U;
+        if (!(std::cin >> probe.effect >> path >> probe.parameter >> low >> high >> probe.midiNote >> probe.voicedInput >> count) ||
+            (path != "input" && path != "track") || low == high) {
+            throw std::runtime_error("Invalid Native PCM probe specification");
+        }
+        probe.path = path == "input" ? NativeCatalogFxPath::Input : NativeCatalogFxPath::Track;
+        for (std::size_t index = 0; index < count; ++index) {
+            std::string key;
+            float value = 0.0f;
+            if (!(std::cin >> key >> value)) throw std::runtime_error("Incomplete FX setup");
+            probe.setup.emplace(key, value);
+        }
+        probe.compare(low, high);
+        return 0;
+    } catch (const std::exception& error) {
+        std::fprintf(stderr, "%s\n", error.what());
+        return 1;
+    }
+}
+
 } // namespace
 
-int main() {
+int main(int argc, char** argv) {
+    if (argc == 2 && std::string_view(argv[1]) == "--official-pcm-probe") return runOfficialPcmProbe();
     testOfficialMonoSpatialParametersProduceRealStereo();
     testVocoderTrackCarriersUseSameBlockReadOnlyPlayback();
     testVocoderTrackCarrierLifecycleAndExplicitSilence();

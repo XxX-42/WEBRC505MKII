@@ -18,12 +18,11 @@
         class="fx-bank-knob"
         appearance="classic"
         :model-value="displayedKnobValue"
-        :confirmed-only="activeFx?.type === 'FLANGER' && !legacyFlanger"
-        :label="legacyFlanger ? 'FLANGER · LEGACY AMOUNT' : activeFx?.type ?? 'FX VALUE'"
+        :confirmed-only="!preview && activeFx?.type === 'FLANGER' && !legacyFlanger"
+        :label="activeFx?.type === 'FLANGER' && preview ? 'FLANGER · E.LEVEL' : legacyFlanger ? 'FLANGER · LEGACY AMOUNT' : activeFx?.type ?? 'FX VALUE'"
         :color="color"
         :size="140"
         :disabled="!preview && valueDisabled"
-        :preview-only="preview"
         :disabled-reason="valueDisabledReason"
         :interaction-context-key="interactionContextKey"
         :aria-label="`${title} selected effect value`"
@@ -42,17 +41,17 @@
             appearance="classic"
             :label="slot.id"
             :color="color"
-            :active="isSlotActive(slot)"
+            :active="slot.active"
             :selected="slotStates[slot.id]?.selected ?? false"
             :led-on="slotStates[slot.id]?.ledOn ?? false"
             :led-color="slotStates[slot.id]?.ledColor ?? 'off'"
             :data-fx-selected="slotStates[slot.id]?.selected ? 'true' : 'false'"
-            :data-fx-enabled="isSlotActive(slot) ? 'true' : 'false'"
-            :aria-pressed="controlLayer === 'BANK_SELECT' ? shownBank === slot.id : isSlotActive(slot)"
+            :data-fx-enabled="slot.active ? 'true' : 'false'"
+            :aria-pressed="controlLayer === 'BANK_SELECT' ? shownBank === slot.id : slot.active"
             allow-secondary-pointer
             :disabled="!preview && slotsDisabled"
             :disabled-reason="fxUnavailableReason"
-            :aria-label="controlLayer === 'BANK_SELECT' ? `${title} Bank ${slot.id}` : `${title} FX ${slot.id}${isSlotActive(slot) ? ' active' : ''}`"
+            :aria-label="controlLayer === 'BANK_SELECT' ? `${title} Bank ${slot.id}` : `${title} FX ${slot.id}${slot.active ? ' active' : ''}`"
             :data-testid="`${location}-fx-slot-${slot.id.toLowerCase()}`"
             data-hardware-control="button"
             @press="pressSlot(slot.id)"
@@ -89,9 +88,12 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onUnmounted, reactive, ref, watch } from 'vue';
+import { computed, onUnmounted, ref, watch } from 'vue';
 import { createRc505FxControlState, reduceRc505FxControl, type Rc505FxControlState, type Rc505FxEvent } from '../../ui/rc505/Rc505FxControlStateMachine';
 import { AudioEngine } from '../../audio/AudioEngine';
+import { getBrowserTrackFxControls } from '../../composables/browserTrackFxParameters';
+import { useClassicPanelPreview } from '../../composables/useClassicPanelPreview';
+import { createEmptyFxPresetSlots } from '../../ui/rc505/Rc505FxBankStore';
 import { useFxPanelState } from '../../composables/useFxPanelState';
 import { useTrackFxTargetState } from '../../composables/useTrackFxTargetState';
 import { useRc505Controls } from '../../composables/useRc505Controls';
@@ -116,7 +118,8 @@ const trackTarget = useTrackFxTargetState();
 const revision = ref(0);
 const knobError = ref('');
 const poll = window.setInterval(() => revision.value++, 100);
-const slots = sharedBank.slots;
+const previewFx = useClassicPanelPreview().fx[props.location];
+const slots = computed(() => props.preview ? previewFx.slots.value : sharedBank.slots.value);
 const activeSlot = sharedBank.activeSlot;
 const fxDisabled = sharedBank.fxDisabled;
 const switchSettings = computed(() => useRc505FxSwitchSettings(engine.getMode(), props.location, banks.state.requestedBank ?? 'A'));
@@ -124,14 +127,14 @@ const switchController = new Rc505FxSwitchController();
 const heldRows = new Map<FxSlotId, typeof slots.value[number]>();
 const fxUnavailableReason = computed(() => switchSettings.value.state.error || banks.state.error || banks.state.unavailableReason || sharedBank.fxUnavailableReason.value);
 const previewLayer = ref<Rc505FxControlState['layer']>('NORMAL');
-const previewBank = ref<FxSlotId | null>(null);
-const previewSelectedSlot = ref<FxSlotId | null>(null);
-const previewActive = reactive<Record<FxSlotId, boolean>>({ A: false, B: false, C: false, D: false });
+const previewSettings = computed(() => previewFx.switches[previewFx.bank.value]
+  ?? useRc505FxSwitchSettings(engine.getMode(), props.location, previewFx.bank.value).state.settings);
+const previewActive = computed(() => Object.fromEntries(previewFx.slots.value.map(slot => [slot.id, slot.active])) as Record<FxSlotId, boolean>);
 const previewSwitchController = new Rc505FxSwitchController();
 
 const controlLayer = computed(() => props.preview ? previewLayer.value : controls.state.fxLayers[props.location]);
 const shownBank = computed(() => props.preview
-  ? previewBank.value ?? banks.state.appliedBank ?? banks.state.requestedBank ?? 'A'
+  ? previewFx.bank.value
   : banks.state.appliedBank);
 const bankSelectionDescription = computed(() => {
   if (controlLayer.value !== 'BANK_SELECT') return undefined;
@@ -139,12 +142,9 @@ const bankSelectionDescription = computed(() => {
   return `Bank selection. Requested ${banks.state.requestedBank ?? 'none'}; confirmed ${shownBank.value ?? 'none'}.`;
 });
 
-function isSlotActive(slot: typeof slots.value[number]): boolean {
-  return props.preview ? previewActive[slot.id] : slot.active;
-}
 const slotsDisabled = computed(() => memory.state.busy || fxDisabled.value || !!switchSettings.value.state.error || banks.state.busy
   || (controlLayer.value === 'BANK_SELECT' && !banks.canSelect.value));
-const displayedSlot = computed(() => props.preview ? previewSelectedSlot.value ?? activeSlot.value : activeSlot.value);
+const displayedSlot = computed(() => props.preview ? previewFx.selected.value : activeSlot.value);
 const activeFx = computed(() => slots.value.find((slot) => slot.id === displayedSlot.value) ?? slots.value[0]);
 // The official FLANGER knob is E.LEVEL. The legacy amount route also edits
 // depth, while entering official mode currently applies additional defaults.
@@ -182,20 +182,33 @@ const valueDisabledReason = computed(() => fxUnavailableReason.value || knobErro
   : 'Select an effect before editing its value.')));
 const interactionContextKey = computed(() => {
   revision.value;
-  return [props.location, displayedSlot.value, activeFx.value?.type, props.preview, banks.state.requestedBank,
+  return [props.location, displayedSlot.value, activeFx.value?.type, props.preview, shownBank.value, banks.state.requestedBank,
     banks.state.appliedBank, engine.getMode(), engine.getMixerControlIdentity(), trackTarget.target.value].join(':');
 });
 const lastConfirmed = ref<{ context: string; value: number } | null>(null);
 watch([interactionContextKey, flangerKnobValue], ([context, value]) => {
   if (value !== null) lastConfirmed.value = { context, value };
 }, { immediate: true, flush: 'sync' });
+const flangerPreviewDefault = computed(() => getBrowserTrackFxControls('FLANGER', activeFx.value?.namedParametersByType?.FLANGER)
+  .find(control => control.key === 'official_e_level')?.defaultValue ?? activeFx.value?.value ?? 0);
 const displayedKnobValue = computed(() => {
-  if (props.preview) return activeFx.value?.value ?? props.modelValue;
+  if (props.preview) return activeFx.value?.type === 'FLANGER'
+    ? activeFx.value.namedParametersByType?.FLANGER?.official_e_level ?? flangerPreviewDefault.value
+    : activeFx.value?.value ?? props.modelValue;
   return flangerKnobValue.value
     ?? (lastConfirmed.value?.context === interactionContextKey.value ? lastConfirmed.value.value : props.modelValue);
 });
 function updateKnobValue(value: number): void {
-  if (props.preview || valueDisabled.value) return;
+  if (props.preview) {
+    const slot = activeFx.value;
+    if (!slot?.type || slot.type === 'NONE') return;
+    if (slot.type === 'FLANGER') {
+      slot.namedParametersByType = { ...slot.namedParametersByType,
+        FLANGER: { ...slot.namedParametersByType?.FLANGER, official_e_level: Math.round(value) } };
+    } else slot.value = value;
+    return;
+  }
+  if (valueDisabled.value) return;
   if (activeFx.value?.type !== 'FLANGER' || legacyFlanger.value) { emit('update:modelValue', value); return; }
   if (valueDisabled.value || flangerKnobValue.value === null) return;
   const index = slots.value.findIndex(slot => slot.id === activeSlot.value);
@@ -215,7 +228,7 @@ const slotStates = computed(() => {
   return Object.fromEntries(slots.value.map((slot, index) => {
     let active = false;
     if (props.preview) {
-      active = previewActive[slot.id];
+      active = slot.active;
     } else if (engine.getMode() === 'native') {
       const runtime = engine.getNativeCatalogFxSlotStatus(props.location, index);
       active = resolveNativeFxReadback(runtime).activeLabel === 'ON';
@@ -241,15 +254,18 @@ function dispatch(event: Rc505FxEvent): void {
   for (const effect of result.effects) {
     if (props.preview) {
       if (effect.type === 'APPLY_BANK') {
-        if (shownBank.value !== effect.slot) clearPreviewSlots();
-        previewBank.value = effect.slot;
+        if (shownBank.value !== effect.slot) {
+          applyPreviewWrites(previewSwitchController.cancel());
+          previewFx.openBank(effect.slot, banks.getSavedSlots(effect.slot) ?? createEmptyFxPresetSlots());
+        }
       } else if (effect.type === 'TOGGLE') {
-        previewSelectedSlot.value = effect.slot;
-        const { state } = useRc505FxSwitchSettings(engine.getMode(), props.location, shownBank.value ?? 'A');
-        applyPreviewWrites(previewSwitchController.press(effect.slot, state.settings, previewActive).writes);
+        previewFx.selected.value = effect.slot;
+        const slot = activeFx.value;
+        if (slot?.type && slot.type !== 'NONE') {
+          applyPreviewWrites(previewSwitchController.press(effect.slot, previewSettings.value, previewActive.value).writes);
+        }
       } else {
-        if (effect.slot) previewSelectedSlot.value = effect.slot;
-        sharedBank.selectSlot(displayedSlot.value);
+        if (effect.slot) previewFx.selected.value = effect.slot;
         emit('edit');
       }
       continue;
@@ -282,12 +298,10 @@ function beginEdit(): void {
 function finishEdit(): void { clearEditTimer(); dispatch({ type: 'EDIT_UP' }); }
 function cancelEdit(): void { clearEditTimer(); dispatch({ type: 'CANCEL' }); }
 function applyPreviewWrites(writes: Rc505FxSwitchWrite[]): void {
-  for (const write of writes) previewActive[write.slot] = write.active;
-}
-function clearPreviewSlots(): void {
-  previewSwitchController.cancel();
-  Object.assign(previewActive, { A: false, B: false, C: false, D: false });
-  previewSelectedSlot.value = null;
+  for (const write of writes) {
+    const slot = previewFx.slots.value.find(row => row.id === write.slot);
+    if (slot) slot.active = write.active;
+  }
 }
 function applySwitchWrites(writes: Rc505FxSwitchWrite[]): void {
   for (const write of writes) {
@@ -332,12 +346,14 @@ watch(() => banks.state.error, (error) => {
   else controls.clearError(scope);
 });
 watch(() => banks.state.busy, (busy) => controls.setFxBusy(props.location, busy), { immediate: true, flush: 'sync' });
-watch(() => props.preview, () => {
+watch(() => props.preview, (preview) => {
   cancelAll();
-  clearPreviewSlots();
   previewLayer.value = 'NORMAL';
-  previewBank.value = null;
-}, { flush: 'sync' });
+  if (preview) {
+    previewFx.selected.value = activeSlot.value;
+    previewFx.openBank(banks.state.requestedBank ?? banks.state.appliedBank ?? 'A', sharedBank.slots.value);
+  }
+}, { immediate: true, flush: 'sync' });
 watch(fxDisabled, (disabled) => { if (disabled) { releaseAllSlots(); cancelEdit(); } });
 watch(() => memory.state.busy, (busy) => { if (busy) { releaseAllSlots(); cancelEdit(); } }, { flush: 'sync' });
 watch(() => banks.state.requestedBank, releaseAllSlots, { flush: 'sync' });

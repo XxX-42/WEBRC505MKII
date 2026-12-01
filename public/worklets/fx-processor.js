@@ -8569,7 +8569,7 @@
     analysisCountdown = YIN_HOP;
     totalSinceReset = 0;
     failedAnalyses = 0;
-    lastProcessedFrame = 0;
+    targetsDirty = false;
     constructor(sampleRate, options = {}) {
       this.sampleRate = Number.isFinite(sampleRate) && sampleRate >= 8e3 ? sampleRate : 48e3;
       this.decimatedRate = this.sampleRate / DECIMATION_FACTOR2;
@@ -8698,14 +8698,17 @@
         changed ||= next !== this.voicesValue;
         this.voicesValue = next;
       }
-      if (changed) this.recomputeTargets(this.lastProcessedFrame, 0, -1, false, true);
+      if (changed) this.targetsDirty = true;
     }
     /** Analyze one mono sample using an absolute audio frame. */
     processSample(input, frame) {
       const sampleFrame = Number.isFinite(frame) ? Math.max(0, Math.floor(frame)) : this.framesProcessed;
       const sample = Number.isFinite(input) ? Math.max(-8, Math.min(8, input)) : 0;
       this.framesProcessed += 1;
-      this.lastProcessedFrame = sampleFrame;
+      if (this.targetsDirty) {
+        this.targetsDirty = false;
+        this.recomputeTargets(sampleFrame, 0, -1, false, false);
+      }
       this.applyDueMidiEvents(sampleFrame);
       this.decimationSum += sample;
       this.decimationCount += 1;
@@ -8780,7 +8783,7 @@
       this.midiOverflowCount = 0;
       this.stateOverflowCount = 0;
       this.framesProcessed = 0;
-      this.lastProcessedFrame = 0;
+      this.targetsDirty = false;
       this.lastStateChangeFrame = -1;
       this.lastStateChangeReason = 0;
       this.lastStateChangeNote = -1;

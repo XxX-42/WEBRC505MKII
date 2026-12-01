@@ -1,4 +1,4 @@
-import { mergeOfficialParameterEdit } from '../audio/fx/official/parameters';
+import { findOfficialRuntimeParameter, mergeOfficialParameterEdit, officialParameterDomain, resolveOfficialEffect } from '../audio/fx/official/parameters';
 import { computed, onScopeDispose, reactive, ref, watch } from 'vue';
 import { AudioEngine, type AudioDeviceInfo, type AudioDeviceSelection } from '../audio/AudioEngine';
 import { NativeProjectImportIndeterminateError, NativeProjectImportOutcomeUnknownError } from '../audio/NativeBridgeClient';
@@ -17,10 +17,12 @@ import { RHYTHM_PATTERN_CATALOG, RHYTHM_SECTIONS, RHYTHM_VARIATIONS, DRUM_KIT_CA
 import type { WavSampleFormat } from '../audio/export/wavEncoder';
 import { getDeviceTrackController } from './deviceTrackControllers';
 import { useBrowserTrackFxState } from './useBrowserTrackFxState';
+import { getBrowserInputFxControls, getBrowserTrackFxControls, sanitizeBrowserTrackFxParameters } from './browserTrackFxParameters';
 import { useDevicePanel, type DevicePanelPage } from './useDevicePanel';
-import { useFxPanelState, type FxSlotState } from './useFxPanelState';
+import { browserFxOptionsFor, useFxPanelState, type FxSlotState } from './useFxPanelState';
 import { useNativeTrackFxState } from './useNativeTrackFxState';
-import { usePanelFocus, type FxSlotId } from './usePanelFocus';
+import { useClassicPanelPreview } from './useClassicPanelPreview';
+import { usePanelFocus, type FxLocation, type FxSlotId } from './usePanelFocus';
 import { useRhythmUiControls, rhythmUiState } from './rhythmUiState';
 import { useTrackFxTargetState } from './useTrackFxTargetState';
 import type { DeviceEditorPanel } from './createEnhancedDevicePanel';
@@ -32,6 +34,7 @@ import { useRc505LoopIndicator, type Rc505LoopIndicatorMode } from './useRc505Lo
 import { useRc505LoopStatusColors } from './useRc505LoopStatusColors';
 import { RC505_LOOP_STATUS_PALETTE, type Rc505LoopStatusState } from '../ui/rc505/rc505ControlTypes';
 import { rc505LcdFieldText } from '../ui/rc505/Rc505LcdFieldText';
+import { rc505FxLcdPages, rc505FxMixedEncoder } from '../ui/rc505/rc505FxLcdPages';
 
 export type DeviceScreenFieldKind = 'number' | 'enum' | 'boolean' | 'action';
 
@@ -70,6 +73,7 @@ export interface DeviceScreenEditorOptions {
   setTrackMacro?: (value: number) => void;
   setInputParameter?: (group: string, key: string, value: number) => void;
   setTrackParameter?: (group: string, key: string, value: number) => void;
+  preview?: () => boolean;
   confirm?: (message: string) => Promise<boolean>;
 }
 
@@ -262,6 +266,18 @@ export function useDeviceScreenEditor(options: DeviceScreenEditorOptions = {}) {
   const loopIndicator = options.loopIndicator ?? useRc505LoopIndicator();
   const loopStatusColors = options.loopStatusColors ?? useRc505LoopStatusColors();
   const classic = options.surface === 'classic';
+  const previewFx = classic && options.preview ? useClassicPanelPreview().fx : undefined;
+  const inPreview = () => previewFx !== undefined && options.preview?.() === true;
+  const fxTargets = (location: FxLocation) => inPreview() ? previewFx?.[location] : undefined;
+  const fxOptions = (location: FxLocation) => {
+    const preview = fxTargets(location);
+    if (preview) {
+      const current = preview.slot.value?.type;
+      const choices = browserFxOptionsFor(location, preview.selected.value, current);
+      return [ ...(current && current !== 'NONE' && !choices.includes(current) ? [current] : []), ...choices, 'NONE' ];
+    }
+    return location === 'input' ? input.fxOptions.value : trackFx.fxOptions.value;
+  };
   const controls = useRc505Controls();
   const confirmAction = options.confirm ?? ((message: string) => eventConfirmation(message, options.surface ?? 'enhanced'));
   const focus = usePanelFocus();
@@ -274,6 +290,7 @@ export function useDeviceScreenEditor(options: DeviceScreenEditorOptions = {}) {
   const rhythm = useRhythmUiControls({ initializeOnMount: false });
   const active = computed(() => !['home', 'mixer'].includes(device.state.page));
   const selectedFieldIndex = ref(0);
+  const fxStepSelection = reactive({ input: 1, track: 1 });
   const statusText = ref('');
   const editPending = ref(false);
   const memorySlot = ref(1);
@@ -317,8 +334,8 @@ export function useDeviceScreenEditor(options: DeviceScreenEditorOptions = {}) {
   const unsubscribeStatus = engine.onStatusChange(() => { statusRevision.value += 1; });
   if (unsubscribeStatus) onScopeDispose(unsubscribeStatus);
 
-  const currentInputSlot = computed(() => input.slots.value.find((slot) => slot.id === input.activeSlot.value) ?? input.slots.value[0] ?? null);
-  const currentTrackFx = computed(() => trackFx.activeFx.value);
+  const currentInputSlot = computed(() => inPreview() ? previewFx!.input.slot.value ?? null : input.slots.value.find((slot) => slot.id === input.activeSlot.value) ?? input.slots.value[0] ?? null);
+  const currentTrackFx = computed(() => inPreview() ? previewFx!.track.slot.value ?? null : trackFx.activeFx.value);
   const currentTrackId = computed(() => focus.state.currentTrackId);
   const currentTrackController = computed(() => getDeviceTrackController(currentTrackId.value));
   const bounceSettingsBusy = () => {
@@ -370,6 +387,19 @@ export function useDeviceScreenEditor(options: DeviceScreenEditorOptions = {}) {
     return { key, label, value, kind: 'number', step: 1, setValue, ...extra };
   }
 
+  function classicFxVariantField(
+    key: string,
+    label: string,
+    current: number | undefined,
+    variants: readonly DeviceScreenOption[],
+    setVariant: (value: number) => boolean,
+    extra: Pick<DeviceScreenField, 'disabled' | 'reason' | 'previewEditable'>,
+  ): DeviceScreenField {
+    if (current === 1 || current === 2) return makeEnumField(key, label, current, variants, setVariant, extra);
+    return makeEnumField(key, label, 0, [{ label: 'LEGACY', value: 0 }, ...variants],
+      value => value !== 0 && setVariant(value), extra);
+  }
+
   function makeBooleanField(
     key: string,
     label: string,
@@ -392,14 +422,25 @@ export function useDeviceScreenEditor(options: DeviceScreenEditorOptions = {}) {
   function selectSlot(target: 'input' | 'track', index: number): void {
     const slot = slotIds[index];
     if (!slot) return;
+    const preview = fxTargets(target);
+    if (preview) { preview.selected.value = slot; return; }
     if (target === 'input') input.selectSlot(slot);
     else trackFx.selectSlot(slot);
   }
 
   function setFxType(target: 'input' | 'track', index: number): void {
-    const source = target === 'input' ? input.fxOptions.value : trackFx.fxOptions.value;
+    const source = fxOptions(target);
     const type = source[index];
     if (!type) return;
+    const preview = fxTargets(target);
+    if (preview) {
+      const slot = preview.slot.value;
+      if (slot) {
+        slot.type = type;
+        if (type === 'NONE') slot.active = false;
+      }
+      return;
+    }
     if (target === 'input') {
       const slot = currentInputSlot.value;
       if (slot) slot.type = type;
@@ -409,14 +450,31 @@ export function useDeviceScreenEditor(options: DeviceScreenEditorOptions = {}) {
   }
 
   function fxBaseFields(target: 'input' | 'track'): DeviceScreenField[] {
+    const choices = (types: readonly string[]) => types.map((type, value) => ({
+      label: classic ? type.replace(/^DSP (?=[LBH]PF$)/, '') : type, value,
+    }));
+    const preview = fxTargets(target);
+    if (preview) {
+      const slot = preview.slot.value;
+      if (!slot) return [];
+      const types = fxOptions(target);
+      const empty = !slot.type || slot.type === 'NONE';
+      return [
+        makeEnumField('slot', 'SLOT', slotIds.indexOf(slot.id), fieldOptions(slotIds), index => selectSlot(target, index), { previewEditable: true }),
+        makeEnumField('type', 'EFFECT TYPE', empty ? types.indexOf('NONE') : types.indexOf(slot.type), choices(types), index => setFxType(target, index), { previewEditable: true }),
+        makeNumberField('amount', 'AMOUNT', slot.value, value => { slot.value = value; },
+          { min: 0, max: 100, step: 1, disabled: empty, previewEditable: true }),
+        makeBooleanField('active', 'ACTIVE', slot.active, value => { slot.active = value; }, { disabled: empty, previewEditable: true }),
+      ];
+    }
     if (target === 'input') {
       const slot = currentInputSlot.value;
       if (!slot) return [];
       const currentIndex = Math.max(0, slotIds.indexOf(slot.id));
-      const typeOptions = input.fxOptions.value.map((label, value) => ({ label, value }));
+      const typeOptions = choices(input.fxOptions.value);
       return [
         makeEnumField('slot', 'SLOT', currentIndex, fieldOptions(slotIds), (index) => selectSlot('input', index)),
-        makeEnumField('type', 'EFFECT TYPE', Math.max(0, typeOptions.findIndex((option) => option.label === slot.type)), typeOptions, (index) => setFxType('input', index), {
+        makeEnumField('type', 'EFFECT TYPE', Math.max(0, input.fxOptions.value.indexOf(slot.type)), typeOptions, (index) => setFxType('input', index), {
           disabled: input.fxDisabled.value,
           reason: input.fxUnavailableReason.value || 'Input FX is unavailable on this runtime.',
         }),
@@ -434,7 +492,7 @@ export function useDeviceScreenEditor(options: DeviceScreenEditorOptions = {}) {
 
     const fx = currentTrackFx.value;
     if (!fx) return [];
-    const typeOptions = trackFx.fxOptions.value.map((label, value) => ({ label, value }));
+    const typeOptions = choices(trackFx.fxOptions.value);
     const targetIndex = typeof trackFx.target.value === 'number' ? trackFx.target.value : 0;
     const selectableTargets = targetOptions.filter((option) => {
       if (option.value === 0) return true;
@@ -451,7 +509,7 @@ export function useDeviceScreenEditor(options: DeviceScreenEditorOptions = {}) {
         reason: 'Only tracks exposing independent Track FX are listed.',
       }),
       makeEnumField('slot', 'SLOT', Math.max(0, slotIds.indexOf(trackFx.activeSlot.value)), fieldOptions(slotIds), (index) => selectSlot('track', index)),
-      makeEnumField('type', 'EFFECT TYPE', Math.max(0, typeOptions.findIndex((option) => option.label === fx.type)), typeOptions, (index) => setFxType('track', index), {
+      makeEnumField('type', 'EFFECT TYPE', Math.max(0, trackFx.fxOptions.value.indexOf(fx.type)), typeOptions, (index) => setFxType('track', index), {
         disabled: trackFx.fxDisabled.value,
         reason: trackFx.fxUnavailableReason.value,
       }),
@@ -473,6 +531,7 @@ export function useDeviceScreenEditor(options: DeviceScreenEditorOptions = {}) {
     params: Record<string, unknown>,
   ): DeviceScreenField[] {
     const group = parameterObjectKey(slot.type);
+    const preview = inPreview();
     const callback = location === 'input' ? options.setInputParameter : options.setTrackParameter;
     if (!group) return [];
     const output: DeviceScreenField[] = [];
@@ -482,25 +541,28 @@ export function useDeviceScreenEditor(options: DeviceScreenEditorOptions = {}) {
       const numericValue = isBoolean ? (raw ? 100 : 0) : raw;
       if (typeof numericValue !== 'number' || !Number.isFinite(numericValue)) continue;
       const unsupported = !spec;
-      const disabled = !callback || unsupported;
+      const disabled = (!preview && !callback) || unsupported;
       const reason = !callback
         ? 'This detailed control is not wired to the LCD parameter controller.'
         : unsupported ? 'No verified range or choice list exists for this effect parameter.' : '';
       const fieldKey = location === 'input' ? `input-${key}` : `track-shared-${key}`;
-      const setNumeric = (value: number) => callback?.(group, key, value);
+      const setNumeric = (value: number) => {
+        if (preview) params[key] = isBoolean ? value >= 50 : value;
+        else callback?.(group, key, value);
+      };
       if (isBoolean) {
         output.push(makeBooleanField(fieldKey, friendlyKey(key), raw, (value) => setNumeric(value ? 100 : 0), {
-          disabled, reason,
+          disabled, reason, previewEditable: preview,
         }));
       } else if (spec?.options) {
         output.push(makeEnumField(fieldKey, friendlyKey(key), numericValue, spec.options, setNumeric, {
-          min: spec.min, max: spec.max, step: spec.step ?? 1, disabled, reason,
+          min: spec.min, max: spec.max, step: spec.step ?? 1, disabled, reason, previewEditable: preview,
         }));
       } else {
         output.push(makeNumberField(fieldKey, friendlyKey(key), numericValue, setNumeric, {
           ...(spec ? { min: spec.min, max: spec.max, step: spec.step ?? 1 } : {}),
           ...(spec?.unit ? { format: (value: number) => `${value}${spec.unit === '%' ? '%' : ` ${spec.unit}`}` } : {}),
-          disabled, reason,
+          disabled, reason, previewEditable: preview,
         }));
       }
     }
@@ -528,6 +590,7 @@ export function useDeviceScreenEditor(options: DeviceScreenEditorOptions = {}) {
       })];
     }
     const overrides = slot.namedParametersByType?.[slot.type] ?? {};
+    const officialEffect = classic ? resolveOfficialEffect(slot.type, overrides) : undefined;
     const macro = nativeCatalogMacroParameters(slot.type, slot.value);
     const runtime = location === 'input' ? input.runtimeStatus.value : trackFx.runtimeStatus.value;
     const needsRestart = runtime?.pendingRestart === true;
@@ -545,9 +608,30 @@ export function useDeviceScreenEditor(options: DeviceScreenEditorOptions = {}) {
             (descriptor.discrete && !descriptor.discreteValues?.includes(next))) return false;
         return applyOverrides(mergeOfficialParameterEdit(overrides, descriptor.id, next));
       };
+      const key = `native-${location}-${slotIndex}-${descriptor.id}`;
+      if (classic && descriptor.id === 'official_variant' && descriptor.options?.length) {
+        fields.push(classicFxVariantField(key, descriptor.label, overrides[descriptor.id], descriptor.options, setParameter, { disabled, reason }));
+        continue;
+      }
+      const parameter = findOfficialRuntimeParameter(officialEffect, descriptor.id);
+      const range = parameter && officialParameterDomain(parameter).range;
+      const modes = descriptor.options?.filter(({ value }) => value >= descriptor.minimum && value <= descriptor.maximum);
+      if (!descriptor.discrete && parameter && range && modes?.length &&
+          range.min <= descriptor.maximum && range.max >= descriptor.minimum) {
+        const encoder = rc505FxMixedEncoder(
+          { min: Math.max(range.min, descriptor.minimum), max: Math.min(range.max, descriptor.maximum), step: range.step },
+          modes,
+          parameter.values_raw.startsWith(modes[0]!.label),
+        );
+        fields.push(makeNumberField(key, descriptor.label, encoder.position(currentValue), index => setParameter(encoder.valueAt(index)), {
+          disabled, reason, min: 0, max: encoder.max, step: 1,
+          format: index => encoder.labelAt(index) ?? `${encoder.valueAt(index)} ${descriptor.unit ?? ''}`.trimEnd(),
+        }));
+        continue;
+      }
       if (descriptor.discrete && descriptor.discreteValues?.length) {
         fields.push(makeEnumField(
-          `native-${location}-${slotIndex}-${descriptor.id}`,
+          key,
           descriptor.label,
           currentValue,
           descriptor.discreteValues.map((choice) => ({ label: descriptor.options?.find(option => option.value === choice)?.label ?? String(choice), value: choice })),
@@ -556,7 +640,7 @@ export function useDeviceScreenEditor(options: DeviceScreenEditorOptions = {}) {
         ));
       } else {
         fields.push(makeNumberField(
-          `native-${location}-${slotIndex}-${descriptor.id}`,
+          key,
           descriptor.label,
           currentValue,
           setParameter,
@@ -579,6 +663,99 @@ export function useDeviceScreenEditor(options: DeviceScreenEditorOptions = {}) {
     return fields;
   }
 
+  function browserNamedFxFields(location: 'input' | 'track', slot: FxSlotState, slotIndex: number): DeviceScreenField[] {
+    const type = slot.type;
+    const current = slot.namedParametersByType?.[type] ?? {};
+    const effect = resolveOfficialEffect(type, current);
+    const controlParameters = effect?.name === 'STEP SLICER'
+      ? { ...current, official_step_index: fxStepSelection[location] }
+      : current;
+    const controls = location === 'input'
+      ? getBrowserInputFxControls(type, controlParameters, slotIndex)
+      : getBrowserTrackFxControls(type, controlParameters, slotIndex, 'shared');
+    return controls.filter(control => control.key.startsWith('official_')).map(control => {
+      const previewEditable = inPreview();
+      const disabled = !previewEditable && (location === 'input' ? input.fxDisabled.value : trackFx.fxDisabled.value);
+      const reason = disabled ? (location === 'input' ? input.fxUnavailableReason.value : trackFx.fxUnavailableReason.value) : undefined;
+      const value = current[control.key] ?? control.defaultValue;
+      const setter = (next: number): boolean => {
+        if (slot.type !== type) return false;
+        const latest = slot.namedParametersByType?.[type] ?? {};
+        const values = sanitizeBrowserTrackFxParameters(type, mergeOfficialParameterEdit(latest, control.key, next));
+        if (values[control.key] !== next) return false;
+        slot.namedParametersByType = { ...slot.namedParametersByType, [type]: values };
+        return true;
+      };
+      const key = `${location}-${control.key}`;
+      const label = control.label.replace(/^RC · /, '');
+      const limits = { min: control.min, max: control.max, step: control.step, disabled, reason, previewEditable };
+      if (control.key === 'official_variant' && control.options?.length) {
+        return classicFxVariantField(key, label, current[control.key], control.options, setter, { disabled, reason, previewEditable });
+      }
+      if (control.specialOptions?.length) {
+        const parameter = findOfficialRuntimeParameter(effect, control.key);
+        const range = parameter && officialParameterDomain(parameter).range;
+        if (range) {
+          const encoder = rc505FxMixedEncoder(range, control.specialOptions, parameter.values_raw.startsWith(control.specialOptions[0]!.label));
+          return makeNumberField(key, label, encoder.position(value), index => setter(encoder.valueAt(index)), {
+            disabled, reason, previewEditable, min: 0, max: encoder.max, step: 1,
+            format: index => encoder.labelAt(index) ?? `${encoder.valueAt(index)} ${control.unit}`.trimEnd(),
+          });
+        }
+      }
+      return control.options?.length
+        ? makeEnumField(key, label, value, control.options, setter, limits)
+        : makeNumberField(key, label, value, setter, {
+            ...limits,
+            format: (next) => control.specialOptions?.find(option => option.value === next)?.label
+              ?? (control.unit && control.unit !== '0–1' ? `${next} ${control.unit}` : String(next)),
+          });
+    });
+  }
+
+  function classicSharedFxPages(location: 'input' | 'track', slot: FxSlotState, base: DeviceScreenField[], legacy: DeviceScreenField[]): DeviceScreenField[][] {
+    const isNative = !inPreview() && engine.getMode() === 'native';
+    const slotIndex = slotIds.indexOf(slot.id);
+    const selectEffect = base.find(field => field.key === 'type');
+    if (!selectEffect || slotIndex < 0) return [];
+    const effectField = { ...selectEffect, label: 'FX TYPE', shortLabel: 'FX\nTYPE' };
+    if (!slot.type || slot.type === 'NONE') return [
+      ...(inPreview() ? [[effectField], base.filter(field => field !== selectEffect)] : [base]),
+      ...chunks(legacy), switchModeFields(location, slot.id),
+    ];
+    const named = isNative
+      ? nativeCatalogParameterFields(location, slot, slotIndex,
+          parameters => location === 'input'
+            ? input.setNativeNamedParameters(slotIndex, parameters)
+            : trackFx.setSharedNativeNamedParameters(parameters),
+          location === 'input' ? input.nativeNamedParametersPending.value : trackFx.nativeNamedParametersPending.value)
+      : browserNamedFxFields(location, slot, slotIndex);
+    const effect = resolveOfficialEffect(slot.type, slot.namedParametersByType?.[slot.type]);
+    const parameterByKey = new Map<string, DeviceScreenField>();
+    const selectors: DeviceScreenField[] = [];
+    for (const field of named) {
+      const runtimeKey = /official_[a-z0-9_]+$/.exec(field.key)?.[0];
+      const parameter = runtimeKey && findOfficialRuntimeParameter(effect, runtimeKey);
+      if (parameter && parameter.key === 'step_level' && runtimeKey !== `official_step_level_${fxStepSelection[location]}`) continue;
+      if (parameter) parameterByKey.set(parameter.key, {
+        ...field, label: parameter.name, ...(effect?.name === 'LPF' && parameter.key === 'resonance' ? { shortLabel: 'RESO-\nNANCE' } : {}),
+      });
+      else if (runtimeKey === 'official_variant') selectors.push(field);
+    }
+    const pages = effect ? rc505FxLcdPages(effect, location).map(page => page.fields.map(key => {
+      if (key === 'fx-type') return effectField;
+      if (key === 'step-index') return makeNumberField(key, 'STEP', fxStepSelection[location], next => {
+        fxStepSelection[location] = next;
+        return true;
+      }, { min: 1, max: 16, disabled: !parameterByKey.has('step_level'), previewEditable: inPreview() });
+      return parameterByKey.get(key) ?? makeActionField(`unavailable-${key}`, effect.parameters.find(parameter => parameter.key === key)!.name, () => false,
+        { disabled: true, shortValue: '--', reason: 'The current audio runtime and FX slot do not expose this official parameter.' });
+    })) : [[effectField, ...selectors]];
+    const nativeExtensions = isNative && legacy.length === 0 ? named.filter(field => !field.key.includes('-official_')) : [];
+    const extension = [...base.filter(field => field !== selectEffect), ...(effect ? selectors : [])];
+    return [...pages, ...chunks(extension), ...chunks([...legacy, ...nativeExtensions]), switchModeFields(location, slot.id)];
+  }
+
   function inputFxFields(): DeviceScreenField[][] {
     const slot = currentInputSlot.value;
     const base = fxBaseFields('input');
@@ -586,7 +763,7 @@ export function useDeviceScreenEditor(options: DeviceScreenEditorOptions = {}) {
     if (slot && slot.type && slot.type !== 'NONE') {
       const paramName = inputParameterObjectKey(slot);
       const params = paramName ? slot[paramName] as Record<string, unknown> | undefined : undefined;
-      if (engine.getMode() === 'native' && !params) {
+      if (!classic && engine.getMode() === 'native' && !params) {
         const slotIndex = input.slots.value.findIndex((candidate) => candidate.id === slot.id);
         if (slotIndex >= 0) details.push(...nativeCatalogParameterFields(
           'input', slot, slotIndex,
@@ -595,21 +772,29 @@ export function useDeviceScreenEditor(options: DeviceScreenEditorOptions = {}) {
         ));
       } else if (params) details.push(...sharedParameterFields('input', slot, params));
     }
+    if (classic && slot) return classicSharedFxPages('input', slot, base, details);
     return [base, ...chunks(details), ...(classic ? [switchModeFields('input', slot?.id ?? 'A')] : [])].filter((page, index) => index === 0 || page.length > 0);
   }
 
   function switchModeFields(location: 'input' | 'track', slot: FxSlotId): DeviceScreenField[] {
-    const configuration = useRc505FxSwitchSettings(engine.getMode(), location);
-    const value = configuration.state.settings;
-    const disabled = !!configuration.state.error;
-    const reason = configuration.state.error;
+    const preview = fxTargets(location);
+    const bank = preview?.bank.value;
+    const configuration = useRc505FxSwitchSettings(engine.getMode(), location, bank);
+    const value = preview && bank ? preview.switches[bank] ?? configuration.state.settings : configuration.state.settings;
+    const disabled = !preview && !!configuration.state.error;
+    const reason = disabled ? configuration.state.error : '';
+    const update: typeof configuration.update = next => {
+      if (!preview || !bank) return configuration.update(next);
+      preview.switches[bank] = next;
+      return true;
+    };
     return [
       makeEnumField('fx-bank-mode', 'MODE', value.mode === 'MULTI' ? 1 : 0,
         [{ label: 'SINGLE', value: 0 }, { label: 'MULTI', value: 1 }],
-        (next) => configuration.update({ ...value, mode: next === 1 ? 'MULTI' : 'SINGLE', switchModes: { ...value.switchModes } }), { disabled, reason }),
+        (next) => update({ ...value, mode: next === 1 ? 'MULTI' : 'SINGLE', switchModes: { ...value.switchModes } }), { disabled, reason, previewEditable: !!preview }),
       makeEnumField('fx-switch-mode', `${slot} SW MODE`, value.switchModes[slot] === 'MOMENT' ? 1 : 0,
         [{ label: 'TOGGLE', value: 0 }, { label: 'MOMENT', value: 1 }],
-        (next) => configuration.update({ ...value, switchModes: { ...value.switchModes, [slot]: next === 1 ? 'MOMENT' : 'TOGGLE' } }), { disabled, reason }),
+        (next) => update({ ...value, switchModes: { ...value.switchModes, [slot]: next === 1 ? 'MOMENT' : 'TOGGLE' } }), { disabled, reason, previewEditable: !!preview }),
     ];
   }
 
@@ -617,7 +802,15 @@ export function useDeviceScreenEditor(options: DeviceScreenEditorOptions = {}) {
     const base = fxBaseFields('track');
     const details: DeviceScreenField[] = [];
     const fx = currentTrackFx.value;
-    if (!fx || trackFx.activeFxIsEmpty.value || trackFx.fxDisabled.value) return chunks(base);
+    if (inPreview() && fx) {
+      const slot = fx as FxSlotState;
+      const key = trackParameterObjectKey(slot);
+      const parameters = key ? slot[key] as Record<string, unknown> | undefined : undefined;
+      return classicSharedFxPages('track', slot, base, parameters ? sharedParameterFields('track', slot, parameters) : []);
+    }
+    if (!fx || trackFx.activeFxIsEmpty.value || trackFx.fxDisabled.value) {
+      return classic && fx && trackFx.isSharedTarget.value ? classicSharedFxPages('track', fx as FxSlotState, base, details) : chunks(base);
+    }
 
     if (!trackFx.isSharedTarget.value && typeof trackFx.target.value === 'number') {
       if (trackFx.mode.value === 'browser') {
@@ -668,7 +861,7 @@ export function useDeviceScreenEditor(options: DeviceScreenEditorOptions = {}) {
       const paramName = trackParameterObjectKey(fx);
       const params = paramName ? (fx as unknown as FxSlotState)[paramName] as Record<string, unknown> | undefined : undefined;
       if (params) details.push(...sharedParameterFields('track', fx as FxSlotState, params));
-      else if (engine.getMode() === 'native') {
+      else if (!classic && engine.getMode() === 'native') {
         const slotIndex = trackFx.activeSlotIndex.value;
         if (slotIndex >= 0) details.push(...nativeCatalogParameterFields(
           'track', fx as FxSlotState, slotIndex,
@@ -677,6 +870,7 @@ export function useDeviceScreenEditor(options: DeviceScreenEditorOptions = {}) {
         ));
       }
     }
+    if (classic && trackFx.isSharedTarget.value) return classicSharedFxPages('track', fx as FxSlotState, base, details);
     return [...chunks(base), ...chunks(details), ...(classic && trackFx.isSharedTarget.value ? [switchModeFields('track', fx.id)] : [])].filter((page, index) => index < chunks(base).length || page.length > 0);
   }
 
@@ -701,14 +895,18 @@ export function useDeviceScreenEditor(options: DeviceScreenEditorOptions = {}) {
   }
 
   function rhythmFields(): DeviceScreenField[][] {
-    const patternOptions = RHYTHM_PATTERN_CATALOG.map((pattern) => ({ label: `${pattern.globalIndex} · ${pattern.genre} / ${pattern.pattern}`, value: pattern.globalIndex }));
+    const selectedPattern = RHYTHM_PATTERN_CATALOG.find(pattern => pattern.globalIndex === rhythmUiState.patternIndex);
+    const matchingPatterns = classic && selectedPattern
+      ? RHYTHM_PATTERN_CATALOG.filter(pattern => pattern.genre === selectedPattern.genre)
+      : RHYTHM_PATTERN_CATALOG;
+    const patternOptions = matchingPatterns.map((pattern) => ({ label: `${pattern.globalIndex} · ${pattern.genre} / ${pattern.pattern}`, value: pattern.globalIndex }));
     const kitOptions = DRUM_KIT_CATALOG.map((kit) => ({ label: `${kit.index} · ${kit.officialName}`, value: kit.index }));
     const base: DeviceScreenField[] = [
       makeNumberField('bpm', 'TEMPO', Transport.getInstance().bpm, (value) => { Transport.getInstance().setBpm(Math.max(40, Math.min(300, Math.round(value)))); }, { min: 40, max: 300, step: 1, disabled: rhythm.disabled.value, reason: rhythm.message.value }),
       makeNumberField('volume', 'VOLUME', rhythm.volume.value, async (value) => { rhythm.volume.value = Math.max(0, Math.min(100, value)); await rhythm.updateVolume(); }, { min: 0, max: 100, step: 1, disabled: rhythm.disabled.value, reason: rhythm.message.value }),
       makeEnumField('pattern', 'PATTERN', rhythmUiState.patternIndex, patternOptions, (value) => { void rhythm.updateSelection({ patternIndex: value }); }, {
         disabled: rhythm.disabled.value, reason: rhythm.message.value,
-        ...(classic ? { shortValue: RHYTHM_PATTERN_CATALOG.find(pattern => pattern.globalIndex === rhythmUiState.patternIndex)?.pattern ?? '--' } : {}),
+        ...(classic ? { shortValue: selectedPattern?.pattern ?? '--' } : {}),
       }),
       makeEnumField('kit', 'KIT', rhythmUiState.kitIndex, kitOptions, (value) => { void rhythm.updateSelection({ kitIndex: value }); }, {
         disabled: rhythm.disabled.value, reason: rhythm.message.value,
@@ -720,7 +918,30 @@ export function useDeviceScreenEditor(options: DeviceScreenEditorOptions = {}) {
       makeEnumField('quantize', 'QUANTIZE', RHYTHM_QUANTIZE_GRIDS.indexOf(rhythmUiState.quantizeGrid), fieldOptions(RHYTHM_QUANTIZE_GRIDS), (value) => { void rhythm.updateSelection({ quantizeGrid: RHYTHM_QUANTIZE_GRIDS[value] ?? '1/16' }); }, { disabled: rhythm.disabled.value, reason: rhythm.message.value }),
       makeActionField('play-stop', rhythm.isPlaying.value ? 'STOP RHYTHM' : 'START RHYTHM', async () => { await rhythm.toggleRhythm(); }, { disabled: rhythm.disabled.value || rhythm.pending.value, reason: rhythm.message.value }),
     ];
-    return chunks(base);
+    if (!classic) return chunks(base);
+
+    const genres = Array.from(new Set(RHYTHM_PATTERN_CATALOG.map(pattern => pattern.genre)));
+    const availability = { disabled: rhythm.disabled.value, reason: rhythm.message.value };
+    const genre = makeEnumField('genre', 'GENRE', selectedPattern ? genres.indexOf(selectedPattern.genre) : -1, fieldOptions(genres), (value) => {
+      const firstPattern = RHYTHM_PATTERN_CATALOG.find(pattern => pattern.genre === genres[value]);
+      if (firstPattern) void rhythm.updateSelection({ patternIndex: firstPattern.globalIndex });
+    }, availability);
+    const unsupported = (key: string, label: string, value = '--') =>
+      makeEnumField(key, label, 0, [{ label: value, value: 0 }], () => {}, {
+        disabled: true, reason: 'This rhythm parameter is unavailable in the current engine.',
+      });
+    const firstPage = [genre, ...['pattern', 'variation', 'kit'].map(key => {
+      const field = base.find(item => item.key === key)!;
+      return key === 'variation' ? { ...field, shortLabel: 'VARI-\nATION' } : field;
+    })];
+    return [
+      firstPage,
+      [unsupported('rhythm-beat', 'BEAT', Transport.getInstance().timeSignature.join('/')),
+        unsupported('rhythm-start-trigger', 'START TRIG'), unsupported('rhythm-stop-trigger', 'STOP TRIG'),
+        unsupported('rhythm-intro-rec', 'INTRO REC')],
+      [unsupported('rhythm-intro-play', 'INTRO PLAY'), unsupported('rhythm-ending', 'ENDING'),
+        unsupported('rhythm-fill', 'FILL'), unsupported('rhythm-variation-change', 'VARI CHANGE')],
+    ];
   }
 
   function trackFields(): DeviceScreenField[][] {
@@ -895,7 +1116,36 @@ export function useDeviceScreenEditor(options: DeviceScreenEditorOptions = {}) {
         ? oneShotUnavailable ? 'This Native bridge does not provide callback-acknowledged 1SHOT.'
           : nativeOneShotBusy ? 'Stop the track before changing 1SHOT.' : ''
         : oneShotBusy ? 'Stop the track before changing 1SHOT.' : '' }));
-    return chunks(classic ? fields.filter((field) => ['track-level', 'track-reverse', 'track-fx-apply', 'track-pan', 'track-dub-mode', 'track-bounce-in', 'track-loop-sync', 'track-one-shot'].includes(field.key)) : fields);
+    if (!classic) return chunks(fields);
+    const setting = (id: string, label: string, readback?: string): DeviceScreenField => {
+      const key = 'track-' + id;
+      const field = fields.find(item => item.key === key)
+        ?? makeEnumField(key, label, 0, [{ value: 0, label: readback ?? '--' }], () => {}, {
+          disabled: true, reason: 'The current audio runtime does not expose this RC-505 track control.',
+        });
+      switch (id) {
+        case 'start-mode':
+        case 'stop-mode':
+          return readback === 'IMMEDIATE' ? { ...field, shortValue: 'IMME-\nDIATE' } : field;
+        case 'tempo-sync': return { ...field, shortLabel: 'TEMPO\nSYNC SW' };
+        case 'loop-sync': return { ...field, shortLabel: 'LOOP\nSYNC SW' };
+        case 'loop-sync-mode': return { ...field, shortLabel: 'SYNC\nMODE' };
+        default: return field;
+      }
+    };
+    const browserSettings = engine.getMode() === 'browser' ? audioTrack?.track : undefined;
+    const measure = browserSettings?.measure;
+    return [
+      [setting('reverse', 'REVERSE'), setting('one-shot', '1SHOT'), setting('pan', 'PAN'), setting('level', 'PLAY LEVEL')],
+      [setting('start-mode', 'START MODE', browserSettings?.startMode), setting('stop-mode', 'STOP MODE', browserSettings?.stopMode),
+        setting('dub-mode', 'DUB MODE'), setting('fx-apply', 'FX')],
+      [setting('play-mode', 'PLAY MODE'), setting('measure', 'MEASURE', measure?.type === 'NOTE' ? String(measure.value) : measure?.type),
+        setting('loop-sync', 'LOOP SYNC SW'), setting('loop-sync-mode', 'LOOP SYNC MODE')],
+      [setting('tempo-sync', 'TEMPO SYNC SW', browserSettings?.tempoSyncSw), setting('tempo-sync-mode', 'MODE'),
+        setting('tempo-sync-speed', 'SPEED'), setting('bounce-in', 'BOUNCE IN')],
+      [setting('input-mic1', 'MIC 1'), setting('input-mic2', 'MIC 2'), setting('input-inst1-l', 'INST1 L'),
+        setting('input-inst1-r', 'INST1 R'), setting('input-inst2', 'INST2'), setting('input-rhythm', 'RHYTHM')],
+    ];
   }
 
   function deviceOptions(devices: readonly AudioDeviceInfo[]): DeviceScreenOption[] {
@@ -1479,9 +1729,13 @@ export function useDeviceScreenEditor(options: DeviceScreenEditorOptions = {}) {
     ...field,
     ...(classic ? rc505LcdFieldText(field) : {}),
     ...(semanticMemory.state.busy ? { disabled: true, reason: 'Wait for the Memory transaction to finish.' } : {}),
-    ...(fxChangeBlocked()
+    ...(!inPreview() && fxChangeBlocked()
       ? { disabled: true, reason: 'Wait for the current FX bank application.' } : {}),
-    ...(field.setValue ? { setValue: (value: number) => { if (!field.disabled && !fxChangeBlocked()) void runEdit(() => field.setValue?.(value)); } } : {}),
+    ...(field.setValue ? { setValue: (value: number) => {
+      if (field.disabled) return;
+      if (inPreview() && field.previewEditable) field.setValue?.(value);
+      else if (!inPreview() && !fxChangeBlocked()) void runEdit(() => field.setValue?.(value));
+    } } : {}),
     ...(field.activate ? { activate: () => { if (!field.disabled && !fxChangeBlocked()) void runEdit(() => field.activate?.()); } } : {}),
   })));
   const pageTitle = computed(() => {
@@ -1512,6 +1766,7 @@ export function useDeviceScreenEditor(options: DeviceScreenEditorOptions = {}) {
       return `LOOP RING VISUAL APPROXIMATION · ${engine.getMode().toUpperCase()} METER AVAILABILITY IS LIVE.`;
     }
     if (classicView?.kind === 'editor' && classicView.category === 'output-input-rhythm') return 'PARTIAL SOFTWARE ROUTE · GLOBAL INPUT THRU';
+    if (inPreview() && ['input-fx', 'track-fx'].includes(device.state.page)) return '';
     const runtime = device.state.page === 'input-fx'
       ? input.runtimeStatus.value as (typeof input.runtimeStatus.value & { pendingRestart?: boolean; pendingApply?: boolean; acknowledged?: boolean })
       : device.state.page === 'track-fx' ? trackFx.runtimeStatus.value : null;

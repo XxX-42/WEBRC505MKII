@@ -1007,7 +1007,7 @@ export class AudioEngine {
     return (progress * duration % measureSeconds) / measureSeconds;
   }
 
-  public getTrackMeter(trackId: number): { available: boolean; peak: number; rms: number; reason: string } {
+  public getTrackMeter(trackId: number): { available: boolean; peak: number; rms: number; stereo?: readonly [number, number]; reason: string } {
     if (!Number.isInteger(trackId) || trackId < 1 || trackId > 5) return { available: false, peak: 0, rms: 0, reason: 'Select an available track.' };
     if (this.currentMode === 'browser') {
       const track = this.browser.tracks[trackId - 1];

@@ -308,6 +308,15 @@ export function nativeCatalogMacroParameters(type: string, amount: number): Reco
   }
 }
 
+export function canonicalNativeCatalogParameters(type: string, parameters: Record<string, number> = {}): Record<string, number> {
+  const id = nativeCatalogEffectId(type);
+  if ((id !== 'hrm_auto_m' && id !== 'vocoder') || parameters.mix === undefined) return parameters;
+  // The typed legacy editors still use the Browser key. Both Native hosts
+  // expose mix_percent on the same 0–100 scale.
+  const { mix, ...rest } = parameters;
+  return { ...rest, mix_percent: rest.mix_percent ?? mix };
+}
+
 export function nativeCatalogSlotConfig(
   path: NativeFxPath,
   slotIndex: number,
@@ -329,7 +338,7 @@ export function nativeCatalogSlotConfig(
     path,
     slot: NATIVE_FX_SLOT_IDS[slotIndex]!,
     effectId,
-    parameters: { ...nativeCatalogMacroParameters(state.type, state.value), ...state.parameters },
+    parameters: { ...nativeCatalogMacroParameters(state.type, state.value), ...canonicalNativeCatalogParameters(state.type, state.parameters) },
     bypassed: !state.active,
   };
 }

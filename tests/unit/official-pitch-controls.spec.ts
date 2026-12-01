@@ -84,20 +84,22 @@ describe('official dedicated pitch controls', () => {
     const c = new BrowserHrmAutoDsp(8000, { key: 0, officialManualVoice: 6 }); feed(c, 60);
     expect(c.targetVoiceCount).toBe(1); expect(c.targetSemitones1).toBeCloseTo(4, 0);
     const cm = new BrowserHrmAutoDsp(8000, { key: 3, officialManualVoice: 6 }); feed(cm, 60); expect(cm.targetSemitones1).toBeCloseTo(3, 0);
-    c.setParameters({ officialManualVoice: 5 }); expect(c.targetSemitones1).toBeCloseTo(-3, 0);
-    c.setParameters({ officialManualVoice: 0 }); expect(c.targetSemitones1).toBe(-12);
-    c.setParameters({ officialManualVoice: 1 }); expect(c.targetSemitones1).toBe(12);
-    c.setParameters({ officialManualVoice: 10 }); expect(c.targetSemitones1).toBeCloseTo(0.08, 6);
+    let frame = c.sampleRate;
+    c.setParameters({ officialManualVoice: 5 }); c.processSample(0, frame++); expect(c.targetSemitones1).toBeCloseTo(-3, 0);
+    c.setParameters({ officialManualVoice: 0 }); c.processSample(0, frame++); expect(c.targetSemitones1).toBe(-12);
+    c.setParameters({ officialManualVoice: 1 }); c.processSample(0, frame++); expect(c.targetSemitones1).toBe(12);
+    c.setParameters({ officialManualVoice: 10 }); c.processSample(0, frame); expect(c.targetSemitones1).toBeCloseTo(0.08, 6);
   });
   it('HRM AUTO VOICE and HYBRID/AUTO respond to actual held MIDI pitch classes and KEY', () => {
     const dsp = new BrowserHrmAutoDsp(8000, { key: 0, officialAutoVoice: 4, officialHrmMode: 1 });
     for (const note of [61, 65, 68]) dsp.enqueueMidiEvent('noteOn', 1, note, 100, 0);
     feed(dsp, 60); expect(dsp.targetSemitones1).toBeCloseTo(1, 0);
-    dsp.setParameters({ officialHrmMode: 0 }); expect(dsp.targetSemitones1).toBeCloseTo(5, 0);
-    dsp.setParameters({ key: 1 }); expect(dsp.targetSemitones1).toBeCloseTo(1, 0);
-    dsp.setParameters({ officialAutoVoice: 5 }); expect(dsp.targetSemitones1).toBeCloseTo(5, 0);
-    dsp.setParameters({ officialAutoVoice: 3 }); expect(dsp.targetSemitones1).toBeCloseTo(-4, 0);
-    dsp.setParameters({ officialAutoVoice: 2 }); expect(dsp.targetSemitones1).toBeCloseTo(-7, 0);
+    let frame = dsp.sampleRate;
+    dsp.setParameters({ officialHrmMode: 0 }); dsp.processSample(0, frame++); expect(dsp.targetSemitones1).toBeCloseTo(5, 0);
+    dsp.setParameters({ key: 1 }); dsp.processSample(0, frame++); expect(dsp.targetSemitones1).toBeCloseTo(1, 0);
+    dsp.setParameters({ officialAutoVoice: 5 }); dsp.processSample(0, frame++); expect(dsp.targetSemitones1).toBeCloseTo(5, 0);
+    dsp.setParameters({ officialAutoVoice: 3 }); dsp.processSample(0, frame++); expect(dsp.targetSemitones1).toBeCloseTo(-4, 0);
+    dsp.setParameters({ officialAutoVoice: 2 }); dsp.processSample(0, frame); expect(dsp.targetSemitones1).toBeCloseTo(-7, 0);
   });
   it('manual adapter connects its analyzer and applies FORMANT/PAN/direct/harmony levels independently', async () => {
     const nodes = prepare(); const fx = new BrowserManualHarmonistFX(context());

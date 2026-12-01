@@ -362,9 +362,13 @@ function openTrackEditor(): void {
     if (!props.preview) void performMark('set');
     return;
   }
+  const sameTrack = device.currentTrackId.value === props.trackId;
   handleTrackSelect();
-  device.classicDispatch({ type: 'OPEN_EDITOR', target: 'track', category: 'track' });
-  device.openSelectedTrack();
+  const { view } = device.classicDispatch({ type: 'TRACK_EDIT', sameTrack });
+  if (view.kind === 'editor' && view.target === 'track') {
+    if (device.state.page !== 'track') device.openPage('track');
+    device.setEditorPageIndex(view.pageIndex);
+  }
 }
 
 watch([trackDrawerOpen, isHqExporting, hqExportError, livePitchError], ([open, exporting, exportError, pitchError]) => {

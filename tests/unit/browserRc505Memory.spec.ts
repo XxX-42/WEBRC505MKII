@@ -98,9 +98,9 @@ describe('Browser semantic Memory', () => {
     const track = engine.tracks[0] as any;
     track.sharedTrackFxMeterLeft.samples = Float32Array.of(0.25, -0.25);
     track.sharedTrackFxMeterRight.samples = Float32Array.of(0.75, -0.75);
-    expect(track.getPostFaderPreSharedTrackFxMeter()).toEqual({ peak: 0.75, rms: Math.sqrt((0.25 ** 2 + 0.75 ** 2) / 2) });
+    expect(track.getPostFaderPreSharedTrackFxMeter()).toEqual({ peak: 0.75, rms: Math.sqrt((0.25 ** 2 + 0.75 ** 2) / 2), stereo: [0.25, 0.75] });
     const other = engine.tracks[1] as any;
-    expect(other.getPostFaderPreSharedTrackFxMeter()).toEqual({ peak: 0, rms: 0 });
+    expect(other.getPostFaderPreSharedTrackFxMeter()).toEqual({ peak: 0, rms: 0, stereo: [0, 0] });
   });
   it('captures five PCM tracks, settings, private/shared banks and acknowledged gates', async () => {
     const { runtime, engine, seed } = harness(); seed(1);

@@ -196,6 +196,7 @@ describe('Native reconnect preserves a running host', () => {
       internals.bridgeAvailable = false;
       engine.setCatalogFxParameters('input', 0, { depth: 36, wet_mix: 47, rate_hz: 3.5 });
       await settle();
+      const olderPoll = structuredClone(host);
       fakeBridge.setCatalogSlot.mockImplementation(async config => {
         expect(config).toMatchObject({ path: 'input', slot: 'A', effectId: 'phaser', parameters: { rate_hz: 3.5 } });
         Object.assign(host.nativeFx!.inputCatalogSlots![0]!, { parameters: config.parameters, requestedRevision: 18, appliedRevision: 17 });
@@ -204,9 +205,14 @@ describe('Native reconnect preserves a running host', () => {
       await engine.init();
       expect(fakeBridge.setCatalogSlot).toHaveBeenCalledTimes(1);
       expect(engine.getCatalogFxSlotStatus('input', 0)).toMatchObject({ acknowledged: false, pendingApply: true });
+      internals.applyStatus(olderPoll);
+      expect(engine.getCatalogFxSlotStatus('input', 0)).toMatchObject({ acknowledged: false, pendingApply: true, requestedRevision: 18 });
       Object.assign(host.nativeFx!.inputCatalogSlots![0]!, { appliedRevision: 18 });
       internals.applyStatus(structuredClone(host));
       expect(engine.getCatalogFxSlotStatus('input', 0)).toMatchObject({ acknowledged: true, pendingApply: false, acknowledgedParameters: { rate_hz: 3.5 } });
+      internals.applyStatus(olderPoll);
+      expect(engine.getCatalogFxSlotStatus('input', 0)).toMatchObject({ acknowledged: true, appliedRevision: 18, acknowledgedParameters: { rate_hz: 3.5 } });
+      expect(fakeBridge.setCatalogSlot).toHaveBeenCalledTimes(1);
       fixture.assertPreserved();
     } finally { internals.stopPolling(); }
   });
@@ -257,6 +263,16 @@ describe('Native reconnect preserves a running host', () => {
 });
 
 describe('Native catalog FX runtime and UI adapter', () => {
+  it.each(['HRM AUTO (M)', 'VOCODER'])('keeps the authored %s mix under the Native key', (type) => {
+    const engine = new (NativeAudioEngine as unknown as { new(): NativeAudioEngine })();
+    engine.setFxType('input', 0, type);
+    const legacy = { mix: 64 };
+    engine.setCatalogFxParameters('input', 0, legacy);
+    expect(engine.getCatalogFxParameterSnapshot('input', 0)).toMatchObject({ mix_percent: 64 });
+    expect(engine.getCatalogFxParameterSnapshot('input', 0)).not.toHaveProperty('mix');
+    expect(engine.getCatalogFxParameterSnapshot('input', 0, 0, { mix: 21 })).toMatchObject({ mix_percent: 21 });
+    expect(legacy).toEqual({ mix: 64 });
+  });
   it('routes Input and Track A–D selections, maps parameters, and records each API acknowledgement', async () => {
     const engine = NativeAudioEngine.getInstance();
     const { fakeBridge, byPath } = installBridge(engine);

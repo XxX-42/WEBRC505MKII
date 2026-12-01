@@ -206,6 +206,28 @@ describe('Browser HRM AUTO FX adapter', () => {
     unavailable.dispose();
   });
 
+  it('ignores stale unchanged targets but rejects a missed actual pitch change', async () => {
+    vi.stubGlobal('AudioWorkletNode', MockWorkletNode);
+    const voice = makePitchNode();
+    pitchHarness.create.mockResolvedValueOnce(voice).mockResolvedValueOnce(makePitchNode());
+    const fx = new BrowserHrmAutoFX(makeContext(), async () => undefined);
+    await fx.ready;
+    fx.setBypass(false);
+    const analyzer = MockWorkletNode.instances[0]!;
+
+    deliverTarget(analyzer, { frame: 0, voiceCount: 0, target1: -128, target2: -128 });
+    expect(fx.processorReady).toBe(true);
+    expect(voice.setPitch).not.toHaveBeenCalled();
+    deliverTarget(analyzer, { frame: 96_000, voiceCount: 1, target1: 4, target2: -128 });
+    deliverTarget(analyzer, { frame: 0, voiceCount: 1, target1: 4, target2: -128 });
+    expect(voice.setPitch).toHaveBeenCalledOnce();
+    expect(fx.processorReady).toBe(true);
+    deliverTarget(analyzer, { frame: 0, voiceCount: 1, target1: 7, target2: -128 });
+    expect(fx.error).toContain('scheduling deadline');
+    expect(voice.setPitch).toHaveBeenCalledOnce();
+    fx.dispose();
+  });
+
   it('rejects a partial two-voice startup and disconnects the one fulfilled pitch node', async () => {
     vi.stubGlobal('AudioWorkletNode', MockWorkletNode);
     const first = makePitchNode();

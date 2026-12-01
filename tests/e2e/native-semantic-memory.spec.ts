@@ -188,8 +188,8 @@ test('Native semantic Memory atomically publishes five PCM loops, seven FX banks
     await expect(icon).toHaveAttribute('data-state', 'active');
     const progress = icon.locator('.play-progress');
     await expect(progress).toHaveCount(1);
-    const firstProgress = await progress.getAttribute('style');
-    await expect.poll(() => progress.getAttribute('style')).not.toBe(firstProgress);
+    const firstProgress = await progress.getAttribute('data-progress');
+    await expect.poll(() => progress.getAttribute('data-progress')).not.toBe(firstProgress);
     await lcd.screenshot({ path: test.info().outputPath('native-loop-tracks.png') });
     await next.click();
     await next.click();

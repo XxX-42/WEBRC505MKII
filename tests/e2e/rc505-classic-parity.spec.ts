@@ -61,7 +61,7 @@ test('LOOP and MENU expose hardware roots; encoder push and EXIT retain context'
   await expect(lcd(page)).toHaveAttribute('data-classic-screen', 'menu-root');
 });
 
-test('Classic editor LCD fits all field cards and status row without clipping', async ({ page }) => {
+test('Classic editor LCD fits all field cards without reserving a routine status row', async ({ page }) => {
   for (const width of [1920, 1366]) {
     await page.setViewportSize({ width, height: width === 1920 ? 1080 : 768 });
     await button(page, 'loop').click();
@@ -70,23 +70,23 @@ test('Classic editor LCD fits all field cards and status row without clipping', 
     await expect(screen).toHaveAttribute('data-classic-screen', 'editor-track');
     const layout = await screen.evaluate((element) => {
       const rows = getComputedStyle(element).gridTemplateRows.split(' ').length;
-      const status = element.querySelector('.lcd-status')!.getBoundingClientRect();
+      const status = element.querySelector('.lcd-status');
       const grid = element.querySelector('.lcd-field-grid')!;
       const gridRect = grid.getBoundingClientRect();
       const cards = Array.from(grid.querySelectorAll<HTMLElement>('.lcd-field-card'));
       const cardLayouts = cards.map((card) => {
         const rect = card.getBoundingClientRect();
-        const children = Array.from(card.querySelectorAll<HTMLElement>('.lcd-field-label, input, output, button'));
+        const children = Array.from(card.querySelectorAll<HTMLElement>('.lcd-dial-label, input, output, button'));
         return { empty: card.classList.contains('is-empty'), height: rect.height, childCount: children.length, childrenInside: children.every((child) => {
           const childRect = child.getBoundingClientRect();
           return childRect.height > 0 && childRect.top >= rect.top - 1 && childRect.bottom <= rect.bottom + 1;
         }) };
       });
-      return { rows, statusTop: status.top, statusBottom: status.bottom, gridBottom: gridRect.bottom, cardLayouts };
+      return { rows, hasStatus: status !== null, screenBottom: element.getBoundingClientRect().bottom, gridBottom: gridRect.bottom, cardLayouts };
     });
-    expect(layout.rows, `${width}px grid rows`).toBe(3);
-    expect(layout.gridBottom, `${width}px grid/footer spacing`).toBeLessThanOrEqual(layout.statusTop + 1);
-    expect(layout.statusBottom).toBeGreaterThan(layout.statusTop);
+    expect(layout.rows).toBe(2);
+    expect(layout.hasStatus).toBe(false);
+    expect(layout.gridBottom).toBeLessThanOrEqual(layout.screenBottom);
     expect(layout.cardLayouts).toHaveLength(4);
     for (const card of layout.cardLayouts) {
       expect(card.height, `${width}px card height`).toBeGreaterThan(0);
@@ -298,14 +298,14 @@ test('virtual input records, plays, overdubs, stops and uses the Undo secondary 
   const progress = playbackIcon.locator('.play-progress');
   await expect(playbackIcon).toHaveAttribute('data-state', 'active');
   await expect(progress).toHaveCount(1);
-  const initialProgress = await progress.getAttribute('style');
-  await expect.poll(() => progress.getAttribute('style')).not.toBe(initialProgress);
+  const initialProgress = await progress.getAttribute('data-progress');
+  await expect.poll(() => progress.getAttribute('data-progress')).not.toBe(initialProgress);
   await expect(lcd(page).locator('.play-track[data-track="2"] .play-icon')).toHaveAttribute('data-state', 'empty');
   await lcd(page).screenshot({ path: info.outputPath('loop-tracks-playing.png') });
   await button(page, 'page-next').click();
   await button(page, 'page-next').click();
   const meter = lcd(page).locator('.play-meter[data-track="1"]');
-  await expect.poll(() => meter.locator('.lit').count()).toBeGreaterThan(0);
+  await expect.poll(() => meter.locator('[data-meter-segment]').count()).toBeGreaterThan(0);
   await lcd(page).screenshot({ path: info.outputPath('loop-level-playing.png') });
   await rec.click();
   await expect(rec).toHaveAttribute('data-led-color', 'yellow', { timeout: 10_000 });

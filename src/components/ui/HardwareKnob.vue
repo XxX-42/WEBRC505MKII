@@ -5,7 +5,8 @@
       `appearance-${appearance}`,
       { 'is-disabled': disabled },
       { 'is-interacting': isDragging },
-      { 'is-pressing': isPushHeld }
+      { 'is-pressing': isPushHeld },
+      { 'has-endless-visual': hasEndlessVisual }
     ]"
     role="slider"
     :tabindex="disabled ? -1 : 0"
@@ -54,8 +55,17 @@
 
       <!-- Knob Cap (css 3D) -->
       <div class="knob-cap" :style="knobStyle">
-        <div class="knob-indicator"></div>
-        <div class="knob-texture"></div>
+        <template v-if="hasEndlessVisual">
+          <svg class="knob-grip" :data-angle="endlessAngle" viewBox="0 0 100 100" aria-hidden="true">
+            <path v-for="(wall, shade) in gripSurface.walls" :key="shade" :d="wall" :fill="gripWallColors[shade]" />
+            <path :d="gripSurface.top" fill="#202126" />
+          </svg>
+          <div class="knob-top" aria-hidden="true"></div>
+        </template>
+        <template v-else>
+          <div class="knob-indicator"></div>
+          <div class="knob-texture"></div>
+        </template>
       </div>
     </div>
 
@@ -63,6 +73,18 @@
     <div class="knob-label" v-if="label">{{ label }}</div>
   </div>
 </template>
+
+<script lang="ts">
+const gripToothCount = 30;
+const gripPitch = 2 * Math.PI / gripToothCount;
+const gripWallColors = ['#16171a', '#222329', '#2d2f36', '#373940'];
+const gripProfile = Array.from({ length: gripToothCount }, (_, tooth) =>
+  ([[0, 43], [.20, 47], [.54, 47], [.76, 43]] as const).map(([phase, radius]) => {
+    const angle = (tooth + phase) * gripPitch;
+    return { x: Math.sin(angle) * radius, y: -Math.cos(angle) * radius };
+  }),
+).flat();
+</script>
 
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue';
@@ -96,6 +118,7 @@ const props = withDefaults(defineProps<{
   appearance?: 'standard' | 'classic';
   interactionMode?: InteractionMode;
   pushable?: boolean;
+  endlessVisual?: boolean;
   interactionContextKey?: string | number;
 }>(), {
   confirmedOnly: false,
@@ -112,6 +135,7 @@ const props = withDefaults(defineProps<{
   appearance: 'standard',
   interactionMode: 'value',
   pushable: false,
+  endlessVisual: false,
   interactionContextKey: undefined,
 });
 
@@ -156,6 +180,39 @@ const dragThresholdPx = 4;
 const pixelsPerRelativeStep = 4;
 const touchPushHoldMs = 350;
 
+// A relative encoder has no absolute cap position. Keep its visual angle separate
+// from the confirmed, bounded parameter value.
+const endlessAngle = ref(0);
+const degreesPerRelativeStep = 9;
+const hasEndlessVisual = computed(() => props.endlessVisual && props.interactionMode === 'relative');
+const gripSurface = computed(() => {
+  // Project the cap and extrude the same toothed profile down the grip wall.
+  // The cap rotates on its own axis while the projection and light stay fixed.
+  const angle = (endlessAngle.value % 360) * Math.PI / 180;
+  const cos = Math.cos(angle);
+  const sin = Math.sin(angle);
+  const points = gripProfile.map(({ x, y }) => ({
+    x: 50 + x * cos - y * sin,
+    y: 44 + (x * sin + y * cos) * .91,
+  }));
+  const wallDepth = 8;
+  const coordinate = (x: number, y: number) => `${x.toFixed(2)} ${y.toFixed(2)}`;
+  const walls = gripWallColors.map(() => '');
+  const top = points.map(({ x, y }) => coordinate(x, y));
+
+  points.forEach((a, index) => {
+    const next = (index + 1) % points.length;
+    const b = points[next]!;
+    const dx = b.x - a.x;
+    if (dx >= 0) return;
+    const dy = b.y - a.y;
+    const light = .5 - .5 * dy / Math.hypot(dx, dy);
+    const shade = Math.min(walls.length - 1, Math.floor(light * walls.length));
+    walls[shade] += `M${top[index]}L${top[next]}L${coordinate(b.x, b.y + wallDepth)}L${coordinate(a.x, a.y + wallDepth)}Z`;
+  });
+
+  return { top: `M${top.join('L')}Z`, walls };
+});
 const liveValue = ref(props.modelValue);
 // Relative gestures express intent; only parent readback is evidence of a value.
 const displayedValue = computed(() => !props.previewOnly && (props.interactionMode === 'relative' || props.confirmedOnly) ? props.modelValue : liveValue.value);
@@ -177,12 +234,10 @@ watch(() => props.modelValue, (value) => {
   }
 });
 
-const rotation = computed(() => {
-  return startAngle + (normalizedValue.value * rotationRange);
-});
+const rotation = computed(() => startAngle + normalizedValue.value * rotationRange);
 
 const knobStyle = computed(() => ({
-  transform: `rotate(${rotation.value}deg)`,
+  transform: hasEndlessVisual.value ? undefined : `rotate(${rotation.value}deg)`,
   width: `${props.size}px`,
   height: `${props.size}px`
 }));
@@ -340,6 +395,7 @@ const onPointerMove = (e: PointerEvent) => {
     isPushHeld.value = pointerGesture === 'pressRotate';
     const excess = Math.sign(axisDelta) * Math.max(0, Math.abs(axisDelta) - dragThresholdPx);
     pointerRemainder = excess;
+    if (hasEndlessVisual.value) endlessAngle.value += excess * degreesPerRelativeStep / pixelsPerRelativeStep;
     pointerLastAxis = pointerAxis === 'x' ? e.clientX : e.clientY;
   } else if (pointerAxis) {
     const axisPosition = pointerAxis === 'x' ? e.clientX : e.clientY;
@@ -347,6 +403,7 @@ const onPointerMove = (e: PointerEvent) => {
       ? axisPosition - pointerLastAxis
       : pointerLastAxis - axisPosition;
     pointerRemainder += axisDelta;
+    if (hasEndlessVisual.value) endlessAngle.value += axisDelta * degreesPerRelativeStep / pixelsPerRelativeStep;
     pointerLastAxis = axisPosition;
   }
 
@@ -509,6 +566,7 @@ const handleKeyDown = (event: KeyboardEvent) => {
 
 const emitKeyboardSteps = (delta: number, gesture: 'rotate' | 'pressRotate') => {
   if (delta === 0) return;
+  if (hasEndlessVisual.value) endlessAngle.value += delta * degreesPerRelativeStep;
   previewRelativeTurn(delta);
   const detail = interactionDetail('keyboard', gesture, undefined, keyboardPushHeld ? keyboardGestureStartedKey : props.interactionContextKey);
   if (gesture === 'pressRotate') emit('pressRotate', delta, detail);
@@ -675,6 +733,26 @@ onUnmounted(() => {
   box-shadow: 0 0 2px white;
 }
 
+.knob-grip,
+.knob-top {
+  position: absolute;
+  pointer-events: none;
+}
+
+.knob-grip {
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  filter: drop-shadow(0 2px 2px #06070a);
+}
+
+.knob-top {
+  inset: 8% 11% 20%;
+  border-radius: 50%;
+  background: linear-gradient(#303137, #24252b 30%, #202127 85%, #1b1c21);
+  box-shadow: inset 0 1px 1px #41434a, 0 1px 1px #17181b;
+}
+
 /* Grip Texture (Subtle concentric rings or gradient) */
 .knob-texture {
   position: absolute;
@@ -719,6 +797,11 @@ onUnmounted(() => {
   border: 1px solid #07080b;
   background: radial-gradient(circle at 34% 27%, #44434a 0%, #25252b 45%, #101115 100%);
   box-shadow: inset 0 1px rgba(255,255,255,.18), inset 0 -4px 6px rgba(0,0,0,.72), 0 3px 5px rgba(0,0,0,.78);
+}
+.hardware-knob-wrapper.appearance-classic.has-endless-visual .knob-cap {
+  border: 0;
+  background: none;
+  box-shadow: none;
 }
 .hardware-knob-wrapper.appearance-classic .knob-indicator {
   background: #d7d2dc;

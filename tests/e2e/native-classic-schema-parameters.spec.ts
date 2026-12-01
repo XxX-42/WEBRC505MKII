@@ -139,6 +139,17 @@ test('default Classic LCD exposes Native Input and shared Track named controls w
     }, location);
     await expect.poll(() => sidecarRate('input')).toBe(2.5);
     await expect.poll(() => sidecarRate('track')).toBe(3);
+    // Re-enter the official first parameter page and edit through its physical encoder.
+    await page.locator('[data-panel-control="exit"]').click();
+    await openLcdPage(page, 'track-fx-edit-button');
+    const depthKey = 'native-track-0-official_depth';
+    await expect(await findLcdField(page, depthKey)).toBeVisible();
+    const keys = await screen.locator('[data-field-key]').evaluateAll(fields => fields.map(field => field.getAttribute('data-field-key')));
+    const encoder = page.locator(`[data-panel-control="screen-encoder-${keys.indexOf(depthKey) + 1}"]`);
+    const depth = Number(await encoder.getAttribute('aria-valuenow'));
+    const delta = depth >= 100 ? -1 : 1;
+    await encoder.press(delta > 0 ? 'ArrowUp' : 'ArrowDown');
+    await expect.poll(async () => (await readRuntime('track'))?.acknowledgedParameters?.official_depth).toBe(depth + delta);
     await expect.poll(() => page.evaluate(async () => {
       const { AudioEngine } = await import('/src/audio/AudioEngine.ts');
       const engine = AudioEngine.getInstance();

@@ -1,6 +1,10 @@
 import { computed, inject, provide, reactive, ref, watch, type InjectionKey } from 'vue';
 import { useRc505LoopStatusColors } from './useRc505LoopStatusColors';
 import type { Rc505LoopStatusColor, Rc505LoopStatusColors, Rc505LoopStatusState } from '../ui/rc505/rc505ControlTypes';
+import { cloneFxPresetSlots } from '../ui/rc505/Rc505FxBankStore';
+import type { Rc505FxSwitchSettings } from '../ui/rc505/Rc505FxSwitchController';
+import type { FxSlotState } from './useFxPanelState';
+import type { FxLocation, FxSlotId } from './usePanelFocus';
 import { Transport } from '../core/Transport';
 import { TrackState } from '../core/types';
 import { useRc505LoopIndicator, type Rc505LoopIndicatorMode } from './useRc505LoopIndicator';
@@ -23,7 +27,28 @@ function hasPhrase(state: TrackState): boolean {
   return isAudible(state) || state === TrackState.STOPPED;
 }
 
+function createFxPreview() {
+  const bank = ref<FxSlotId>('A');
+  const selected = ref<FxSlotId>('A');
+  const profiles = reactive<Partial<Record<FxSlotId, FxSlotState[]>>>({});
+  const switches = reactive<Partial<Record<FxSlotId, Rc505FxSwitchSettings>>>({});
+  const slots = computed(() => profiles[bank.value] ?? []);
+  const slot = computed(() => slots.value.find(row => row.id === selected.value));
+  function openBank(id: FxSlotId, source: readonly FxSlotState[]): void {
+    profiles[id] ??= cloneFxPresetSlots(source);
+    bank.value = id;
+  }
+  function reset(): void {
+    for (const id of Object.keys(profiles) as FxSlotId[]) delete profiles[id];
+    for (const id of Object.keys(switches) as FxSlotId[]) delete switches[id];
+    bank.value = 'A';
+    selected.value = 'A';
+  }
+  return { bank, selected, slots, slot, switches, openBank, reset };
+}
+
 function createClassicPanelPreview() {
+  const fx: Record<FxLocation, ReturnType<typeof createFxPreview>> = { input: createFxPreview(), track: createFxPreview() };
   const tracks = reactive(Array.from({ length: 5 }, makeTrack));
   const undoLayer = ref(false);
   const loopStatusColors = ref<Rc505LoopStatusColors | null>(null);
@@ -124,10 +149,12 @@ function createClassicPanelPreview() {
     tracks.forEach(model => Object.assign(model, makeTrack()));
     undoLayer.value = false;
     indicatorMode.value = null;
+    fx.input.reset();
+    fx.track.reset();
     loopStatusColors.value = null;
   }
 
-  return { track, history, pressRecord, stopTrack, toggleTrackFx, toggleAllTransport, readPosition, readLevel, isAnyTrackPlaying, undoLayerActive, toggleUndoLayer, indicatorMode, loopStatusColors, reset };
+  return { track, history, pressRecord, stopTrack, toggleTrackFx, toggleAllTransport, readPosition, readLevel, isAnyTrackPlaying, undoLayerActive, toggleUndoLayer, indicatorMode, loopStatusColors, fx, reset };
 }
 
 const previewKey: InjectionKey<ReturnType<typeof createClassicPanelPreview>> = Symbol('Classic panel preview');
