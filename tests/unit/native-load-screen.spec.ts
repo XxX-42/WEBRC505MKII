@@ -73,4 +73,21 @@ describe('Native callback load LCD', () => {
     latency.sampleRate = NaN;
     expect(readNativeLoadScreen(reader)).toMatchObject({ status: 'UNKNOWN', rate: '—', block: '64 fr', deadline: '—' });
   });
+
+  it.each([256, 512, 1024])('distinguishes the software reference from live configuration at %i frames', block => {
+    const { reader, latency, pitch, slot } = fixture();
+    latency.bufferFrames = block;
+    pitch.enabled = pitch.active = false;
+    const input = ['filter.lpf', 'manual_pan', 'dynamics', 'radio'];
+    const shared = ['chorus', 'reverb', 'tape_echo', 'stereo_enhance'];
+    reader.getNativeCatalogFxSlotStatus.mockImplementation((path, index, id = 0) => ({
+      ...slot, acknowledgedEffectId: (path === 'input' ? input : shared)[index]!, appliedBypassed: id !== 0,
+    }));
+    const screen = readNativeLoadScreen(reader);
+    expect(screen.status).toBe('LIVE UNVERIFIED · REF 48k/1024');
+    expect(screen.detail).toContain('does not report callback confirmation for all rhythm settings');
+    expect(screen.detail).toContain('1024 frames (21.333 ms) had 0 misses in two runs of 3000');
+    expect(screen.detail).toContain('At 256 and 512 frames at least one run missed');
+    expect(screen.detail).toContain('Five stereo tracks playing, all shared gates on, no private FX, Pitch off');
+  });
 });
