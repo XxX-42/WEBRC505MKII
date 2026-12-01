@@ -153,12 +153,32 @@ describe('Browser semantic Memory', () => {
     const doc = await runtime.capture(); seed(9);
     const before = engine.tracks.map((track) => track.getRecoverySnapshot().buffer);
     const candidate = await runtime.prepare(doc, runtime.revision());
+    engine.setMonitoring(true);
     const revision = runtime.revision();
     engine.tracks[0]!.track.playLevel = 20; engine.tracks[0]!.track.playLevel = 100;
     expect(runtime.revision()).not.toBe(revision);
     await expect(candidate.commit()).rejects.toThrow(/changed/);
     expect(engine.tracks.map((track) => track.getRecoverySnapshot().buffer)).toEqual(before);
+    expect(engine.monitoringEnabled).toBe(true);
     await candidate.dispose();
+  });
+
+  it('mutes the existing input monitor only after Memory commits', async () => {
+    const { runtime, engine, context, seed } = harness();
+    seed(1);
+    const doc = await runtime.capture();
+    engine.setMonitoring(true);
+    const resumed = context.resume;
+    context.resume = vi.fn(async () => {
+      expect(engine.monitoringEnabled).toBe(false);
+      await resumed.call(context);
+    });
+    const candidate = await runtime.prepare(doc, runtime.revision());
+    expect(engine.monitoringEnabled).toBe(true);
+    await candidate.commit();
+    await candidate.dispose();
+    expect(context.resume).toHaveBeenCalledOnce();
+    expect(engine.monitoringEnabled).toBe(false);
   });
 
   it('publishes prepared settings and all PCM behind a suspension fence without replacing tracks', async () => {

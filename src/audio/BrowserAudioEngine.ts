@@ -2963,6 +2963,15 @@ export class BrowserAudioEngine implements IAudioEngine {
                     this.tracks.forEach((track, index) => { track.isReverse = saved.tracks[index]!.isReverse; });
                     committed = true;
                     gates?.adopt();
+                    // Resume the restored project with input monitoring muted.
+                    // Keep the incumbent monitoring unchanged if publication fails.
+                    if (this.monitoringEnabled) {
+                        this.monitorGainNode?.gain.setValueAtTime(0, this.context.currentTime);
+                        this.monitoringEnabled = false;
+                        for (const listener of this.monitoringListeners) {
+                            try { listener(false); } catch (error) { console.error('Memory monitoring observer failed:', error); }
+                        }
+                    }
                     // Disposing detached nodes is best effort and cannot turn a published Memory into a failed load.
                     for (const bank of oldBanks) { try { bank.dispose(); } catch { /* detached */ } }
                     for (const fx of [...oldInput, ...oldTrack]) { try { fx?.dispose(); } catch { /* detached */ } }
