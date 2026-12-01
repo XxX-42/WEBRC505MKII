@@ -46,12 +46,13 @@ beforeEach(() => {
   const view = panel.classicState.value.view;
   if (view.kind === 'play') for (let i = view.pageIndex; i > 0; i--) panel.classicDispatch({ type: 'PAGE', direction: -1 });
   panel.goHome();
-  fixture.memory = { state: reactive({ number: 23, name: 'Session 23', available: true, busy: false, reason: '', error: '' }),
-    refresh: vi.fn(), load: vi.fn(async () => {}), save: vi.fn(), clear: vi.fn() };
+  fixture.memory = { state: reactive({ number: 23, name: 'Session 23', available: true, dirty: false, busy: false, reason: '', error: '' }),
+    refresh: vi.fn(), load: vi.fn(async () => {}), save: vi.fn(), clear: vi.fn(), hasRecovery: vi.fn(async () => false) };
   const listeners = new Set<() => void>();
   notify = () => listeners.forEach(listener => listener());
   fixture.engine = {
     tracks: [], getMode: () => 'browser', getMixerControlIdentity: () => 'fixture-browser',
+    createRc505MemoryRuntime: () => ({ revision: () => 'session-23-revision-1' }),
     getCapabilities: () => ({ supportsInputFx: true, supportsTrackFx: true, supportsOutputLevel: true }),
     getUiStatus: () => ({ ready: true, engineRunning: true, message: 'READY', lastError: '' }),
     getTrackHasPhrase: () => false, getOutputLevel: () => 100, getMixerState: () => ({ available: true, main: 100, tracks: [] }),
@@ -118,7 +119,7 @@ describe('Classic FX Play component', () => {
     const originalEngine = fixture.engine;
     const knobs = center.findAllComponents({ name: 'HardwareKnob' });
     knobs[0]!.vm.$emit('rotate', 1); await flushPromises();
-    expect(fixture.memory.load).toHaveBeenCalledWith(24);
+    expect(fixture.memory.load).toHaveBeenCalledWith(24, undefined);
     knobs[1]!.vm.$emit('rotate', 1); knobs[3]!.vm.$emit('rotate', 1); await nextTick();
     expect(fixture.memory.load).toHaveBeenCalledTimes(1);
     await center.get('[data-panel-control="enter"]').trigger('click');
@@ -221,7 +222,26 @@ describe('Classic FX Play component', () => {
     expect(knobs[0]!.props('disabled')).toBe(false);
     expect(knobs.slice(1).every(item => item.props('disabled'))).toBe(true);
     knobs[0]!.vm.$emit('rotate', 1); await flushPromises();
-    expect(fixture.memory.load).toHaveBeenCalledWith(24);
+    expect(fixture.memory.load).toHaveBeenCalledExactlyOnceWith(24, undefined);
+  });
+
+  it('routes a dirty Play Memory rotation to the project decision and cancels it on EXIT', async () => {
+    fixture.memory.state.dirty = true;
+    const center = await render(6);
+    const rotateMemory = async () => {
+      center.getComponent('[data-panel-control="screen-encoder-1"]').vm.$emit('rotate', 1);
+      await flushPromises();
+    };
+    await rotateMemory();
+    expect(panel.classicState.value.view).toMatchObject({ kind: 'editor', target: 'menu', category: 'project' });
+    expect(fixture.memory.load).not.toHaveBeenCalled();
+    await center.get('[data-panel-control="exit"]').trigger('click'); await flushPromises();
+    expect(panel.classicState.value.view).toEqual({ kind: 'play', pageIndex: 6 });
+    expect(fixture.memory.state).toMatchObject({ dirty: true, number: 23, name: 'Session 23' });
+    expect(fixture.memory.load).not.toHaveBeenCalled();
+    fixture.memory.state.dirty = false;
+    await rotateMemory();
+    expect(fixture.memory.load).toHaveBeenCalledExactlyOnceWith(24, undefined);
   });
 
   it('shows a concise Browser startup hint and preserves the diagnostic title', async () => {
