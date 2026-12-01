@@ -36,7 +36,7 @@ describe('PREAMP controls', () => {
     const native = { setCatalogFxParameters: vi.fn() };
     const browser = { setFxNamedParameters: vi.fn() };
     const engine = Object.create(AudioEngine.prototype) as AudioEngine;
-    Object.assign(engine, { currentMode: 'native', nativeEngine: native, browserEngine: browser });
+    Object.assign(engine, { currentMode: 'native', nativeEngineInstance: native, browserEngine: browser });
     const parameters = { model: 3, gainPercent: 72, bassDb: 4.5, middleDb: -2, trebleDb: 6, levelDb: -3 };
 
     engine.setPreampParameters('input', 2, parameters);

@@ -34,7 +34,7 @@ describe('clean-room G2B controls', () => {
     const native = { setCatalogFxParameters: vi.fn() };
     const browser = { setFxNamedParameters: vi.fn() };
     const engine = Object.create(AudioEngine.prototype) as AudioEngine;
-    Object.assign(engine, { currentMode: 'native', nativeEngine: native, browserEngine: browser });
+    Object.assign(engine, { currentMode: 'native', nativeEngineInstance: native, browserEngine: browser });
     const parameters = toCatalogG2bParameters({ tracking: 31, blend: 84, body: 420 });
     engine.setCatalogFxParameters('input', 1, parameters);
     expect(native.setCatalogFxParameters).toHaveBeenCalledWith('input', 1, parameters);

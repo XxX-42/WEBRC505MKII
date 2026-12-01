@@ -1,4 +1,5 @@
 import type { TrackAudio } from './TrackAudio';
+import { rememberAudioMode, resolveInitialMode } from './audioModePreference';
 import type { Rc505MemoryRuntime } from './Rc505Memory';
 import { fenceRc505MemoryRuntime } from './Rc505MemoryRuntimeFence';
 import type { MixerChannel, MixerState } from './Mixer';
@@ -14,6 +15,7 @@ import type { BrowserFxAlgorithm, BrowserFxParameters } from './fx/dsp/BrowserFx
 import type { NativeFxPath } from './nativeFxCatalog';
 import type { NativeStepSlicerParameters } from './nativeStepSlicerParameters';
 import type { BrowserRecoverySnapshot } from './BrowserRecoverySnapshot';
+import { unavailablePerformanceRecorderStatus } from './export/BrowserPerformanceRecorder';
 import { buildBrowserRecoveryCandidate } from './BrowserRecoveryCandidate';
 import { toBrowserPreampParameters, toNativePreampParameters, type PreampParameters } from './preampParameters';
 import { MidiInputController, type MidiInputState, type MidiNoteEvent } from './MidiInputController';
@@ -151,20 +153,6 @@ export interface TrackFxStatus {
 
 export type NativeUiStatus = AudioUiStatus;
 
-const AUDIO_MODE_KEY = 'webrc505_audio_mode';
-
-function resolveInitialMode(): AudioMode {
-  const params = new URLSearchParams(window.location.search);
-  const requested = params.get('audio');
-  if (requested === 'browser' || requested === 'native') {
-    localStorage.setItem(AUDIO_MODE_KEY, requested);
-    return requested;
-  }
-
-  const stored = localStorage.getItem(AUDIO_MODE_KEY);
-  return stored === 'browser' ? 'browser' : 'native';
-}
-
 function mapNativeDevices(devices: NativeDeviceInfo[]): AudioDeviceInfo[] {
   return devices.map((device) => ({
     id: device.id,
@@ -184,7 +172,10 @@ function mapBrowserDevices(devices: MediaDeviceInfo[], sampleRate: number): Audi
 export class AudioEngine {
   private static instance: AudioEngine;
 
-  private readonly nativeEngine = NativeAudioEngine.getInstance();
+  private nativeEngineInstance: NativeAudioEngine | null = null;
+  private get nativeEngine(): NativeAudioEngine {
+    return this.nativeEngineInstance ??= NativeAudioEngine.getInstance();
+  }
   private browserEngine: BrowserAudioEngine | null = null;
   private currentMode: AudioMode = resolveInitialMode();
   private modeGeneration = 0;
@@ -220,7 +211,7 @@ export class AudioEngine {
   }
 
   public static setPreferredMode(mode: AudioMode) {
-    localStorage.setItem(AUDIO_MODE_KEY, mode);
+    rememberAudioMode(mode);
   }
 
   public getMode(): AudioMode {
@@ -302,7 +293,7 @@ export class AudioEngine {
   }
 
   public get nativeLooperStorageBudgetBytes(): number {
-    return this.nativeEngine.nativeLooperStorageBudgetBytes;
+    return this.currentMode === 'native' ? this.nativeEngine.nativeLooperStorageBudgetBytes : 0;
   }
 
   public get selectedBufferFrames(): number {
@@ -425,6 +416,7 @@ export class AudioEngine {
     // apparent failed transaction.
     this.runRecoveryPostCommitCleanup('old Browser UI subscription cleanup', () => oldBinding?.dispose());
     this.runRecoveryPostCommitCleanup('old Browser MIDI subscription cleanup', () => oldMidiUnsubscribe?.());
+    this.runRecoveryPostCommitCleanup('Browser performance take handoff', () => candidate.inheritPerformanceRecording(expectedOldEngine));
     try {
       // Once the candidate is published, the old context no longer needs its
       // render graph. Disposal preserves PCM/history references on the returned
@@ -636,6 +628,7 @@ export class AudioEngine {
   }
 
   public getNativeTrackPanStatus(trackId: number) { return this.currentMode === 'native' ? this.nativeEngine.getNativeTrackPanStatus(trackId) : null; }
+  public getNativePitchStatus() { return this.currentMode === 'native' ? this.nativeEngine.getNativePitchStatus() : null; }
   public isNativeTrackPanWritePending(): boolean { return this.currentMode === 'native' && this.nativeEngine.isNativeTrackPanWritePending(); }
   public hasPendingNativeTrackPanChanges(): boolean { return this.currentMode === 'native' && this.nativeEngine.hasPendingNativeTrackPanChanges(); }
   public async setNativeTrackPan(trackId: number, value: number, context?: NativeTrackPanEditContext): Promise<void> {
@@ -1478,6 +1471,27 @@ export class AudioEngine {
     if ('toggleReverse' in this.activeEngine && typeof this.activeEngine.toggleReverse === 'function') {
       return this.activeEngine.toggleReverse(trackIndex);
     }
+  }
+
+  public getPerformanceRecordingStatus() {
+    if (this.currentMode !== 'browser') return unavailablePerformanceRecorderStatus('Performance recording is available in Browser audio.');
+    return this.browserEngine?.getPerformanceRecordingStatus()
+      ?? unavailablePerformanceRecorderStatus('Start Browser audio before recording the Master output.');
+  }
+
+  public async startPerformanceRecording(): Promise<void> {
+    if (this.currentMode !== 'browser') throw new Error('Performance recording is available in Browser audio.');
+    await this.browser.startPerformanceRecording();
+  }
+
+  public async stopPerformanceRecording(): Promise<void> {
+    if (this.currentMode !== 'browser') throw new Error('Performance recording is available in Browser audio.');
+    await this.browser.stopPerformanceRecording();
+  }
+
+  public async exportPerformanceWav(): Promise<Blob> {
+    if (this.currentMode !== 'browser') throw new Error('Performance recording is available in Browser audio.');
+    return this.browser.exportPerformanceWav();
   }
 
   private get activeEngine() {

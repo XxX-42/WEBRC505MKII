@@ -1,8 +1,9 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
-async function loadEngineForSearch(search: string) {
+async function loadEngineForSearch(search: string, preferredMode?: string) {
   vi.resetModules();
   localStorage.clear();
+  if (preferredMode) localStorage.setItem('webrc505_audio_mode', preferredMode);
   window.history.replaceState({}, '', search);
   const module = await import('../../src/audio/AudioEngine');
   return module.AudioEngine.getInstance();
@@ -13,6 +14,27 @@ describe('AudioEngine capabilities', () => {
     localStorage.clear();
     // Transform cold dependencies in the hook; each loader still resets module state.
     await import('../../src/audio/AudioEngine');
+  });
+
+  it('defaults a fresh profile to Browser without constructing a Native engine', async () => {
+    vi.resetModules();
+    window.history.replaceState({}, '', '/');
+    const { NativeAudioEngine } = await import('../../src/audio/NativeAudioEngine');
+    const native = vi.spyOn(NativeAudioEngine, 'getInstance');
+    try {
+      const { AudioEngine } = await import('../../src/audio/AudioEngine');
+      const engine = AudioEngine.getInstance();
+      expect(engine.getMode()).toBe('browser');
+      expect(engine.getUiStatus().mode).toBe('browser');
+      expect(engine.nativeLooperStorageBudgetBytes).toBe(0);
+      expect(native).not.toHaveBeenCalled();
+    } finally { native.mockRestore(); }
+  });
+
+  it('retains a saved Native preference and lets an explicit URL override it', async () => {
+    expect((await loadEngineForSearch('/', 'native')).getMode()).toBe('native');
+    expect((await loadEngineForSearch('/?audio=browser', 'native')).getMode()).toBe('browser');
+    expect(localStorage.getItem('webrc505_audio_mode')).toBe('browser');
   });
 
   it('routes the Browser output knob through the master gain and bounds its value', async () => {

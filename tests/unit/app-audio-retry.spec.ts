@@ -5,10 +5,15 @@ describe('App audio startup', () => {
   let wrapper: VueWrapper | null = null;
   afterEach(() => {
     wrapper?.unmount(); wrapper = null;
-    vi.resetModules(); vi.doUnmock('../../src/audio/AudioEngine'); vi.clearAllMocks();
+    vi.resetModules();
+    vi.doUnmock('../../src/audio/AudioEngine');
+    vi.doUnmock('../../src/audio/browserAudioCapabilities');
+    vi.doUnmock('../../src/composables/useRc505Memory');
+    vi.doUnmock('../../src/audio/export/downloadProjectEnvelope');
+    vi.clearAllMocks();
   });
 
-  async function setup(mode = 'browser') {
+  async function setup(mode = 'browser', issues: { outputIssue?: string; inputIssue?: string } = {}) {
     const status = { mode, bridgeAvailable: mode === 'browser', engineRunning: false, ready: false,
       message: mode.toUpperCase() + ' AUDIO NOT INITIALIZED', lastError: '', inputReady: false, inputError: '' };
     let listener: ((value: typeof status) => void) | undefined;
@@ -26,13 +31,25 @@ describe('App audio startup', () => {
       prepareInputFromUserActivation: vi.fn(async () => { status.inputReady = true; listener?.({ ...status }); }),
       resumeFromUserActivation: vi.fn(async () => undefined), hasUnsavedLoops: vi.fn(() => false),
       restartNativeAudio: vi.fn(async () => undefined),
+      getPerformanceRecordingStatus: vi.fn(() => ({ hasUnsavedTake: false })),
     };
+    const memory = { state: { busy: false, dirty: false, name: 'Test set' }, refresh: vi.fn(),
+      exportProject: vi.fn(async () => new Uint8Array([1, 2, 3])) };
+    const download = vi.fn();
     vi.doMock('../../src/audio/AudioEngine', () => ({ AudioEngine: { getInstance: () => engine, setPreferredMode: vi.fn() } }));
+    vi.doMock('../../src/audio/browserAudioCapabilities', () => ({
+      inspectBrowserAudioCapabilities: () => ({
+        outputIssue: issues.outputIssue ? { message: issues.outputIssue } : null,
+        inputIssue: issues.inputIssue ? { message: issues.inputIssue } : null,
+      }),
+    }));
+    vi.doMock('../../src/composables/useRc505Memory', () => ({ useRc505Memory: () => memory }));
+    vi.doMock('../../src/audio/export/downloadProjectEnvelope', () => ({ downloadProjectEnvelope: download }));
     const App = (await import('../../src/App.vue')).default;
     wrapper = mount(App, { global: { stubs: { Teleport: true, WebToolLayer: true, ClassicShell: true, TechShell: true } } });
     await flushPromises();
     return {
-      engine, status,
+      engine, status, memory, download,
       emitStatus: () => listener?.({ ...status }),
       setRecoveryPending: (value: boolean) => { recoveryPending = value; },
       setContextClosed: (value: boolean) => { contextClosed = value; },
@@ -73,6 +90,40 @@ describe('App audio startup', () => {
     await wrapper!.get('[data-testid="start-audio"]').trigger('click'); await flushPromises();
     expect(engine.prepareInputFromUserActivation).toHaveBeenCalledTimes(2);
     expect(wrapper!.find('[role="alert"]').exists()).toBe(false);
+  });
+
+  it('reports the missing output capability before starting the engine', async () => {
+    const { engine } = await setup('browser', { outputIssue: 'AudioWorklet is unavailable' });
+    await wrapper!.get('[data-testid="start-audio"]').trigger('click');
+    await flushPromises();
+    expect(engine.init).not.toHaveBeenCalled();
+    expect(engine.prepareInputFromUserActivation).not.toHaveBeenCalled();
+    expect(wrapper!.get('[role="alert"]').text()).toContain('AudioWorklet is unavailable');
+  });
+
+  it('starts output and reports missing microphone capability without requesting permission', async () => {
+    const { engine } = await setup('browser', { inputIssue: 'Microphone capture is unavailable' });
+    await wrapper!.get('[data-testid="start-audio"]').trigger('click');
+    await flushPromises();
+    expect(engine.init).toHaveBeenCalledOnce();
+    expect(engine.prepareInputFromUserActivation).not.toHaveBeenCalled();
+    expect(wrapper!.get('[data-testid="input-status"]').text()).toContain('OUTPUT READY');
+    expect(wrapper!.get('[role="alert"]').text()).toContain('Microphone capture is unavailable');
+  });
+
+  it('exports a dirty project before switching backends and keeps the original audio session open', async () => {
+    const { engine, memory, download, status, emitStatus } = await setup();
+    status.ready = true;
+    memory.state.dirty = true;
+    emitStatus();
+    await wrapper!.get('.control-cluster > button:nth-child(2)').trigger('click');
+    const dialog = wrapper!.get('[role="alertdialog"]');
+    await dialog.get('button:nth-child(2)').trigger('click');
+    await flushPromises();
+    expect(memory.exportProject).toHaveBeenCalledOnce();
+    expect(download).toHaveBeenCalledWith(new Uint8Array([1, 2, 3]), 'Test set');
+    expect(engine.getMode()).toBe('browser');
+    expect(wrapper!.find('[role="alertdialog"]').exists()).toBe(false);
   });
 
   it('keeps retries output-only after recovered context resumes but output setup fails', async () => {

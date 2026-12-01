@@ -32,7 +32,7 @@ test(`Native browser bridge exports a stereo tone through ${rendererName} HQ_REN
     }
     expect(ready, 'Native simulation host did not start on 127.0.0.1:18755').toBe(true);
 
-    await page.goto('/');
+    await page.goto('/?audio=native');
     const strip = page.locator('[data-track-id="1"]');
     await expect(page.locator('.top-status-strip')).toContainText('NATIVE AUDIO READY', { timeout: 20_000 });
     await expect(page.locator('.top-status-strip')).toContainText('TRACK A–D AVAILABLE');

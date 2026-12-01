@@ -7,6 +7,9 @@ import TechShell from './components/shells/TechShell.vue';
 import { AudioEngine, type AudioMode, type AudioUiStatus } from './audio/AudioEngine';
 import { useUiStyle } from './composables/useUiStyle';
 import { useRc505Memory } from './composables/useRc505Memory';
+import { provideBrowserOnboarding } from './composables/useBrowserOnboarding';
+import { inspectBrowserAudioCapabilities } from './audio/browserAudioCapabilities';
+import { downloadProjectEnvelope } from './audio/export/downloadProjectEnvelope';
 
 const engine = AudioEngine.getInstance();
 const semanticMemory = useRc505Memory();
@@ -21,16 +24,20 @@ const audioMode = ref<AudioMode>(engine.getMode());
 const uiStatus = ref<AudioUiStatus>(engine.getUiStatus());
 const confirmation = ref('');
 const confirmationSurface = ref<'classic' | 'enhanced'>('enhanced');
+const offerProjectDownload = ref(false);
+let switchingBackend = false;
+let confirmedNavigation = false;
 const cancelConfirmationButton = ref<HTMLButtonElement | null>(null);
 let resolveConfirmation: ((confirmed: boolean) => void) | null = null;
 let confirmationOpener: HTMLElement | null = null;
 let unsubscribeStatus: (() => void) | null = null;
 
-function requestConfirmation(message: string, surface: 'classic' | 'enhanced' = 'enhanced'): Promise<boolean> {
+function requestConfirmation(message: string, surface: 'classic' | 'enhanced' = 'enhanced', allowProjectDownload = false): Promise<boolean> {
   if (resolveConfirmation) return Promise.resolve(false);
   confirmationOpener = document.activeElement instanceof HTMLElement ? document.activeElement : null;
   confirmation.value = message;
   confirmationSurface.value = surface;
+  offerProjectDownload.value = allowProjectDownload;
   window.dispatchEvent(new CustomEvent('rc505-confirmation-state', { detail: { open: true, surface, prompt: message } }));
   void nextTick(() => cancelConfirmationButton.value?.focus());
   return new Promise((resolve) => { resolveConfirmation = resolve; });
@@ -40,6 +47,7 @@ function finishConfirmation(confirmed: boolean): void {
   if (!confirmation.value) return;
   window.dispatchEvent(new CustomEvent('rc505-confirmation-state', { detail: { open: false, surface: confirmationSurface.value, accepted: confirmed } }));
   confirmation.value = '';
+  offerProjectDownload.value = false;
   resolveConfirmation?.(confirmed);
   resolveConfirmation = null;
   const opener = confirmationOpener;
@@ -88,7 +96,10 @@ const initAudio = async (silent = false) => {
   initInFlight.value = true;
   initStarted.value = true;
   try {
+    const capabilities = audioMode.value === 'browser' ? inspectBrowserAudioCapabilities() : null;
+    if (capabilities?.outputIssue) throw new Error(capabilities.outputIssue.message);
     await engine.init();
+    if (capabilities?.inputIssue) throw new Error(capabilities.inputIssue.message);
     if (audioMode.value === 'browser') await engine.prepareInputFromUserActivation();
     isInitialized.value = engine.getUiStatus().ready;
     uiStatus.value = engine.getUiStatus();
@@ -161,14 +172,47 @@ const retryAudio = () => {
   void initAudio();
 };
 
+const onboarding = provideBrowserOnboarding(retryAudio);
+
+async function downloadBeforeSwitch(): Promise<void> {
+  if (!offerProjectDownload.value) return;
+  // Stay in this session even if the browser cancels or blocks the download.
+  finishConfirmation(false);
+  try {
+    const bytes = await semanticMemory.exportProject();
+    downloadProjectEnvelope(bytes, semanticMemory.state.name);
+  } catch (error) {
+    actionError.value = error instanceof Error ? error.message : String(error);
+    initError.value = actionError.value;
+  }
+}
+
+function protectPerformanceTake(event: BeforeUnloadEvent): void {
+  if (confirmedNavigation || audioMode.value !== 'browser') return;
+  if (engine.getPerformanceRecordingStatus().hasUnsavedTake) {
+    event.preventDefault();
+    event.returnValue = '';
+  }
+}
+
 const toggleAudioMode = async () => {
+  if (switchingBackend || confirmation.value) return;
   if (semanticMemory.state.busy) { actionError.value = 'Finish the pending Memory transaction before changing audio backend.'; return; }
-  if (engine.hasUnsavedLoops() && !await requestConfirmation('Switching audio mode reloads the app and discards the current unsaved loops. Continue?')) return;
-  const nextMode: AudioMode = audioMode.value === 'browser' ? 'native' : 'browser';
-  AudioEngine.setPreferredMode(nextMode);
-  const nextUrl = new URL(window.location.href);
-  nextUrl.searchParams.set('audio', nextMode);
-  window.location.href = nextUrl.toString();
+  switchingBackend = true;
+  try {
+    semanticMemory.refresh();
+    if (audioMode.value === 'browser' && engine.getPerformanceRecordingStatus().hasUnsavedTake &&
+      !await requestConfirmation('Switching discards this performance take. Cancel to stop and export its WAV, or continue to discard.')) return;
+    if ((engine.hasUnsavedLoops() || (uiStatus.value.ready && semanticMemory.state.dirty)) &&
+      !await requestConfirmation('Switching audio mode reloads this session. Export your stopped project, cancel, or continue without saving.', 'enhanced', true)) return;
+    if (semanticMemory.state.busy) return;
+    const nextMode: AudioMode = audioMode.value === 'browser' ? 'native' : 'browser';
+    AudioEngine.setPreferredMode(nextMode);
+    const nextUrl = new URL(window.location.href);
+    nextUrl.searchParams.set('audio', nextMode);
+    confirmedNavigation = true;
+    window.location.href = nextUrl.toString();
+  } finally { switchingBackend = false; }
 };
 
 const openSettings = () => window.dispatchEvent(new CustomEvent('rc505-open-audio-settings'));
@@ -190,6 +234,7 @@ const restartNativeAudio = async () => {
 };
 
 onMounted(() => {
+  window.addEventListener('beforeunload', protectPerformanceTake);
   unsubscribeStatus = engine.onStatusChange((status) => {
     audioMode.value = status.mode;
     uiStatus.value = status;
@@ -207,6 +252,7 @@ onMounted(() => {
 });
 
 onUnmounted(() => {
+  window.removeEventListener('beforeunload', protectPerformanceTake);
   resolveConfirmation?.(false);
   unsubscribeStatus?.();
   window.removeEventListener('rc505-toggle-ui-style', toggleStyle);
@@ -230,7 +276,7 @@ onUnmounted(() => {
       :capability-summary="capabilitySummary"
       :ui-status="uiStatus"
       :memory-busy="semanticMemory.state.busy"
-      @retry-audio="retryAudio"
+      @retry-audio="onboarding.startRecording"
       @toggle-audio-mode="toggleAudioMode"
       @toggle-ui-style="toggleStyle"
       @open-settings="openSettings"
@@ -254,6 +300,7 @@ onUnmounted(() => {
         <p id="audio-confirm-message">{{ confirmation }}</p>
         <div class="confirmation-actions">
           <button ref="cancelConfirmationButton" type="button" @click="finishConfirmation(false)">CANCEL</button>
+          <button v-if="offerProjectDownload" type="button" @click="downloadBeforeSwitch">EXPORT PROJECT</button>
           <button type="button" @click="finishConfirmation(true)">CONTINUE</button>
         </div>
       </section>

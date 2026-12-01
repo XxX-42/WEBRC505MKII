@@ -65,7 +65,7 @@ describe('clean-room SYNTH control contract', () => {
     const native = { setCatalogFxParameters: vi.fn() };
     const browser = { setFxNamedParameters: vi.fn() };
     const engine = Object.create(AudioEngine.prototype) as AudioEngine;
-    Object.assign(engine, { currentMode: 'native', nativeEngine: native, browserEngine: browser });
+    Object.assign(engine, { currentMode: 'native', nativeEngineInstance: native, browserEngine: browser });
     const parameters = createDefaultSynthParameters();
 
     engine.setCatalogFxParameters('input', 1, { ...parameters });
