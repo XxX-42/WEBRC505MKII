@@ -186,10 +186,6 @@ function reconcileNativeNamedParameters() {
   }
   if (changed) persistNativeFxSlots();
 }
-engine.onStatusChange(() => {
-  reconcileNativeNamedParameters();
-  nativeStatusRevision.value += 1;
-});
 
 let initialized = false;
 let memoryHydrating = 0;
@@ -535,6 +531,10 @@ function ensureInitialized() {
   }
 
   initialized = true;
+  engine.onStatusChange(() => {
+    reconcileNativeNamedParameters();
+    nativeStatusRevision.value += 1;
+  });
   ensureBrowserTrackFxStateInitialized();
   loadSlots();
   loadNativeFxSlots();
