@@ -35,6 +35,15 @@ The [large-block sweep](large-classic-matrix.json) used 48 kHz, five stereo play
 | 512 | 10.667 | 3.025, 1.846 | 5.485, 3.186 | 11.485, 5.178 | 1, 0 |
 | 1024 | 21.333 | 6.561, 3.103 | 11.432, 5.885 | 14.730, 11.048 | 0, 0 |
 
-The allocation tracker reported zero across all rows. The PCM hash matched within each repeated block size. 1024 frames is the lowest passing block in this repeat series for the specified software playback profile. The LCD compares confirmed configuration to the benchmark case. The observed timing depends on current host load and the chosen settings. Timing tails much higher than the median persisted across block sizes. The callback wall timer includes scheduler interruptions, and these measurements do not identify the source of an individual interruption.
+The allocation tracker reported zero across all rows. The PCM hash matched within each repeated block size. 1024 frames is the lowest passing block in this series for the specified software playback profile. The Native Load LCD displays this reference alongside live readback. The observed timing depends on current host load and settings. The callback wall timer includes scheduler interruptions.
+
+### Final Native source retest
+
+The [final-source receipt](final-repeat-classic.json) repeats 512 and 1024 frames with the INPUT THRU queue fix. Each pass ran 3,000 callbacks and had zero tracked allocations. Per-block PCM hashes match both passes and the previous series.
+
+| Frames | Budget ms | P50 ms | P95 ms | P99 ms | P99.9 ms | Max ms | Deadline misses |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 512 | 10.667 | 1.126 / 1.565 | 1.896 / 2.434 | 2.140 / 3.795 | 3.275 / 6.995 | 3.541 / 11.930 | 0 / 1 |
+| 1024 | 21.333 | 2.077 / 2.025 | 3.660 / 2.756 | 4.769 / 3.882 | 7.323 / 5.206 | 15.032 / 9.965 | 0 / 0 |
 
 Physical latency, XRUNs and device endurance are **HARDWARE_BLOCKED** in this device-free harness. A read-only Windows inventory found 23 present MEDIA and AudioEndpoint devices and 10 sound adapters with OK status. No device matched the RC-505, BOSS or Roland names, and no Native host listened on port 17755. No audio device, driver, application, effect configuration or audio session was changed for the measurements.
