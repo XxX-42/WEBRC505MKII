@@ -294,12 +294,25 @@ test('Clear followed by immediate REC waits for the old shared capture pool rele
 
     // Return the exact old session buffers. The worklet acknowledges pool
     // availability only after this transfer, then the new REC may reserve.
+    let oldPoolReleased = false;
+    port.onmessage = (event: MessageEvent) => {
+      if (event.data?.type === 'CAPTURE_POOL_RELEASED' && event.data.sessionId === oldSession.sessionId) {
+        oldPoolReleased = true;
+      }
+      originalHandler?.call(port, event);
+    };
+    const heldChunkCount = heldChunks.length;
+    const lateChunk = heldChunks.pop()!;
     for (const held of heldChunks) originalHandler?.call(port, held);
+    // Exercise an old chunk delivered on the next turn after fixture release.
+    await new Promise<void>(resolve => {
+      setTimeout(() => { port.onmessage?.call(port, lateChunk); resolve(); }, 0);
+    });
     await immediateStart;
     port.onmessage = originalHandler;
     const newSession = track.recordingCaptureSession;
-    if (!newSession || newSession.sessionId === oldSession.sessionId) {
-      throw new Error('The immediate REC did not receive a fresh shared session after old-pool reclamation');
+    if (!oldPoolReleased || !newSession || newSession.sessionId === oldSession.sessionId) {
+      throw new Error('The immediate REC did not receive a fresh shared session after old-pool reclamation: ' + (track.recordingDiagnostic ?? 'no diagnostic'));
     }
     await waitFor(() => track.recordingCaptureStartAcknowledged === true, 'the new worklet start acknowledgement');
     await new Promise((resolve) => setTimeout(resolve, 120));
@@ -330,15 +343,15 @@ test('Clear followed by immediate REC waits for the old shared capture pool rele
     const canceledStart = track.startRecording();
     await waitFor(() => track.recordingStarting === true, 'the second REC pool-release wait');
     track.triggerStop();
+    cancelPort.onmessage = cancelHandler;
     for (const held of cancelChunks) cancelHandler?.call(cancelPort, held);
     await canceledStart;
-    cancelPort.onmessage = cancelHandler;
     await waitFor(() => track.recordingCaptureSession === null && !track.recordingStarting,
       'canceled REC to remain canceled after pool reclamation');
     const canceledState = { recording: track.isRecording, state: track.state, hasBuffer: !!track.audioBuffer };
     source.stop();
     return { oldSessionId: oldSession.sessionId, newSessionId: newSession.sessionId,
-      heldChunkCount: heldChunks.length, frames, canceledState };
+      heldChunkCount, frames, canceledState };
   });
 
   expect(result.newSessionId).not.toBe(result.oldSessionId);
