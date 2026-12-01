@@ -122,6 +122,23 @@ test.describe.serial('one Browser musician session, saved and resumed in a fresh
   const nativeTraffic: string[] = [];
 
   test.afterAll(async () => { await active?.close(); });
+  test.afterEach(async ({}, info) => {
+    if (info.status === info.expectedStatus || !page || page.isClosed()) return;
+    const state = await page.evaluate(async () => {
+      const path = '/src/audio/AudioEngine.ts';
+      const { AudioEngine } = await import(path);
+      const engine = AudioEngine.getInstance();
+      return {
+        mode: engine.getMode(), panel: document.querySelector('.lcd-display')?.textContent,
+        clock: engine.getMidiAudioClockAnchor()?.audioTimeSeconds,
+        tracks: engine.tracks.map((t: {state: string; recordingDiagnostic: string | null; overdubDiagnostic: string | null; historyBusy: boolean}) => ({
+          state: t.state, recordingDiagnostic: t.recordingDiagnostic, overdubDiagnostic: t.overdubDiagnostic, historyBusy: t.historyBusy,
+        })),
+        capture: engine.getUiStatus(), performance: engine.getPerformanceRecordingStatus(),
+      };
+    });
+    await info.attach('live-state-at-failure.json', { contentType: 'application/json', body: JSON.stringify(state, null, 2) });
+  });
 
   test('first visit plays the private demo and requests input only from the record guide', async ({ browser }) => {
     ({ context: active, page } = await freshProfile(browser));
