@@ -435,6 +435,7 @@ export class BrowserAudioEngine implements IAudioEngine {
         deferTransportBpmChangeSubscription?: boolean;
         loadDevicePreferences?: boolean;
         historyBudgetBytes?: number;
+        trackTransport?: Transport;
     } = {}) {
         this.context = options.context ?? new AudioContext({
             latencyHint: 'interactive',
@@ -493,17 +494,19 @@ export class BrowserAudioEngine implements IAudioEngine {
         this.masterGainNode.connect(this.context.destination);
         this.inputFxChain.output.connect(this.monitorGainNode);
 
+        const trackTransport = options.trackTransport ?? Transport.getInstance();
+
         // Initialize Rhythm Engine
-        this.rhythmEngine = new RhythmEngine(this.context, () => this.emitStatus(), this.rhythmPhaseEpochBuffer);
+        this.rhythmEngine = new RhythmEngine(this.context, () => this.emitStatus(), this.rhythmPhaseEpochBuffer, trackTransport);
         this.rhythmEngine.connect(this.mainGainNode);
 
         // Initialize 5 tracks
         for (let i = 0; i < 5; i++) {
             const trackData = new Track(i + 1);
             trackData.playLevel = 200;
-            const track = new TrackAudio(this, trackData, i, this.trackStates, this.trackPositions, historyBudget);
+            const track = new TrackAudio(this, trackData, i, this.trackStates, this.trackPositions, historyBudget, trackTransport);
             track.installSharedTrackFxRouting(this.sharedTrackFxInputBus, this.dryTrackFxMixBus, true);
-            const bank = new BrowserTrackFxChain(this.context, () => this.ensureFxWorkletModule(), () => this.emitStatus(), () => Transport.getInstance().bpm, () => Transport.getInstance().quarterNotesPerMeasure, (trackId) => this.tracks[trackId - 1]?.playbackSourceOutput ?? null);
+            const bank = new BrowserTrackFxChain(this.context, () => this.ensureFxWorkletModule(), () => this.emitStatus(), () => trackTransport.bpm, () => trackTransport.quarterNotesPerMeasure, (trackId) => this.tracks[trackId - 1]?.playbackSourceOutput ?? null);
             track.installTrackFxInsert(bank.input, bank.output);
             this.perTrackFxChains.push(bank);
             this.tracks.push(track);

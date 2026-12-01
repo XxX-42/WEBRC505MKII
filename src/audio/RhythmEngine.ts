@@ -94,12 +94,12 @@ export class RhythmEngine {
     if (this.isPlaying && this.workletNode) this.configureWorklet(this.workletNode);
   };
 
-  constructor(context: AudioContext, notifyStatus: () => void = () => undefined, phaseEpochBuffer?: SharedArrayBuffer) {
+  constructor(context: AudioContext, notifyStatus: () => void = () => undefined, phaseEpochBuffer?: SharedArrayBuffer, transport = Transport.getInstance()) {
     this.context = context;
     this.phaseEpochBuffer = phaseEpochBuffer ?? new SharedArrayBuffer(Int32Array.BYTES_PER_ELEMENT * 4);
     this.phaseEpochView = new Int32Array(this.phaseEpochBuffer);
     this.notifyStatus = notifyStatus;
-    this.transport = Transport.getInstance();
+    this.transport = transport;
     this.outputNode = context.createGain();
     this.outputNode.gain.value = 0.5;
   }
