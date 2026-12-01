@@ -98,6 +98,32 @@ describe('Transport events', () => {
     expect(transport.getNextMeasureStartFrame(123_456)).toBeNull();
   });
 
+  const gridCases = [44100, 48000].flatMap(sampleRate =>
+    ([[4, 4], [6, 8]] as const).flatMap(meter =>
+      [1, 2, 4, 8].map(bars => ({ sampleRate, meter, bars })),
+    ),
+  );
+  it.each(gridCases)('uses cumulative frame boundaries at $sampleRate Hz, $meter and $bars measures', async ({ sampleRate, meter, bars }) => {
+    vi.resetModules();
+    const { Transport } = await import('../../src/core/Transport');
+    const transport = Transport.getInstance();
+    transport.timeSignature = [...meter];
+    const beats = meter[0] * 4 / meter[1];
+    const frames = Math.round(bars * beats * sampleRate / 2) + (bars === 1 ? Math.round(sampleRate / 1000) : 1);
+    const origin = 12345;
+    transport.setMasterTrack(1, frames / sampleRate, sampleRate, frames);
+    expect(transport.getMasterLoopTiming(sampleRate)).toMatchObject({ frames, sampleRate, measureCount: bars, timeSignature: meter });
+    expect(transport.bpm).toBeCloseTo(bars * beats * 60 * sampleRate / frames, 12);
+    expect(transport.establishMasterPhaseOrigin(1, origin, frames, bars)).toBe(true);
+    for (let loop = 0; loop < 32; loop += 1) {
+      for (let bar = 0; bar < bars; bar += 1) {
+        const boundary = origin + loop * frames + Math.round(bar * frames / bars);
+        expect(transport.getNextMeasureStartFrame(boundary)).toBe(boundary);
+        expect(transport.getNextMeasureStartFrame(boundary - 1)).toBe(boundary);
+      }
+    }
+  });
+
   it.each([
     { numerator: 6, denominator: 8, expectedSeconds: 1.5 },
     { numerator: 3, denominator: 4, expectedSeconds: 1.5 },

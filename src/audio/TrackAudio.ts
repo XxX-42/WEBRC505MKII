@@ -341,6 +341,10 @@ export class TrackAudio {
     /** Read-only committed phrase existence; first recording is not a phrase yet. */
     public get hasCommittedPhrase(): boolean { return this.audioBuffer !== null; }
     public get committedLoopDurationSeconds(): number | null { return this.audioBuffer?.duration ?? null; }
+    public get committedLoopClock(): { frames: number; sampleRate: number } | null {
+        const loop = this.audioBuffer;
+        return loop ? { frames: loop.length, sampleRate: loop.sampleRate } : null;
+    }
     public track: Track;
     public state: TrackState = TrackState.EMPTY;
 
@@ -351,6 +355,8 @@ export class TrackAudio {
     private originalRecordingBpmValue: number | null = null;
     /** Set only by an exact AudioWorklet start-frame acknowledgement. */
     private recordingTempoCandidate: RecordingTempoCandidate | null = null;
+    private recordingStartGrid: { masterRevision: number | null; rhythmEpoch: number | null } | null = null;
+    private recordingExactGridSpan = false;
     /** Captured before a start request can cross an asynchronous setup boundary. */
     private recordingTempoRequestCandidate: RecordingTempoCandidate | null = null;
     private projectPcmRevision = 0;
@@ -2997,6 +3003,8 @@ export class TrackAudio {
         this.recordingStopRequestSent = false;
         this.recordingTempoCandidate = null;
         this.recordingTempoRequestCandidate = null;
+        this.recordingStartGrid = null;
+        this.recordingExactGridSpan = false;
 
         if (this.state === TrackState.EMPTY) {
             this.clearMarkInternal();
@@ -3508,6 +3516,10 @@ export class TrackAudio {
                     this.abortSharedRecording(captureSession, true);
                     return;
                 }
+                this.recordingStartGrid = {
+                    masterRevision: this.quantizedRecordingPhaseRevision,
+                    rhythmEpoch: rhythmPhase?.epoch ?? null,
+                };
                 this.quantizedRecordingStartFrame = null;
                 this.quantizedRecordingPhaseRevision = null;
                 this.quantizedRecordingRhythmPhase = null;
@@ -3554,6 +3566,14 @@ export class TrackAudio {
                     return;
                 }
             }
+            const startGrid = this.recordingStartGrid;
+            const session = this.recordingCaptureSession;
+            this.recordingExactGridSpan = startGrid !== null && session !== null
+                && this.quantizedRecordingStopFrame !== null
+                && startGrid.masterRevision === this.quantizedRecordingStopPhaseRevision
+                && startGrid.rhythmEpoch === (this.quantizedRecordingStopRhythmPhase?.epoch ?? null)
+                && message.stopFrame === this.quantizedRecordingStopFrame
+                && message.framesCaptured === this.quantizedRecordingStopFrame - session.startFrame;
             this.isRecording = false;
             this.isFinalizingRecording = true;
             this.quantizedRecordingStopFrame = null;
@@ -3835,9 +3855,11 @@ export class TrackAudio {
             // This keeps finalization to at most the assembled float buffer plus AudioBuffer.
             const assembledBuffers = rawBuffers.map((rawBuffer) =>
                 writeOffset === rawBuffer.length ? rawBuffer : rawBuffer.subarray(0, writeOffset));
+            const exactGridSpan = this.recordingExactGridSpan && writeOffset === reportedFrames
+                && this.recordingDroppedFrames === 0 && timelineOverlapFrames === 0;
             this.clearRecordingChunkStorage();
-            if (assembledBuffers.length === 1) this.processRecordedBuffer(assembledBuffers[0]!);
-            else this.processRecordedBuffers(assembledBuffers);
+            if (assembledBuffers.length === 1 && !exactGridSpan) this.processRecordedBuffer(assembledBuffers[0]!);
+            else this.processRecordedBuffers(assembledBuffers, exactGridSpan);
         } else {
             this.recordingTempoCandidate = null;
             const captureSession = this.recordingCaptureSession;
@@ -3894,7 +3916,7 @@ export class TrackAudio {
         this.processRecordedBuffers([rawBuffer]);
     }
 
-    private processRecordedBuffers(rawBuffers: Float32Array[]) {
+    private processRecordedBuffers(rawBuffers: Float32Array[], exactGridSpan = false) {
         const previous = this.capturePcmSnapshot();
         const ctx = this.engine.context;
         const browserOffset = this.getBrowserRecordingOffsetConfig();
@@ -3902,13 +3924,16 @@ export class TrackAudio {
         const frameCount = rawBuffers[0]?.length ?? 0;
 
         let startOffset = Math.max(0, latencySamples);
-        if (startOffset >= frameCount) startOffset = 0;
+        if (exactGridSpan || startOffset >= frameCount) startOffset = 0;
 
         const processedLength = frameCount - startOffset;
         const processedBuffers = rawBuffers.map((rawBuffer) => {
             if (startOffset > 0) rawBuffer.copyWithin(0, startOffset);
             const processedBuffer = rawBuffer.subarray(0, processedLength);
-            shiftSamplesInPlace(processedBuffer, browserOffset.recordingOffsetSamples);
+            // Hardware compensation shifts samples within a confirmed grid span.
+            // Shortening the span would shift later loop wraps off the grid.
+            const compensatedOffset = browserOffset.recordingOffsetSamples + (exactGridSpan ? latencySamples : 0);
+            shiftSamplesInPlace(processedBuffer, compensatedOffset);
             return processedBuffer;
         });
 
@@ -3924,7 +3949,7 @@ export class TrackAudio {
         let finalBufferLength = lengthSamples;
 
         const becomesMaster = !this.transport.hasMasterTrack();
-        if (!becomesMaster && this.track.loopSyncSw === 'ON') {
+        if (!becomesMaster && !exactGridSpan && this.track.loopSyncSw === 'ON') {
             const masterLength = this.transport.masterLoopLengthSamples;
             if (masterLength > 0 && Number.isFinite(masterLength)) {
                 const ratio = Math.max(1, Math.round(lengthSamples / masterLength));
@@ -3945,7 +3970,10 @@ export class TrackAudio {
         this.recordingTempoCandidate = null;
         this.projectPcmRevision += 1;
         if (becomesMaster) {
-            this.transport.setMasterTrack(this.track.id, durationSeconds, ctx.sampleRate, lengthSamples);
+            this.transport.setMasterTrack(this.track.id, durationSeconds, ctx.sampleRate, lengthSamples, exactGridSpan);
+            if (!exactGridSpan && this.transport.getMasterLoopTiming(ctx.sampleRate)) {
+                this.originalRecordingBpmValue = this.transport.bpm;
+            }
             this.transport.start();
         }
 
@@ -4066,15 +4094,8 @@ export class TrackAudio {
         this.sourceNode.playbackRate.value = this.isReverse ? -1 : 1;
         const startAt = context.currentTime;
         this.sourceNode.start(startAt, this.startOffset);
-        const measureFrames = Math.round(this.transport.measureLength * context.sampleRate);
-        if (this.track.id === this.transport.masterTrackId && !oneShot && !this.isReverse
-            && this.track.loopSyncSw === 'ON' && this.startOffset === 0 && !this.hasConfiguredLoopTransportFx()
-            && !this.liveMonoPitchActiveInternal && !this.livePolyPitchActiveInternal
-            && Number.isSafeInteger(measureFrames) && Math.abs(this.audioBuffer.length - measureFrames) <= 1) {
-            // The current Browser model has no recorded measure-count metadata.
-            // Claim phase only when the master buffer is exactly one inferred measure.
-            this.transport.establishMasterPhaseOrigin(this.track.id, Math.round(startAt * context.sampleRate), measureFrames);
-        }
+        this.startTime = startAt;
+        this.publishMasterPhase();
         if (oneShot) this.attachOneShotEnd(this.sourceNode, this.playbackRevision);
         if (oneShot && this.isReverse) {
             // Chromium keeps some negative-rate, non-looping BufferSources
@@ -4083,13 +4104,24 @@ export class TrackAudio {
             const remainingSeconds = this.startOffset / Math.max(1e-6, Math.abs(this.sourceNode.playbackRate.value));
             this.sourceNode.stop(startAt + remainingSeconds);
         }
-        this.startTime = startAt;
         this.loopTransportPlaybackInitialized = false;
         this.loopTransportTransitionActive = false;
         this.loopTransportPendingRetarget = false;
         if (!this.hasConfiguredLoopTransportFx()) this.loopTransportStartOffsetShiftSeconds = 0;
         this.state = TrackState.PLAYING;
         this.ensureTransportRunning();
+    }
+
+    /** Re-anchor only an ordinary looping reader with known source-frame mapping. */
+    public publishMasterPhase(): boolean {
+        const context = this.engine.context;
+        if (this.track.id !== this.transport.masterTrackId || !this.sourceNode?.loop
+            || this.isReverse || this.track.loopSyncSw !== 'ON' || this.hasConfiguredLoopTransportFx()
+            || this.liveMonoPitchActiveInternal || this.livePolyPitchActiveInternal) return false;
+        const timing = this.transport.getMasterLoopTiming(context.sampleRate);
+        if (!timing || this.audioBuffer?.length !== timing.frames || this.audioBuffer.sampleRate !== timing.sampleRate) return false;
+        const originFrame = Math.round((this.startTime - this.startOffset) * context.sampleRate);
+        return this.transport.establishMasterPhaseOrigin(this.track.id, originFrame, timing.frames, timing.measureCount);
     }
 
     private attachOneShotEnd(source: AudioBufferSourceNode, revision: number, completionGain: GainNode | null = this.sourceGainNode): void {

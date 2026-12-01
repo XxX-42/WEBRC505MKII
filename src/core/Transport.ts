@@ -15,7 +15,8 @@ export class Transport {
     private measureLengthValue = 0;
     /** Audio-clock frame at which the current Browser master loop began. */
     private masterPhaseOriginFrameValue: number | null = null;
-    private masterMeasureFramesValue: number | null = null;
+    private masterPhaseLoopFrames: number | null = null;
+    private masterPhaseMeasureCount = 0;
     private masterPhaseRevisionValue = 0;
 
     /** Monotonic epoch for values captured by project-load transactions. */
@@ -125,7 +126,8 @@ export class Transport {
     private advanceMasterPhaseRevision(): boolean {
         if (this.masterPhaseRevisionValue >= Number.MAX_SAFE_INTEGER) {
             this.masterPhaseOriginFrameValue = null;
-            this.masterMeasureFramesValue = null;
+            this.masterPhaseLoopFrames = null;
+            this.masterPhaseMeasureCount = 0;
             return false;
         }
         this.masterPhaseRevisionValue += 1;
@@ -136,18 +138,21 @@ export class Transport {
      * Publish a phase only when a caller can tie it to an actual audio source
      * start. Wall-clock Transport events are deliberately not phase evidence.
      */
-    public establishMasterPhaseOrigin(trackId: number, frame: number, measureFrames: number): boolean {
+    public establishMasterPhaseOrigin(trackId: number, frame: number, loopFrames: number, measureCount = 1): boolean {
         if (trackId !== this.masterTrackId || !Number.isSafeInteger(frame) || frame < 0
-            || !Number.isSafeInteger(measureFrames) || measureFrames <= 0 || this.masterLoopLengthSamples <= 0) return false;
+            || !Number.isSafeInteger(loopFrames) || loopFrames <= 0 || this.masterLoopLengthSamples <= 0
+            || !Number.isSafeInteger(measureCount) || measureCount < 1 || measureCount > loopFrames) return false;
         this.masterPhaseOriginFrameValue = frame;
-        this.masterMeasureFramesValue = measureFrames;
+        this.masterPhaseLoopFrames = loopFrames;
+        this.masterPhaseMeasureCount = measureCount;
         if (this.advanceMasterPhaseRevision()) { this.emit('master-phase-change'); return true; }
         return false;
     }
 
     public clearMasterPhaseOrigin(): void {
         this.masterPhaseOriginFrameValue = null;
-        this.masterMeasureFramesValue = null;
+        this.masterPhaseLoopFrames = null;
+        this.masterPhaseMeasureCount = 0;
         if (this.masterPhaseRevisionValue < Number.MAX_SAFE_INTEGER) this.masterPhaseRevisionValue += 1;
         this.emit('master-phase-change');
     }
@@ -155,14 +160,38 @@ export class Transport {
     /** Return the next measure boundary on the established audio-frame timeline. */
     public getNextMeasureStartFrame(currentFrame: number): number | null {
         const origin = this.masterPhaseOriginFrameValue;
-        const measureFrames = this.masterMeasureFramesValue;
-        if (origin === null || measureFrames === null || !Number.isSafeInteger(currentFrame) || currentFrame < 0
-            || !Number.isSafeInteger(origin) || !Number.isSafeInteger(measureFrames) || measureFrames <= 0) return null;
+        const loopFrames = this.masterPhaseLoopFrames;
+        const barsPerLoop = this.masterPhaseMeasureCount;
+        if (origin === null || loopFrames === null || !Number.isSafeInteger(currentFrame) || currentFrame < 0) return null;
         if (currentFrame <= origin) return origin;
         const elapsed = currentFrame - origin;
-        const measures = Math.ceil(elapsed / measureFrames);
-        const boundary = origin + measures * measureFrames;
+        const cycle = Math.floor(elapsed / loopFrames);
+        const cycleStart = origin + cycle * loopFrames;
+        const inCycle = elapsed % loopFrames;
+        const bar = Math.floor(inCycle / (loopFrames / barsPerLoop));
+        // Round each cumulative boundary, never each measure duration. Starting
+        // from the actual PCM wrap each cycle avoids fractional-frame drift.
+        let offset = Math.round(bar * loopFrames / barsPerLoop);
+        if (offset < inCycle) offset = Math.round((bar + 1) * loopFrames / barsPerLoop);
+        const boundary = cycleStart + offset;
         return Number.isSafeInteger(boundary) ? boundary : null;
+    }
+
+    /** Reconstruct the exact grid from PCM frames, stored BPM and meter. */
+    public getMasterLoopTiming(sampleRate: number) {
+        const frames = this.masterLoopLengthSamples;
+        if (!this.hasMasterTrack() || !Number.isSafeInteger(frames) || frames <= 0
+            || !Number.isFinite(sampleRate) || sampleRate <= 0) return null;
+        const expectedMeasureFrames = this.getMeasureDuration() * sampleRate;
+        const measureCount = Math.round(frames / expectedMeasureFrames);
+        if (!Number.isSafeInteger(measureCount) || measureCount < 1
+            || Math.abs(frames - expectedMeasureFrames * measureCount) > 1) return null;
+        return {
+            frames, sampleRate, measureCount, timeSignature: this.timeSignature,
+            exactBpm: this.quarterNotesPerMeasure * measureCount * 60 * sampleRate / frames,
+            originFrame: this.masterPhaseOriginFrameValue,
+            phaseRevision: this.masterPhaseRevision,
+        };
     }
 
     private constructor() { }
@@ -281,7 +310,7 @@ export class Transport {
      * @param sampleRate - Sample rate of the audio context
      * @param lengthSamples - Length of the loop in samples
      */
-    public setMasterTrack(trackId: number, durationSeconds: number, sampleRate: number, lengthSamples: number) {
+    public setMasterTrack(trackId: number, durationSeconds: number, sampleRate: number, lengthSamples: number, preserveTempo = false) {
         // Only allow first track to become master
         if (this.masterTrackId !== null) {
             console.warn(`Master track already set to Track ${this.masterTrackId}`);
@@ -289,8 +318,15 @@ export class Transport {
         }
 
         this.masterTrackId = trackId;
-        this.measureLength = durationSeconds;
         this.masterLoopLengthSamples = lengthSamples;
+        if (preserveTempo) {
+            this.measureLength = this.getMeasureDuration();
+            return;
+        }
+        // The captured PCM is the clock reference, including irregular lengths.
+        if (Number.isFinite(sampleRate) && sampleRate > 0 && Number.isSafeInteger(lengthSamples) && lengthSamples > 0) {
+            durationSeconds = lengthSamples / sampleRate;
+        }
 
         // ========================================
         // DYNAMIC BPM CALCULATION
@@ -300,7 +336,7 @@ export class Transport {
         const TARGET_MAX_BPM = 160;
         const IDEAL_BPM = 120; // Prefer BPM closest to this value
 
-        const quarterNotesPerMeasure = this.timeSignature[0] * 4 / this.timeSignature[1];
+        const quarterNotesPerMeasure = this.quarterNotesPerMeasure;
         let bestBpm = IDEAL_BPM;
         let bestMeasureCount = 4;
         let minDiff = Infinity;
@@ -333,8 +369,7 @@ export class Transport {
             }
         });
 
-        // Round to nearest integer for cleaner BPM values
-        const finalBpm = Math.round(bestBpm);
+        const finalBpm = bestBpm;
 
         console.log(`\n✓ Selected: ${bestMeasureCount} measure(s) → ${finalBpm} BPM`);
         console.log(`  Loop length: ${lengthSamples} samples @ ${sampleRate}Hz`);

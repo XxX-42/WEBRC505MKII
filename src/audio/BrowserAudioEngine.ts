@@ -3442,11 +3442,22 @@ export class BrowserAudioEngine implements IAudioEngine {
         const transport = Transport.getInstance();
         if (transport.masterTrackId !== clearedTrackId) return;
 
-        // Check if any other track is playing or has content
-        const hasContent = this.tracks.some(t => t.track.id !== clearedTrackId && t.state !== TrackState.EMPTY);
-
-        if (!hasContent) {
-            transport.resetMasterTrack();
+        transport.resetMasterTrack();
+        const sampleRate = this.context.sampleRate;
+        const measureFrames = transport.getMeasureDuration() * sampleRate;
+        const candidates = this.tracks.filter(track => {
+            const audio = track.committedLoopClock;
+            if (track.track.id === clearedTrackId || track.track.loopSyncSw !== 'ON'
+                || (track.state !== TrackState.PLAYING && track.state !== TrackState.STOPPED)
+                || !audio || audio.sampleRate !== sampleRate) return false;
+            const barCount = Math.round(audio.frames / measureFrames);
+            return barCount >= 1 && Math.abs(audio.frames - barCount * measureFrames) <= 1;
+        });
+        const replacement = candidates.find(track => track.state === TrackState.PLAYING) ?? candidates[0];
+        const replacementClock = replacement?.committedLoopClock;
+        if (replacement && replacementClock) {
+            transport.setMasterTrack(replacement.track.id, replacementClock.frames / sampleRate, sampleRate, replacementClock.frames, true);
+            replacement.publishMasterPhase();
         }
     }
 
