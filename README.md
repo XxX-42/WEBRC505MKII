@@ -42,6 +42,21 @@ npm run test:e2e
 npm run test:ci
 ```
 
+## Static deployment for Browser audio
+
+Build with `npm run build` and publish `dist/` at the origin root over HTTPS. The application loads AudioWorklet modules from the origin root. The published `_headers` file configures both isolation headers on hosts that support it, such as Cloudflare Pages and Netlify. [Cloudflare Pages headers](https://developers.cloudflare.com/pages/configuration/headers/) · [Netlify custom headers](https://docs.netlify.com/manage/routing/headers/)
+
+If your host or proxy handles the document response itself, configure these HTTP response headers there:
+
+```http
+Cross-Origin-Opener-Policy: same-origin
+Cross-Origin-Embedder-Policy: require-corp
+```
+
+Serve the application and audio assets from the same origin. Check the deployed page in a top-level browser tab. Its document response must carry both headers, and the browser console should report `isSecureContext === true`, `crossOriginIsolated === true`, and `typeof SharedArrayBuffer === 'function'`. [Cross-origin isolation requirements](https://developer.mozilla.org/en-US/docs/Web/API/Window/crossOriginIsolated)
+
+For a local check of the production bundle, run `npm run preview -- --host 127.0.0.1` after building. Loopback is a secure context for this check. For public traffic, use an HTTPS static host. [Vite preview and static deployment](https://vite.dev/guide/static-deploy.html)
+
 ## Notes
 
 - This repository snapshot is documentation-heavy; some older phase docs no longer match the latest UI implementation.

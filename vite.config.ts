@@ -1,6 +1,11 @@
 import { defineConfig } from 'vitest/config'
 import vue from '@vitejs/plugin-vue'
 
+const audioIsolationHeaders = {
+  'Cross-Origin-Opener-Policy': 'same-origin',
+  'Cross-Origin-Embedder-Policy': 'require-corp',
+}
+
 // https://vite.dev/config/
 export default defineConfig({
   plugins: [
@@ -17,10 +22,10 @@ export default defineConfig({
       ignored: ['**/native-mvp/build*/**', '**/bench/results/**', '**/golden-master/**',
         '**/hil-captures/**', '**/bench/hardware/results/**', '**/bench/audio-parity/results/**', '**/bench/**/*.wav'],
     },
-    headers: {
-      'Cross-Origin-Opener-Policy': 'same-origin',
-      'Cross-Origin-Embedder-Policy': 'require-corp',
-    }
+    headers: audioIsolationHeaders,
+  },
+  preview: {
+    headers: audioIsolationHeaders,
   },
   test: {
     environment: 'jsdom',
