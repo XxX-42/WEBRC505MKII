@@ -201,6 +201,9 @@ describe('browser track I/O AudioWorklets', () => {
 
     setCurrentFrame(0);
     processor.process([[new Float32Array(768).fill(1)]], [[new Float32Array(768)]]);
+    const first = processor.port.posted[0]!.message;
+    processor.port.receive({ type: 'RECYCLE_OVERDUB_BUFFER', slotIndex: first.slotIndex,
+      indices: first.indices, values: first.values, oldValues: first.oldValues });
     setCurrentFrame(768);
     processor.process([[new Float32Array(768).fill(1)]], [[new Float32Array(768)]]);
 
@@ -214,6 +217,43 @@ describe('browser track I/O AudioWorklets', () => {
       { sequence: 1, startInputFrame: 512, endInputFrame: 1024 },
       { sequence: 2, startInputFrame: 1024, endInputFrame: 1536 },
     ]);
+  });
+
+  it.each([2400, 4800, 24000])('drains a bounded live patch reserve after %i frames without recycling', framesWithoutRecycle => {
+    const { worklets, setCurrentFrame } = loadProcessors();
+    const OverdubProcessor = worklets.get('rc505-overdub-processor');
+    const processor = new OverdubProcessor!({ processorOptions: {
+      transferBufferFrames: 16384, transferBufferPoolSize: 3,
+      batchPatchMessages: true, patchFlushFrames: 512,
+    } });
+    initOverdub(processor, new Array(framesWithoutRecycle).fill(0), { capacity: 16384, poolSize: 3 });
+
+    for (let position = 0; position < framesWithoutRecycle; position += 128) {
+      const count = Math.min(128, framesWithoutRecycle - position);
+      setCurrentFrame(position);
+      processor.process([[new Float32Array(count).fill(0.5)]], [[new Float32Array(count)]]);
+    }
+    processor.port.receive({ type: 'OVERDUB_STOP', stopFrame: framesWithoutRecycle });
+    setCurrentFrame(framesWithoutRecycle);
+    expect(processor.process([[new Float32Array(128)]], [[new Float32Array(128)]])).toBe(false);
+
+    const patches = processor.port.posted.filter(item => item.message.type === 'OVERDUB_PATCH')
+      .map(item => item.message);
+    const receivedFrames = Math.min(framesWithoutRecycle, 512 * 2 + 16384);
+    expect(patches.map(patch => patch.sequence)).toEqual([0, 1, 2]);
+    expect(patches.map(patch => patch.validFrames)).toEqual([512, 512, receivedFrames - 1024]);
+    let position = 0;
+    for (const patch of patches) {
+      expect(patch.startInputFrame).toBe(position);
+      expect(patch.indices.slice(0, patch.validFrames).every((value: number, offset: number) => value === position + offset)).toBe(true);
+      expect(patch.values.slice(0, patch.validFrames).every((value: number) => value === 0.5)).toBe(true);
+      position = patch.endInputFrame;
+    }
+    expect(position).toBe(receivedFrames);
+    expect(processor.port.posted.at(-1)?.message).toMatchObject({
+      type: 'OVERDUB_STOPPED', patchesSent: 3, appliedExclusiveEnd: framesWithoutRecycle,
+      overflowFrames: framesWithoutRecycle - receivedFrames, overflowEvents: framesWithoutRecycle > receivedFrames ? 1 : 0,
+    });
   });
 
   it('flushes staged samples when STOP arrives after its exact requested frame', () => {
