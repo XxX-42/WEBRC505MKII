@@ -77,7 +77,7 @@ export class BrowserLoopDemo {
       if (this.graph !== graph) return false;
 
       // Use the production Master insert and wait for its Worklet configuration ACK.
-      const fxReady = await engine.setOutputDspFx('stereo-enhance', { width: 1.25 });
+      const fxReady = await engine.setOutputDspFx('stereo-enhance', { stereoWidth: 1.25 });
       if (this.graph !== graph) return false;
       if (!fxReady) throw new Error('The demo FX processor did not become ready.');
 
