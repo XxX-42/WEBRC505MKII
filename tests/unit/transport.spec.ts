@@ -100,16 +100,16 @@ describe('Transport events', () => {
 
   const gridCases = [44100, 48000].flatMap(sampleRate =>
     ([[4, 4], [6, 8]] as const).flatMap(meter =>
-      [1, 2, 4, 8].map(bars => ({ sampleRate, meter, bars })),
+      [1, 2, 4, 8].flatMap(bars => [false, true].map(irregular => ({ sampleRate, meter, bars, irregular }))),
     ),
   );
-  it.each(gridCases)('uses cumulative frame boundaries at $sampleRate Hz, $meter and $bars measures', async ({ sampleRate, meter, bars }) => {
+  it.each(gridCases)('uses cumulative frame boundaries at $sampleRate Hz, $meter, $bars measures (irregular: $irregular)', async ({ sampleRate, meter, bars, irregular }) => {
     vi.resetModules();
     const { Transport } = await import('../../src/core/Transport');
     const transport = Transport.getInstance();
     transport.timeSignature = [...meter];
     const beats = meter[0] * 4 / meter[1];
-    const frames = Math.round(bars * beats * sampleRate / 2) + (bars === 1 ? Math.round(sampleRate / 1000) : 1);
+    const frames = Math.round(bars * beats * sampleRate / 2) + (irregular ? bars === 1 ? Math.round(sampleRate / 1000) : 1 : 0);
     const origin = 12345;
     transport.setMasterTrack(1, frames / sampleRate, sampleRate, frames);
     expect(transport.getMasterLoopTiming(sampleRate)).toMatchObject({ frames, sampleRate, measureCount: bars, timeSignature: meter });
