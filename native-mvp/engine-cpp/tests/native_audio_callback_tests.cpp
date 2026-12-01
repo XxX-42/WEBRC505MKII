@@ -2927,6 +2927,36 @@ void testNativeTrackCommandQueueSerializesConcurrentProducers() {
     NativeAudioCoreTestAccess::setRunningForQueueTest(core, false);
 }
 
+void testRejectedMonitoringQueuePreservesPublishedAndRenderedState() {
+    NativeAudioCore core;
+    NativeAudioCoreTestAccess::prepareWithoutDevice(core);
+    NativeAudioCoreTestAccess::setInputChannels(core, 2U);
+    std::string error;
+    assert(core.setMonitoring(true, error));
+    NativeAudioCoreTestAccess::setRunningForQueueTest(core, true);
+    for (std::size_t index = 0U; index < 63U; ++index) {
+        NativeAudioCoreTestAccess::command(core, CommandType::SetRecordAction);
+    }
+
+    const auto before = core.getStatus();
+    assert(before.monitoringEnabled);
+    assert(!core.setMonitoring(false, error));
+    assert(error.find("queue is full") != std::string::npos);
+    const auto rejected = core.getStatus();
+    assert(rejected.monitoringEnabled);
+    assert(rejected.projectContentRevision == before.projectContentRevision);
+
+    std::array<float, 128U> input{}, output{};
+    input.fill(0.125f);
+    assert(NativeAudioCoreTestAccess::callback(core, input.data(), output.data(), 64U) == 0);
+    assert(std::fabs(output[0] - 0.125f) < 1.0e-6f);
+    assert(core.setMonitoring(false, error));
+    assert(!core.getStatus().monitoringEnabled);
+    assert(NativeAudioCoreTestAccess::callback(core, input.data(), output.data(), 64U) == 0);
+    assert(std::fabs(output[0]) < 1.0e-6f);
+    NativeAudioCoreTestAccess::setRunningForQueueTest(core, false);
+}
+
 void testNativeProjectArchiveImportIsAtomicAndReclaimsOnControlThread() {
     NativeAudioCore core;
     NativeAudioCoreTestAccess::prepareWithoutDevice(core);
@@ -5279,6 +5309,7 @@ int main() {
     testNativeRhythmPhasePublicationUnderConcurrentStatusReads();
     testNativeRhythmPhaseSnapshotAcrossConcurrentConfigTransitions();
     testNativeTrackPhaseProvenanceSnapshotUnderConcurrentPublication();
+    testRejectedMonitoringQueuePreservesPublishedAndRenderedState();
 #if defined(NATIVE_MEMORY_TESTS_ONLY)
     testNativeBounceSumsBlockStableSourcesExcludesSelfAndIgnoresInactiveTracks();
     testNativeWholeMemoryPreparedBanksCommitAndControlAck();

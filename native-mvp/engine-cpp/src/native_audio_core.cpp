@@ -2387,17 +2387,14 @@ bool NativeAudioCore::setMonitoring(bool enabled, std::string& error) {
         error = "Engine has not been configured yet.";
         return false;
     }
-    currentConfig_->monitoringEnabled = enabled;
     if (!engineRunning_.load(std::memory_order_acquire)) {
         looper_.applyCommand({CommandType::SetMonitoring, enabled});
-        advanceProjectRevision(projectContentRevision_);
-    return true;
-    }
-    if (!commandQueue_.push({CommandType::SetMonitoring, enabled})) {
-        telemetryControlQueueReject_.fetch_add(1U,std::memory_order_relaxed);
+    } else if (!commandQueue_.push({CommandType::SetMonitoring, enabled})) {
+        telemetryControlQueueReject_.fetch_add(1U, std::memory_order_relaxed);
         error = "Command queue is full.";
         return false;
     }
+    currentConfig_->monitoringEnabled = enabled;
     advanceProjectRevision(projectContentRevision_);
     return true;
 }
