@@ -1,18 +1,29 @@
-import { expect, test } from '@playwright/test';
+import { expect, test, type Page } from '@playwright/test';
 import { startBrowserAudio } from './uiHelpers';
 
-test('real Chromium quantized capture follows master frames exactly and cancellation keeps prior PCM', async ({ page }) => {
+async function verifyQuantizedMasterCapture(page: Page, sampleRate: number, masterBars: number) {
+  if (sampleRate === 48_000) {
+    await page.addInitScript(requestedRate => {
+      const NativeContext = window.AudioContext;
+      window.AudioContext = class extends NativeContext {
+        constructor(options?: AudioContextOptions) {
+          super({ ...options, sampleRate: requestedRate });
+        }
+      };
+    }, sampleRate);
+  }
   await page.goto('/?audio=browser&ui=classic');
   await startBrowserAudio(page);
 
-  const result = await page.evaluate(async () => {
+  const result = await page.evaluate(async (bars) => {
     const { AudioEngine } = await import('/src/audio/AudioEngine.ts');
     const { Transport } = await import('/src/core/Transport.ts');
     const engine = AudioEngine.getInstance();
     const browser = (engine as any).browser;
     const context = browser.context as AudioContext;
     const transport = Transport.getInstance();
-    const [master, slave] = engine.tracks as any[];
+    const [master, slave, additionalSlave] = engine.tracks as any[];
+    const testTwoSlaves = bars > 1;
     let diagnosticRequestFrame: number | null = null;
     let diagnosticTargetFrame: number | null = null;
     const waitFor = async (predicate: () => boolean, label: string, timeoutMs = 12_000) => {
@@ -32,9 +43,12 @@ test('real Chromium quantized capture follows master frames exactly and cancella
     transport.resetMasterTrack();
     master.track.loopSyncSw = 'ON'; master.updateSettings();
     slave.track.loopSyncSw = 'ON'; slave.updateSettings();
+    if (testTwoSlaves) { additionalSlave.track.loopSyncSw = 'ON'; additionalSlave.updateSettings(); }
     const measureFrames = context.sampleRate * 2;
-    transport.setMasterTrack(master.track.id, 2, context.sampleRate, measureFrames);
-    const masterBuffer = context.createBuffer(2, measureFrames, context.sampleRate);
+    const masterFrames = measureFrames * bars + (bars > 1 ? 1 : 0);
+    transport.setMasterTrack(master.track.id, masterFrames / context.sampleRate, context.sampleRate, masterFrames);
+    if (transport.getMasterLoopTiming(context.sampleRate)?.measureCount !== bars) throw new Error('The captured PCM did not retain its master measure count');
+    const masterBuffer = context.createBuffer(2, masterFrames, context.sampleRate);
     masterBuffer.getChannelData(0).fill(0.2);
     masterBuffer.getChannelData(1).fill(-0.2);
     master.audioBuffer = masterBuffer;
@@ -96,6 +110,7 @@ test('real Chromium quantized capture follows master frames exactly and cancella
     };
     slave.triggerRecord();
     browser.getInputCaptureRequestFrame = getInputCaptureRequestFrame;
+    if (testTwoSlaves) additionalSlave.triggerRecord();
     const requestFrame = triggerRequestFrame;
     if (!Number.isSafeInteger(requestFrame)) throw new Error(`REC did not sample a valid shared-capture request frame: ${requestFrame}`);
     const expectedStartFrame = transport.getNextMeasureStartFrame(requestFrame!);
@@ -104,7 +119,8 @@ test('real Chromium quantized capture follows master frames exactly and cancella
     // An action exactly on a measure boundary may validly use that frame.
     if (!Number.isSafeInteger(expectedStartFrame) || expectedStartFrame! < requestFrame!) throw new Error(`Invalid quantized start ${expectedStartFrame} from request ${requestFrame}`);
     if (expectedStartFrame! - requestFrame! < measureFrames / 2) throw new Error(`REC sampled insufficient measure lead: request=${requestFrame}, target=${expectedStartFrame}, epoch=${browser.inputCaptureReadyEpoch}, generation=${browser.inputCaptureReadyGeneration}`);
-    await waitFor(() => slave.state === 'RECORDING', 'quantized first-frame ACK');
+    await waitFor(() => slave.state === 'RECORDING' && (!testTwoSlaves || additionalSlave.state === 'RECORDING'), 'quantized first-frame ACK');
+    if (testTwoSlaves && additionalSlave.recordingCaptureSession?.startFrame !== expectedStartFrame) throw new Error('Simultaneous slave capture reserved a different start frame');
     const firstSession = slave.recordingCaptureSession;
     if (!firstSession || firstSession.startFrame !== expectedStartFrame) {
       throw new Error(`Reserved start ${firstSession?.startFrame} did not match master grid ${expectedStartFrame}`);
@@ -118,16 +134,27 @@ test('real Chromium quantized capture follows master frames exactly and cancella
     const stopReferenceFrame = Math.max(browser.getInputCaptureRequestFrame(), firstSession.startFrame);
     const expectedStopFrame = transport.getNextMeasureStartFrame(stopReferenceFrame + 1);
     slave.triggerRecord();
+    if (testTwoSlaves) additionalSlave.triggerRecord();
     await waitFor(() => stopRequests.some((message) => message.sessionId === firstSession.sessionId), 'quantized stop request');
     const stopRequest = stopRequests.find((message) => message.sessionId === firstSession.sessionId);
     if (stopRequest.stopFrame !== expectedStopFrame) throw new Error(`Stop ${stopRequest.stopFrame} did not match master grid ${expectedStopFrame}`);
-    await waitFor(() => !slave.historyBusy && !!slave.audioBuffer, 'quantized PCM commit');
+    await waitFor(() => !slave.historyBusy && !!slave.audioBuffer
+      && (!testTwoSlaves || (!additionalSlave.historyBusy && !!additionalSlave.audioBuffer)), 'quantized PCM commit');
 
     const recorded = slave.audioBuffer as AudioBuffer;
     const expectedLength = expectedStopFrame - expectedStartFrame;
     if (recorded.length !== expectedLength) throw new Error(`Recorded ${recorded.length} frames; grid interval is ${expectedLength}`);
     const left = recorded.getChannelData(0);
     const right = recorded.getChannelData(1);
+    if (testTwoSlaves) {
+      const other = additionalSlave.audioBuffer as AudioBuffer;
+      if (other.length !== expectedLength || other.numberOfChannels !== recorded.numberOfChannels
+        || other.getChannelData(0).some((sample, frame) => sample !== left[frame])
+        || other.getChannelData(1).some((sample, frame) => sample !== right[frame])) {
+        throw new Error('Simultaneous quantized slave tracks committed different stereo PCM');
+      }
+      additionalSlave.stop();
+    }
     let maxError = 0;
     for (let index = 0; index < expectedLength; index += 1) {
       const patternIndex = ((expectedStartFrame - signalStartFrame + index) % pattern.length + pattern.length) % pattern.length;
@@ -178,8 +205,9 @@ test('real Chromium quantized capture follows master frames exactly and cancella
       cancelled: slave.recordingDiagnostic?.includes('cancelled before the worklet start acknowledgement') === true,
       incumbentPreserved: slave.audioBuffer === incumbent,
     };
-  });
+  }, masterBars);
 
+  expect(result.sampleRate).toBe(sampleRate);
   expect(result.startFrame).toBeGreaterThanOrEqual(result.requestFrame);
   expect(result.stopFrame - result.startFrame).toBe(result.frames);
   expect(result.workletStartAck).toBe(result.startFrame);
@@ -187,7 +215,12 @@ test('real Chromium quantized capture follows master frames exactly and cancella
   expect(result.cancelledSessionId).not.toBeNull();
   expect(result.cancelled).toBe(true);
   expect(result.incumbentPreserved).toBe(true);
-});
+}
+
+for (const { sampleRate, masterBars } of [{ sampleRate: 44_100, masterBars: 1 }, { sampleRate: 48_000, masterBars: 2 }]) {
+  test('real Chromium capture follows ' + masterBars + ' master bar(s) at ' + sampleRate + ' Hz and cancellation keeps PCM', ({ page }) =>
+    verifyQuantizedMasterCapture(page, sampleRate, masterBars));
+}
 
 test('real Chromium Rhythm AudioWorklet phase schedules LOOP SYNC capture; internal Memory API preserves PCM on rejection', async ({ page }) => {
   await page.goto('/?audio=browser&ui=classic');
