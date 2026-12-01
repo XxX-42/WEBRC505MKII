@@ -19,12 +19,13 @@ export interface BrowserPerformanceRecorderStatus {
   readonly canStart: boolean;
   readonly canStop: boolean;
   readonly canExport: boolean;
+  readonly hasUnsavedTake: boolean;
 }
 
 export function unavailablePerformanceRecorderStatus(message: string): BrowserPerformanceRecorderStatus {
   return {
     state: 'idle', message, frames: 0, sampleRate: 0, durationSeconds: 0, maxSeconds: 0,
-    canStart: false, canStop: false, canExport: false,
+    canStart: false, canStop: false, canExport: false, hasUnsavedTake: false,
   };
 }
 
@@ -53,7 +54,7 @@ export class BrowserPerformanceRecorder {
   private state: RecordingState = 'idle';
   private message = '';
   private active: ActiveCapture | null = null;
-  private take: PerformanceWavRequest | null = null;
+  private take: (PerformanceWavRequest & { exported: boolean }) | null = null;
   private generation = 0;
   private disposed = false;
   private cancelExport: (() => void) | null = null;
@@ -94,6 +95,7 @@ export class BrowserPerformanceRecorder {
       canStart,
       canStop: this.state === 'starting' || this.state === 'recording',
       canExport: !this.disposed && this.take !== null && (this.state === 'ready' || this.state === 'error'),
+      hasUnsavedTake: !this.disposed && (this.state === 'starting' || this.active !== null || this.take?.exported === false),
     };
   }
 
@@ -163,6 +165,7 @@ export class BrowserPerformanceRecorder {
     this.setStatus('exporting');
     try {
       const blob = await this.encode(take);
+      take.exported = true;
       this.setStatus('ready', 'Performance WAV exported.');
       return blob;
     } catch (error) {
@@ -268,7 +271,7 @@ export class BrowserPerformanceRecorder {
     const validTake = Number.isInteger(frames) && frames > 0 && frames <= capture.capacity;
     if (validTake) {
       const { pcm, capacity, sampleRate } = capture;
-      this.take = { pcm, capacity, sampleRate, frames };
+      this.take = { pcm, capacity, sampleRate, frames, exported: false };
     }
     capture.node.port.onmessage = null;
     capture.node.onprocessorerror = null;
