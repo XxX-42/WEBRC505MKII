@@ -94,6 +94,23 @@ async function setTestPitches(page: Page, left: number, right: number) {
   }, [left, right]);
 }
 
+/** Read-only observations of the actual render patches and their owning overdub. */
+async function dubReadback(page: Page) {
+  return page.evaluate(async () => {
+    const path = '/src/audio/AudioEngine.ts';
+    const { AudioEngine } = await import(path);
+    const engine = AudioEngine.getInstance();
+    const t = engine.tracks[0];
+    return {
+      generation: Number(t.overdubStartGeneration), state: String(t.state),
+      appliedFrames: Number(t.overdubAppliedFrameCount), pcmRevision: Number(t.projectRevision),
+      historyReady: !t.historyBusy && engine.getTrackHistoryStatus(1).canUndo,
+      diagnostic: t.overdubDiagnostic as string | null,
+      captureError: engine.getUiStatus().lastInputCaptureError,
+    };
+  });
+}
+
 async function audioElapsed(page: Page, seconds: number) {
   await page.evaluate(async duration => {
     const path = '/src/audio/AudioEngine.ts';
@@ -187,11 +204,29 @@ test.describe.serial('one Browser musician session, saved and resumed in a fresh
 
   test('overdub, undo and redo the recorded PCM, play Rhythm and FX, save the complete project', async ({}, info) => {
     await setTestPitches(page, 587, 1193);
+    const prior = await dubReadback(page);
+    const readTake = async () => {
+      const take = await dubReadback(page);
+      if (take.captureError && take.captureError.capturedAtEpochMs !== prior.captureError?.capturedAtEpochMs) {
+        throw new Error('Shared input rejected the take: ' + JSON.stringify(take.captureError));
+      }
+      if (take.diagnostic) throw new Error(take.diagnostic);
+      return take;
+    };
     await rec(page, 1).click();
     await expect(track(page, 1).locator('.track-state')).toHaveText('OVERDUB');
+    // The front-panel state changes before the Worklet can accept its backfill.
+    // Send just one finish command, and only to the same successfully patching take.
+    await expect.poll(async () => {
+      const take = await readTake();
+      return take.state === 'OVERDUBBING' && take.generation === prior.generation + 1
+        && take.appliedFrames > 0 && take.pcmRevision > prior.pcmRevision;
+    }).toBe(true);
     await audioElapsed(page, 0.55);
+    expect(await readTake()).toMatchObject({ state: 'OVERDUBBING', generation: prior.generation + 1 });
     await rec(page, 1).click();
     await expect(track(page, 1).locator('.track-state')).toHaveText('PLAY');
+    await expect.poll(async () => (await readTake()).historyReady).toBe(true);
     editedProject = await fingerprints(page);
     expect(editedProject[0]!.hashes[0]).not.toEqual(originalPhrase!.hashes[0]);
     expect(editedProject[0]!.hashes[1]).not.toEqual(originalPhrase!.hashes[1]);
