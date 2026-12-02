@@ -5,6 +5,7 @@ import {
   RC505_PLAY_SCREENS,
   RC505_ROOT_PAGE_IDS,
   type Rc505DisplayAction,
+  type Rc505DisplayEditorTarget,
   type Rc505DisplayRoot,
   type Rc505DisplayRootItem,
   type Rc505DisplayState,
@@ -58,6 +59,11 @@ function rootPageCount(root: Rc505DisplayRoot): number {
   return getRc505RootPageCount(root);
 }
 
+function editorView(target: Rc505DisplayEditorTarget, category: string): Rc505DisplayView {
+  const pageIndex = target === 'input-fx' || target === 'track-fx' ? 1 : 0;
+  return { kind: 'editor', target, category, pageIndex, pageCount: pageIndex + 1 };
+}
+
 function clampPage(index: number, count: number): number {
   return Math.max(0, Math.min(Math.max(0, count - 1), index));
 }
@@ -88,7 +94,7 @@ function openRootItem(state: Rc505DisplayState, root: Rc505DisplayRoot, itemInde
   if (item.target === 'mixer') {
     return pushView(selectedState, { kind: 'mixer', pageIndex: 0 });
   }
-  return pushView(selectedState, { kind: 'editor', target: item.target, category: item.id, pageIndex: 0, pageCount: 1 });
+  return pushView(selectedState, editorView(item.target, item.id));
 }
 
 function navigateRoot(state: Rc505DisplayState, delta: number): Rc505DisplayState {
@@ -207,9 +213,9 @@ export function reduceRc505DisplayState(state: Rc505DisplayState, action: Rc505D
       if (state.view.kind === 'confirm') return state;
       if (state.view.kind === 'editor') {
         if (state.view.target === action.target && state.view.category === action.category) return state;
-        return withView(state, { kind: 'editor', target: action.target, category: action.category, pageIndex: 0, pageCount: 1 });
+        return withView(state, editorView(action.target, action.category));
       }
-      return pushView(state, { kind: 'editor', target: action.target, category: action.category, pageIndex: 0, pageCount: 1 });
+      return pushView(state, editorView(action.target, action.category));
     }
     case 'RHYTHM_EDIT':
       if (state.view.kind === 'editor' && state.view.target === 'rhythm') {
@@ -230,7 +236,8 @@ export function reduceRc505DisplayState(state: Rc505DisplayState, action: Rc505D
       return navigateRoot(state, action.delta);
     case 'EDITOR_PAGE_COUNT': {
       if (state.view.kind !== 'editor') return state;
-      const pageCount = Number.isInteger(action.count) ? Math.max(1, action.count) : 1;
+      const minimum = state.view.target === 'input-fx' || state.view.target === 'track-fx' ? 2 : 1;
+      const pageCount = Number.isInteger(action.count) ? Math.max(minimum, action.count) : minimum;
       if (pageCount === state.view.pageCount && state.view.pageIndex < pageCount) return state;
       return withView(state, { ...state.view, pageCount, pageIndex: Math.min(state.view.pageIndex, pageCount - 1) });
     }

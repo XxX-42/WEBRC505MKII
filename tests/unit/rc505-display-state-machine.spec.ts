@@ -18,7 +18,7 @@ describe('RC-505 Classic LCD state machine', () => {
     expect(send(state, { type: 'EDITOR_PAGE_COUNT', count: 3 })).toBe(state);
   });
   it('clamps PLAY and MIXER paging at both ends', () => {
-    expect(RC505_MIXER_PAGES.map(page => page.id)).toEqual(['inputs', 'tracks', 'outputs', 'master']);
+    expect(RC505_MIXER_PAGES.map(page => page.id)).toEqual(['inputs', 'tracks', 'track-five', 'outputs', 'master']);
     expect(RC505_MIXER_PAGES[1]!.channels).toEqual(['TRACK1', 'TRACK2', 'TRACK3', 'TRACK4']);
     let state = createRc505DisplayState();
     state = send(state, { type: 'PAGE', direction: -1 });
@@ -27,7 +27,8 @@ describe('RC-505 Classic LCD state machine', () => {
     state = send(state, { type: 'ENTER' }, { type: 'PAGE', direction: 1 });
     expect(state.view).toEqual({ kind: 'mixer', pageIndex: 1 });
     state = send(state, { type: 'PAGE', direction: 1 }, { type: 'PAGE', direction: 1 }, { type: 'PAGE', direction: 1 });
-    expect(state.view).toEqual({ kind: 'mixer', pageIndex: 3 });
+    expect(state.view).toEqual({ kind: 'mixer', pageIndex: 4 });
+    expect(send(state, { type: 'PAGE', direction: 1 }).view).toEqual({ kind: 'mixer', pageIndex: 4 });
   });
 
   it('enters MIXER from PLAY, leaves MIXER ENTER in place, and exits to the saved PLAY index', () => {
@@ -44,7 +45,7 @@ describe('RC-505 Classic LCD state machine', () => {
     state = send(state, { type: 'PAGE', direction: 1 });
     expect(state.view).toEqual({ kind: 'loop-root', pageIndex: 1, selectedIndex: 3 });
     state = send(state, { type: 'ENCODER_PRESS', encoderIndex: 0 });
-    expect(state.view).toEqual({ kind: 'editor', target: 'input-fx', category: 'input-fx', pageIndex: 0, pageCount: 1 });
+    expect(state.view).toEqual({ kind: 'editor', target: 'input-fx', category: 'input-fx', pageIndex: 1, pageCount: 2 });
     state = send(state, { type: 'EXIT' }, { type: 'EXIT' });
     expect(state.view).toEqual({ kind: 'play', pageIndex: 1 });
   });
@@ -99,12 +100,12 @@ describe('RC-505 Classic LCD state machine', () => {
     expect(state.view).toEqual({ kind: 'loop-root', pageIndex: 0, selectedIndex: 0 });
     expect(state.returnStack).toEqual([
       { kind: 'play', pageIndex: 0 },
-      { kind: 'editor', target: 'track-fx', category: 'track-fx', pageIndex: 0, pageCount: 1 },
+      { kind: 'editor', target: 'track-fx', category: 'track-fx', pageIndex: 1, pageCount: 2 },
     ]);
 
     state = send(state, { type: 'OPEN_EDITOR', target: 'rhythm', category: 'rhythm' });
     state = send(state, { type: 'OPEN_EDITOR', target: 'input-fx', category: 'input-fx' });
-    expect(state.view).toEqual({ kind: 'editor', target: 'input-fx', category: 'input-fx', pageIndex: 0, pageCount: 1 });
+    expect(state.view).toEqual({ kind: 'editor', target: 'input-fx', category: 'input-fx', pageIndex: 1, pageCount: 2 });
     expect(state.returnStack).toHaveLength(3);
   });
 

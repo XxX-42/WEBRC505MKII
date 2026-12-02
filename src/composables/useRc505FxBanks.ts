@@ -489,7 +489,9 @@ export function useRc505FxBanks(location: FxPresetLocation): Rc505FxBanks {
     },
     validate: (document) => {
       const options = panel.fxOptions.value;
-      if (Object.values(document.banks).some((profile) => profile.slots.some((slot) => slot.type !== '' && slot.type !== 'NONE' && !options.includes(slot.type)))) {
+      const canRestore = (type: string) => type === '' || type === 'NONE'
+        || (runtime === 'browser' && type === 'FILTER') || options.includes(type);
+      if (Object.values(document.banks).some((profile) => profile.slots.some((slot) => !canRestore(slot.type)))) {
         throw new Error(`Memory ${location} FX bank contains an unsupported ${runtime} effect.`);
       }
     },

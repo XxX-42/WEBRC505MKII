@@ -19,7 +19,7 @@
         appearance="classic"
         :model-value="displayedKnobValue"
         :confirmed-only="!preview && activeFx?.type === 'FLANGER' && !legacyFlanger"
-        :label="activeFx?.type === 'FLANGER' && preview ? 'FLANGER · E.LEVEL' : legacyFlanger ? 'FLANGER · LEGACY AMOUNT' : activeFx?.type ?? 'FX VALUE'"
+        :label="activeFx?.type === 'FLANGER' && preview ? 'FLANGER · E.LEVEL' : legacyFlanger ? 'FLANGER · LEGACY AMOUNT' : activeFxName"
         :color="color"
         :size="140"
         :disabled="!preview && valueDisabled"
@@ -83,7 +83,7 @@
     </div>
 
     <p v-if="fxUnavailableReason || flangerKnobUnavailable || nativeKnobPending || knobError" class="bank-status" role="status">{{ fxUnavailableReason || valueDisabledReason }}</p>
-    <p v-else class="bank-status">{{ activeFx?.id ?? 'A' }} · {{ activeFx?.type ?? 'EMPTY' }} · {{ Math.round(displayedKnobValue) }}%</p>
+    <p v-else class="bank-status">{{ activeFx?.id ?? 'A' }} · {{ activeFxName }} · {{ Math.round(displayedKnobValue) }}%</p>
   </section>
 </template>
 
@@ -101,6 +101,7 @@ import { useRc505Memory } from '../../composables/useRc505Memory';
 import { useRc505FxBanks } from '../../composables/useRc505FxBanks';
 import { resolveRc505FxSlot } from '../../ui/rc505/Rc505ControlStateResolver';
 import { resolveNativeFxReadback } from '../../ui/rc505/Rc505FxReadback';
+import { classicFxTypeLabel } from '../../ui/rc505/rc505FxTypeChoices';
 import { Rc505FxSwitchController, type Rc505FxSwitchWrite } from '../../ui/rc505/Rc505FxSwitchController';
 import { selectRc505FxSwitchBank, useRc505FxSwitchSettings } from '../../composables/useRc505FxSwitchSettings';
 import type { FxLocation, FxSlotId } from '../../composables/usePanelFocus';
@@ -146,6 +147,10 @@ const slotsDisabled = computed(() => memory.state.busy || fxDisabled.value || !!
   || (controlLayer.value === 'BANK_SELECT' && !banks.canSelect.value));
 const displayedSlot = computed(() => props.preview ? previewFx.selected.value : activeSlot.value);
 const activeFx = computed(() => slots.value.find((slot) => slot.id === displayedSlot.value) ?? slots.value[0]);
+const activeFxName = computed(() => {
+  const slot = activeFx.value;
+  return slot ? classicFxTypeLabel(slot.type, slot.namedParametersByType?.[slot.type]) : 'NONE';
+});
 // The official FLANGER knob is E.LEVEL. The legacy amount route also edits
 // depth, while entering official mode currently applies additional defaults.
 // Do not silently change either depth or other controls until an isolated

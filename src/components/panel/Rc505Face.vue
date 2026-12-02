@@ -166,8 +166,10 @@ const trackFxReason = computed(() => trackSharedBank.fxUnavailableReason.value |
 
 function openFxEditor(target: 'input-fx' | 'track-fx'): void {
   if (target === 'track-fx' && !preview.value) trackBank.selectTarget('shared');
-  device.classicDispatch({ type: 'OPEN_EDITOR', target, category: target });
+  const { view } = device.classicDispatch({ type: 'OPEN_EDITOR', target, category: target });
+  if (view.kind !== 'editor') return;
   device.openPage(target);
+  device.setEditorPageIndex(view.pageIndex);
 }
 
 function setInputFxValue(value: number): void { inputFxEditor.value?.updateActiveValue(value); }

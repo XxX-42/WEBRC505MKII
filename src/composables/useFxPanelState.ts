@@ -55,7 +55,7 @@ const NATIVE_STORAGE_KEY = 'webrc505_native_fx_catalog';
 // projects, but derive all catalog DSP options from actual Browser routing.
 // This makes a newly wired effect visible without maintaining a second list and
 // keeps metadata-only / experimental processors out of the production menu.
-const legacyBrowserFxOptions = ['FILTER', 'REVERB', 'SLICER'] as const;
+const legacyBrowserFxOptions = ['REVERB', 'SLICER'] as const;
 const browserCatalogFxName = (displayName: string) => {
   switch (displayName) {
     case 'LPF': return 'DSP LPF';
@@ -106,14 +106,14 @@ const engine = AudioEngine.getInstance();
 const focus = usePanelFocus();
 
 const defaultInputSlots: FxSlotState[] = [
-  { id: 'A', type: 'FILTER', value: 0, active: false },
+  { id: 'A', type: 'DSP LPF', value: 0, active: false },
   { id: 'B', type: 'DELAY', value: 0, active: false },
   { id: 'C', type: 'REVERB', value: 0, active: false },
   { id: 'D', type: 'SLICER', value: 0, active: false },
 ];
 
 const defaultTrackSlots: FxSlotState[] = [
-  { id: 'A', type: 'FILTER', value: 0, active: false },
+  { id: 'A', type: 'DSP LPF', value: 0, active: false },
   { id: 'B', type: 'DELAY', value: 0, active: false },
   { id: 'C', type: 'REVERB', value: 0, active: false },
   { id: 'D', type: 'SLICER', value: 0, active: false },

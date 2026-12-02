@@ -9,6 +9,7 @@ flowchart LR
   P["当前 Play 页"]
   B["Bank 选择 · A–D"]
   A["FX 编辑第 1 页 · 最多四列"]
+  S["FX 设置 · MODE / SW MODE"]
   N["后续参数页 · 最多四列"]
   C["选中的字段产生参数写入"]
   R["返回原页面上下文"]
@@ -18,12 +19,22 @@ flowchart LR
   A -->|"长按 EDIT"| B
   B -->|"按 A–D 选 Bank"| B
   B -->|"按 EDIT 退出 Bank 层"| R
+  A -->|"PAGE ←"| S
+  S -->|"PAGE →"| A
+  S -->|"EXIT"| R
   A <-->|"PAGE ← / →"| N
   A -->|"转 1–4"| C
   N -->|"转 1–4"| C
   A -->|"EXIT"| R
   N -->|"EXIT"| R
 ```
+
+## 截图与交互图
+
+- [当前面板 · INPUT FX 默认 LPF](evidence/lpf-default-panel.png)
+- [当前面板 · TRACK FX 参数页左侧设置](evidence/track-fx-settings-lcd.png)
+- [里程碑交互状态图 · 独立 HTML](evidence/fx-lcd-flow.html)。这是当时的验证快照。下载后可切换效果、路径和页面。
+- [里程碑 LCD 旋钮像素叠图](evidence/fx-lcd-dial-pixel-overlay.png)
 
 逐型号、逐路径、逐页的连接和列位置存于 [LCD 参数图](lcd-parameter-map.json)。Bank 层退出后保持进入前的页面。运行 `node scripts/fx/generate-lcd-parameter-map.mjs` 从同一套页面规则重新生成。
 
