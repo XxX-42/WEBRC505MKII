@@ -11,8 +11,8 @@ async function setup(mode: 'browser' | 'native', official = true) {
   const setNamed = vi.fn(() => true);
   const engine = { getMode: () => mode, getMixerControlIdentity: () => 'host', getNativeCatalogFxSlotStatus: () => status, getBrowserSharedFxSnapshot: () => [browser, browser, browser, browser] };
   const bank = { slots, activeSlot, fxDisabled: ref(false), fxUnavailableReason: ref(''), nativeNamedParametersPending: ref(false), selectSlot: (id: string) => { activeSlot.value = id; }, setNativeNamedParameters: setNamed };
-  const banks = { state: reactive({ busy: false, error: '', unavailableReason: '', requestedBank: 'A', appliedBank: 'A' }), canSelect: ref(true), selectBank: vi.fn() };
-  const controls = { state: reactive({ fxLayers: { input: 'NORMAL', track: 'NORMAL' } }), setFxLayer: vi.fn(), setFxBusy: vi.fn(), reportError: vi.fn(), clearError: vi.fn() };
+  const banks = { state: reactive({ busy: false, error: '', unavailableReason: '', requestedBank: 'A', appliedBank: 'A' as string | null }), canSelect: ref(true), selectBank: vi.fn() };
+  const controls = { state: reactive({ fxLayers: { input: 'NORMAL', track: 'NORMAL' } }), setFxLayer: vi.fn(), setFxBusy: vi.fn(), setFxConfirmedBank: vi.fn(), reportError: vi.fn(), clearError: vi.fn() };
   vi.doMock('../../src/audio/AudioEngine', () => ({ AudioEngine: { getInstance: () => engine } }));
   vi.doMock('../../src/composables/useFxPanelState', () => ({ useFxPanelState: () => bank }));
   vi.doMock('../../src/composables/useRc505FxBanks', () => ({ useRc505FxBanks: () => banks }));
@@ -22,7 +22,7 @@ async function setup(mode: 'browser' | 'native', official = true) {
   vi.doMock('../../src/composables/useRc505FxSwitchSettings', () => ({ selectRc505FxSwitchBank: vi.fn(), useRc505FxSwitchSettings: () => ({ state: reactive({ error: '', adoptionRevision: 0, settings: { switchModes: { A: 'TOGGLE', B: 'TOGGLE', C: 'TOGGLE', D: 'TOGGLE' } } }) }) }));
   const component = (await import('../../src/components/panel/FxBankControls.vue')).default;
   const wrapper = mount(component, { props: { location: 'input', title: 'INPUT FX', color: 'red', modelValue: 35 }, global: { stubs: { HardwareButton: true } } });
-  return { wrapper, slots, activeSlot, status, browser, setNamed, pending: bank.nativeNamedParametersPending };
+  return { wrapper, slots, activeSlot, status, browser, setNamed, banks, controls, pending: bank.nativeNamedParametersPending };
 }
 function pointer(type: string, props: Record<string, unknown>) {
   const event = new Event(type, { bubbles: true, cancelable: true });
@@ -31,6 +31,17 @@ function pointer(type: string, props: Record<string, unknown>) {
 }
 afterEach(() => { vi.restoreAllMocks(); vi.resetModules(); });
 describe('Classic FLANGER knob routing', () => {
+  it('reports the applied Bank rather than the requested Bank to the LCD', async () => {
+    const h = await setup('native');
+    expect(h.controls.setFxConfirmedBank).toHaveBeenLastCalledWith('input', 'A');
+    h.banks.state.requestedBank = 'B';
+    h.banks.state.appliedBank = null;
+    expect(h.controls.setFxConfirmedBank).toHaveBeenLastCalledWith('input', null);
+    h.banks.state.appliedBank = 'B';
+    expect(h.controls.setFxConfirmedBank).toHaveBeenLastCalledWith('input', 'B');
+    h.wrapper.unmount();
+    expect(h.controls.setFxConfirmedBank).toHaveBeenLastCalledWith('input', null);
+  });
   it('edits only official E.LEVEL in Browser confirmed official mode', async () => {
     const h = await setup('browser');
     const knob = h.wrapper.get('[role="slider"]');
