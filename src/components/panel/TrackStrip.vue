@@ -60,12 +60,12 @@
         <div class="clear-note">CLEAR: HOLD</div>
         <button
           class="stop-disc"
-          :class="{ 'is-pressed': stopPressActive, 'is-busy': stopOperationBusy }"
+          :class="{ 'is-pressed': stopPressActive, 'is-busy': stopOperationBusy, 'locate-track': controls.state.locateTrack === trackId }"
           type="button"
           :disabled="!preview && !resolvedControls.stop.enabled"
           :aria-busy="stopOperationBusy ? 'true' : undefined"
           :data-hardware-role="resolvedControls.stop.hardwareRole"
-          :title="resolvedControls.stop.unavailableReason || trackInteractionDisabledReason || 'Double-click or hold to clear this track'"
+          :title="resolvedControls.stop.unavailableReason || trackInteractionDisabledReason || (controls.state.quickClear ? 'Double-click or hold to clear this track' : 'Hold to clear this track')"
           :aria-label="undoLayer ? `Track ${trackId} MARK BACK unavailable` : 'Stop track (hold to clear)'"
           data-hardware-control="button"
           @pointerdown="handleStopPointerDown"
@@ -233,7 +233,7 @@ const {
 } = trackController;
 
 function handleStopDoubleClick(): void {
-  if (!stopPressActive.value && resolvedControls.value.stop.enabled) trackController.clearTrackFromStop();
+  if (controls.state.quickClear && !stopPressActive.value && resolvedControls.value.stop.enabled) trackController.clearTrackFromStop();
 }
 
 function handleStopClick(event: MouseEvent): void {
@@ -538,6 +538,16 @@ const stateLabel = computed(() => {
   touch-action: none;
 }
 
+.stop-disc.locate-track {
+  animation: locate-track-stop 400ms step-end 3;
+}
+@keyframes locate-track-stop {
+  0% { border-color: #69f59a; }
+  50% { border-color: transparent; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .stop-disc.locate-track { animation: none; border-color: #69f59a; }
+}
 .stop-disc:hover:not(:disabled) { --stop-cap: radial-gradient(circle at 35% 30%, #3c4048, #1c1e23 72%); }
 .stop-disc:focus-visible { outline: 3px solid #6bc5ff; outline-offset: 3px; }
 .stop-disc:disabled { opacity: 0.62; cursor: not-allowed; }

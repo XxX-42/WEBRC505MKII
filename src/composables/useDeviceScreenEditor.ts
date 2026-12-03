@@ -27,6 +27,7 @@ import { useRhythmUiControls, rhythmUiState } from './rhythmUiState';
 import { useTrackFxTargetState } from './useTrackFxTargetState';
 import type { DeviceEditorPanel } from './createEnhancedDevicePanel';
 import { useRc505Controls } from './useRc505Controls';
+import { resolveNativeFxReadback } from '../ui/rc505/Rc505FxReadback';
 import { useRc505FxSwitchSettings } from './useRc505FxSwitchSettings';
 import { assertTrackFxApplyConfirmed } from '../audio/TrackFxApplyStatus';
 import { useRc505Memory } from './useRc505Memory';
@@ -284,6 +285,7 @@ export function useDeviceScreenEditor(options: DeviceScreenEditorOptions = {}) {
   const engine = AudioEngine.getInstance();
   const projectMemory = new ProjectMemory(engine);
   const input = useFxPanelState('input');
+  const sharedTrackFx = useFxPanelState('track');
   const trackFx = useTrackFxTargetState({ sharedOnly: classic });
   const browserTrack = useBrowserTrackFxState();
   const nativeTrack = useNativeTrackFxState();
@@ -727,8 +729,12 @@ export function useDeviceScreenEditor(options: DeviceScreenEditorOptions = {}) {
     const currentLabel = fullRc505FieldValue(selectEffect);
     const effectField = { ...selectEffect, label: 'FX TYPE', shortLabel: 'FX\nTYPE',
       shortValue: currentLabel === 'NONE' ? '' : currentLabel.replace(/^TAPE ECHO([12])$/, 'TAPE\nECHO$1').replace(/ \(LEGACY\)$/, '') };
-    const settings = switchModeFields(location, slot.id);
-    const extension = base.filter(field => field !== selectEffect);
+    const [, switchMode] = switchModeFields(location, slot.id);
+    const settings = [slotSwitchField(location, slot, slotIndex), switchMode!,
+      makeActionField('fx-insert', 'INSERT', () => false, {
+        disabled: true, shortValue: '--', reason: 'The current runtime has no confirmed per-slot INSERT routing.',
+      })];
+    const extension = base.filter(field => field !== selectEffect && field.key !== 'active');
     if (!slot.type || slot.type === 'NONE') return [settings, [effectField], ...chunks(extension)];
     const named = isNative
       ? nativeCatalogParameterFields(location, slot, slotIndex,
@@ -784,7 +790,34 @@ export function useDeviceScreenEditor(options: DeviceScreenEditorOptions = {}) {
       } else if (params) details.push(...sharedParameterFields('input', slot, params));
     }
     if (classic && slot) return classicSharedFxPages('input', slot, base, details);
-    return [base, ...chunks(details), ...(classic ? [switchModeFields('input', slot?.id ?? 'A')] : [])].filter((page, index) => index === 0 || page.length > 0);
+    return [base, ...chunks(details), ...(slot ? [switchModeFields('input', slot.id)] : [])].filter((page, index) => index === 0 || page.length > 0);
+  }
+
+  function slotSwitchField(location: FxLocation, slot: FxSlotState, index: number): DeviceScreenField {
+    const preview = fxTargets(location);
+    const bank = location === 'input' ? input : sharedTrackFx;
+    const native = !preview && engine.getMode() === 'native'
+      ? resolveNativeFxReadback(engine.getNativeCatalogFxSlotStatus(location, index))
+      : null;
+    const browser = !preview && !native ? engine.getBrowserSharedFxSnapshot(location)?.[index] : undefined;
+    const confirmed = preview ? slot.active : native ? native.activeLabel === 'ON' : browser?.active === true;
+    const unavailable = slot.type === 'NONE' || (!preview && (bank.fxDisabled.value || (native ? native.disabled : browser?.state !== 'ready')));
+    const write = (enabled: boolean): boolean => {
+      const slots = preview?.slots.value ?? bank.slots.value;
+      if (unavailable || semanticMemory.state.busy || slots[index] !== slot) return false;
+      if (enabled) {
+        const settings = useRc505FxSwitchSettings(engine.getMode(), location, preview?.bank.value);
+        const mode = (preview?.switches[preview.bank.value] ?? settings.state.settings).mode;
+        if (mode === 'SINGLE') slots.forEach(other => { if (other !== slot) other.active = false; });
+      }
+      slot.active = enabled;
+      return true;
+    };
+    return makeBooleanField('fx-slot-sw', 'SW', confirmed, write, {
+      previewEditable: !!preview, disabled: unavailable, shortValue: unavailable ? '--' : undefined,
+      reason: native?.reason || (unavailable ? 'Select a supported FX and wait for confirmed runtime state.' : ''),
+      activate: () => write(!confirmed),
+    });
   }
 
   function switchModeFields(location: 'input' | 'track', slot: FxSlotId): DeviceScreenField[] {
@@ -803,9 +836,9 @@ export function useDeviceScreenEditor(options: DeviceScreenEditorOptions = {}) {
       makeEnumField('fx-bank-mode', 'MODE', value.mode === 'MULTI' ? 1 : 0,
         [{ label: 'SINGLE', value: 0 }, { label: 'MULTI', value: 1 }],
         (next) => update({ ...value, mode: next === 1 ? 'MULTI' : 'SINGLE', switchModes: { ...value.switchModes } }), { disabled, reason, previewEditable: !!preview }),
-      makeEnumField('fx-switch-mode', `${slot} SW MODE`, value.switchModes[slot] === 'MOMENT' ? 1 : 0,
+      makeEnumField('fx-switch-mode', classic ? 'SW MODE' : `${slot} SW MODE`, value.switchModes[slot] === 'MOMENT' ? 1 : 0,
         [{ label: 'TOGGLE', value: 0 }, { label: 'MOMENT', value: 1 }],
-        (next) => update({ ...value, switchModes: { ...value.switchModes, [slot]: next === 1 ? 'MOMENT' : 'TOGGLE' } }), { disabled, reason, previewEditable: !!preview }),
+        (next) => update({ ...value, switchModes: { ...value.switchModes, [slot]: next === 1 ? 'MOMENT' : 'TOGGLE' } }), { disabled, reason, previewEditable: !!preview, shortLabel: classic ? 'SW\nMODE' : undefined }),
     ];
   }
 
@@ -882,7 +915,7 @@ export function useDeviceScreenEditor(options: DeviceScreenEditorOptions = {}) {
       }
     }
     if (classic && trackFx.isSharedTarget.value) return classicSharedFxPages('track', fx as FxSlotState, base, details);
-    return [...chunks(base), ...chunks(details), ...(classic && trackFx.isSharedTarget.value ? [switchModeFields('track', fx.id)] : [])].filter((page, index) => index < chunks(base).length || page.length > 0);
+    return [...chunks(base), ...chunks(details), ...(trackFx.isSharedTarget.value ? [switchModeFields('track', fx.id)] : [])].filter((page, index) => index < chunks(base).length || page.length > 0);
   }
 
   function inputParameterObjectKey(slot: FxSlotState): keyof FxSlotState | null {
@@ -1614,6 +1647,24 @@ export function useDeviceScreenEditor(options: DeviceScreenEditorOptions = {}) {
   const pages = computed(() => {
     statusRevision.value;
     const classicView = classic ? useDevicePanel().classicState.value.view : null;
+    if (classicView?.kind === 'editor' && classicView.target === 'menu' && classicView.category.startsWith('ctl-func')) {
+      const unavailable = (key: string, label: string) => makeActionField(key, label, () => false, {
+        disabled: true, reason: 'The current runtime does not support this setting.', shortValue: '--',
+      });
+      if (classicView.category === 'ctl-func') return [[
+        unavailable('ctl-panel-play', 'PANEL PLAY'), unavailable('ctl-panel-undo', 'PANEL UNDO'),
+        unavailable('ctl-exp', 'CTL/EXP'),
+        makeActionField('ctl-preference', 'PREFERENCE',
+          () => { useDevicePanel().classicDispatch({ type: 'OPEN_EDITOR', target: 'menu', category: 'ctl-func-preference' }); },
+          { previewEditable: true }),
+      ]];
+      return [[
+        unavailable('ctl-mode-play', 'MODE PLAY'), unavailable('ctl-mode-undo', 'MODE UNDO'),
+        makeBooleanField('ctl-quick-clear', 'QUICK CLEAR', controls.state.quickClear, controls.setQuickClear,
+          { previewEditable: true, activate: () => controls.setQuickClear(!controls.state.quickClear) }),
+        unavailable('ctl-all-clear', 'ALL CLEAR'),
+      ]];
+    }
     // Official guide p.12: OUTPUT / ROUTING / INPUT/RHYTHM, INPUT THRU.
     // Only the existing global software monitoring route is expressible here.
     if (classicView?.kind === 'editor' && classicView.target === 'menu' && classicView.category.startsWith('output')) {
@@ -1680,6 +1731,22 @@ export function useDeviceScreenEditor(options: DeviceScreenEditorOptions = {}) {
           }, { ...busy, format: () => current === ' ' ? 'SPACE' : current }),
           makeNumberField('memory-name-cursor', 'CURSOR', cursor + 1, value => { nameCursor.value = Math.max(0, Math.min(11, Math.round(value) - 1)); }, { ...busy, min: 1, max: 12 }),
         ]];
+      }
+      if (classicView.category === 'play') {
+        const unavailable = (key: string, label: string) => makeActionField(key, label, () => false, {
+          disabled: true, shortValue: '--', reason: 'The current runtime has no confirmed binding for this PLAY setting.',
+        });
+        const bindings = usePanelFocus();
+        const tracks = fieldOptions(Array.from({ length: 5 }, (_, index) => `TRACK${index + 1}`));
+        return [
+          [unavailable('play-track-change', 'S.TRK CHANGE'),
+            makeEnumField('play-current-track', 'CURRENT TRACK', bindings.state.currentTrackId - 1, tracks,
+              index => { if (tracks[index]) bindings.setCurrentTrack(index + 1); }, { previewEditable: true }),
+            unavailable('play-fade-in', 'FADE TIME IN'), unavailable('play-fade-out', 'FADE TIME OUT')],
+          [],
+          [unavailable('play-loop-length', 'LOOP LENGTH'), unavailable('play-speed-change', 'SPEED CHANGE'),
+            unavailable('play-sync-adjust', 'SYNC ADJUST')],
+        ];
       }
       const settings = engine.getRecordPlaySettings?.();
       const quantizeAvailable = settings?.quantizeAvailable ?? (engine.getMode?.() === 'browser' && settings?.available === true);
@@ -1830,7 +1897,7 @@ export function useDeviceScreenEditor(options: DeviceScreenEditorOptions = {}) {
     const selected = fields.value[selectedFieldIndex.value];
     if (!selected || selected.disabled) return;
     if (selected.kind === 'action') {
-      if (!preview) void selected.activate?.();
+      if (!preview || selected.previewEditable) void selected.activate?.();
     } else if (typeof document !== 'undefined') document.getElementById(`lcd-field-${selected.key}`)?.focus({ preventScroll: true });
   }
 

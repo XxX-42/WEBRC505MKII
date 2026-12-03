@@ -1,0 +1,138 @@
+import { expect, test, type Page } from '@playwright/test';
+import { startBrowserAudio } from './uiHelpers';
+
+const key = (page: Page, control: string) => page.locator(`[data-panel-control="${control}"]`);
+const encoder = (page: Page, index: number) => key(page, `screen-encoder-${index}`);
+const lcd = (page: Page) => page.getByTestId('rc505-lcd-screen');
+const track = (page: Page, id: number) => page.locator(`[data-track-id="${id}"]`);
+const record = (page: Page, id: number) => track(page, id).locator('[data-panel-control="record-play"]');
+
+test.beforeEach(async ({ page }) => {
+  await page.setViewportSize({ width: 1920, height: 1080 });
+  await page.goto('/?audio=browser&ui=classic');
+  await expect(lcd(page)).toHaveAttribute('data-classic-screen', 'memory-number');
+});
+
+test('LOOP K1 selects the track and plain Play EXIT locates it without navigating', async ({ page }) => {
+  await key(page, 'loop').click();
+  await encoder(page, 1).press('ArrowUp');
+  await encoder(page, 1).press('ArrowUp');
+  await expect(lcd(page).locator('.lcd-loop-target')).toHaveText('TRK3');
+  await encoder(page, 1).click();
+  await expect(lcd(page).locator('.lcd-row.top')).toContainText('TRACK 3');
+  await key(page, 'exit').click();
+  await key(page, 'exit').click();
+  await expect(lcd(page)).toHaveAttribute('data-classic-screen', 'memory-number');
+  await key(page, 'tap-tempo').click();
+  await key(page, 'exit').click();
+  const stop = track(page, 3).locator('.stop-disc');
+  await expect(stop).not.toHaveClass(/locate-track/);
+  await key(page, 'exit').click();
+  await expect(stop).toHaveClass(/locate-track/);
+  await expect(lcd(page)).toHaveAttribute('data-classic-screen', 'memory-number');
+  await expect(lcd(page).getByRole('status')).toHaveText('CURRENT TRACK 3');
+});
+
+test('LOOP PLAY has three pages with paired rotary and push controls on the track list page', async ({ page }, info) => {
+  await key(page, 'loop').click();
+  await encoder(page, 3).click();
+  await expect(lcd(page)).toHaveAttribute('data-page-counter', '1/3');
+  for (const field of ['play-track-change', 'play-current-track', 'play-fade-in', 'play-fade-out']) {
+    await expect(lcd(page).locator(`[data-field-key="${field}"]`)).toHaveCount(1);
+  }
+  await key(page, 'page-next').click();
+  await expect(lcd(page)).toHaveAttribute('data-page-counter', '2/3');
+  const start = lcd(page).locator('[data-play-track-group="0"]');
+  const stop = lcd(page).locator('[data-play-track-group="1"]');
+  for (const [left, right, group] of [[1, 2, start], [3, 4, stop]] as const) {
+    await encoder(page, left).press('ArrowUp');
+    await encoder(page, right).press('ArrowUp');
+    await expect(group).toHaveAttribute('data-selected-track', '3');
+    await encoder(page, right).click();
+    await expect(group).toContainText('OFF');
+    await encoder(page, left).click();
+    await expect(group).toContainText('ON');
+  }
+  await lcd(page).screenshot({ path: info.outputPath('loop-play-all-tracks.png') });
+  await key(page, 'page-next').click();
+  await key(page, 'page-next').click();
+  await expect(lcd(page)).toHaveAttribute('data-page-counter', '3/3');
+  for (const field of ['play-loop-length', 'play-speed-change', 'play-sync-adjust']) {
+    await expect(lcd(page).locator(`[data-field-key="${field}"]`)).toHaveCount(1);
+  }
+});
+
+test('QUICK CLEAR is off by default and its preference affects only the selected STOP', async ({ page }) => {
+  for (const id of [1, 2]) {
+    await record(page, id).click();
+    await record(page, id).click();
+  }
+  const stop = track(page, 1).locator('.stop-disc');
+  const select = (id: number) => track(page, id).locator('[data-track-control="select"]');
+  await stop.dblclick();
+  await expect(select(1)).toHaveAttribute('data-led-on', 'true');
+  await key(page, 'menu').click();
+  await key(page, 'page-next').click();
+  await encoder(page, 1).click();
+  await encoder(page, 4).click();
+  await expect(lcd(page)).toHaveAttribute('data-classic-screen', 'editor-ctl-func-preference');
+  await encoder(page, 3).press('ArrowUp');
+  await expect(lcd(page).getByTestId('lcd-field-ctl-quick-clear')).toHaveAttribute('aria-pressed', 'true');
+  await key(page, 'exit').click();
+  await expect(lcd(page)).toHaveAttribute('data-classic-screen', 'editor-ctl-func');
+  await key(page, 'exit').click();
+  await expect(lcd(page)).toHaveAttribute('data-classic-screen', 'menu-root');
+  await stop.dblclick();
+  await expect(select(1)).toHaveAttribute('data-led-on', 'false');
+  await expect(select(2)).toHaveAttribute('data-led-on', 'true');
+});
+
+test('INPUT shortcut holds Bank only through the second press and keeps the Play page', async ({ page }) => {
+  const edit = page.getByTestId('input-fx-edit-button');
+  await edit.hover();
+  await page.mouse.click((await edit.boundingBox())!.x + 10, (await edit.boundingBox())!.y + 10);
+  await page.mouse.down();
+  await expect(edit).toHaveAttribute('data-fx-layer', 'BANK_SELECT');
+  const bankA = page.getByTestId('input-fx-slot-a');
+  await expect(bankA).toHaveAttribute('data-led-color', 'blue');
+  await expect(lcd(page)).toHaveAttribute('data-classic-screen', 'memory-number');
+  await page.keyboard.press('b');
+  await expect(page.getByTestId('input-fx-slot-b')).toHaveAttribute('data-led-color', 'blue');
+  await page.mouse.up();
+  await expect(edit).toHaveAttribute('data-fx-layer', 'NORMAL');
+  await expect(lcd(page)).toHaveAttribute('data-classic-screen', 'memory-number');
+});
+
+test('live ALL and UNDO light from actual state', async ({ page }) => {
+  await startBrowserAudio(page);
+  const all = key(page, 'all-transport');
+  const undo = key(page, 'undo-redo');
+  await expect(all).toHaveAttribute('data-led-on', 'false');
+  await expect(undo).toHaveAttribute('data-led-on', 'false');
+  await undo.click();
+  await expect(undo).toHaveAttribute('data-led-on', 'true');
+  await undo.click();
+  await expect(undo).toHaveAttribute('data-led-on', 'false');
+  await record(page, 1).click();
+  await expect(all).toHaveAttribute('data-led-on', 'true');
+  await all.click();
+  await expect(all).toHaveAttribute('data-led-on', 'false');
+});
+
+test('the live FX common-page SW follows the selected slot and INSERT stays unavailable', async ({ page }, info) => {
+  await startBrowserAudio(page);
+  const slot = page.getByTestId('input-fx-slot-a');
+  await page.getByTestId('input-fx-edit-button').click();
+  await expect(lcd(page)).toHaveAttribute('data-classic-screen', 'editor-input-fx');
+  await key(page, 'page-prev').click();
+  const sw = lcd(page).getByTestId('lcd-field-fx-slot-sw');
+  await expect(sw).toHaveAttribute('aria-pressed', 'false');
+  await expect(lcd(page).getByTestId('lcd-field-fx-insert')).toBeDisabled();
+  await encoder(page, 1).press('ArrowUp');
+  await expect(sw).toHaveAttribute('aria-pressed', 'true');
+  await expect(slot).toHaveAttribute('data-led-on', 'true');
+  await lcd(page).screenshot({ path: info.outputPath('input-fx-common.png') });
+  await encoder(page, 1).click();
+  await expect(sw).toHaveAttribute('aria-pressed', 'false');
+  await expect(slot).toHaveAttribute('data-led-on', 'false');
+});

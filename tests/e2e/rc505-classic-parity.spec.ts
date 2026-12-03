@@ -31,6 +31,9 @@ test('seven Play screens stop at both ends and retain the returning page', async
   await button(page, 'page-next').click();
   await expect(lcd(page)).toHaveAttribute('data-classic-screen', 'mixer-tracks');
   await button(page, 'page-next').click();
+  // Fifth-track page is the existing web layout pending hardware capture.
+  await expect(lcd(page)).toHaveAttribute('data-classic-screen', 'mixer-track-five');
+  await button(page, 'page-next').click();
   await expect(lcd(page)).toHaveAttribute('data-classic-screen', 'mixer-outputs');
   await button(page, 'page-next').click();
   await expect(lcd(page)).toHaveAttribute('data-classic-screen', 'mixer-master');

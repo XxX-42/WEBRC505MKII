@@ -15,6 +15,7 @@ type Columns = Header & (
   | { kind: 'root'; rows: readonly Row[]; groupFx: boolean; track: number }
   | { kind: 'mixer'; rows: readonly Row[]; suffix: string }
   | { kind: 'routing'; labels: readonly string[] }
+  | { kind: 'play-track-groups'; groups: readonly { label: string; selected: number; values: readonly (boolean | null)[] }[] }
   | { kind: 'info'; heading: string; rows: readonly Row[] }
 );
 export type Rc505LcdScene = Columns
@@ -518,6 +519,21 @@ export function drawRc505Lcd(frame: Rc505LcdRaster, scene: Rc505LcdScene, resolu
     case 'mixer':
       drawRc505LcdMixerLayout(raster, scene, (frame, value, x, y, width, align, ink) =>
         text(frame, value, x, y, width, align, ink, /^\d+$/.test(value) ? mixerGain : compact));
+      break;
+    case 'play-track-groups':
+      scene.groups.forEach((group, index) => {
+        const left = 64 * index;
+        text(raster, 'ON', left, 24, 17);
+        text(raster, 'OFF', left, 36, 17);
+        group.values.forEach((value, track) => {
+          const center = left + 20 + track * 9;
+          drawSwitch(raster, center, value, 1);
+          text(raster, String(track + 1), center - 4, 42, 9, 'center');
+          if (track === group.selected) raster.fillRect(center - 3, 49, 7, 2, 1);
+        });
+        text(raster, group.label, left, 53, 64, 'center');
+        text(raster, 'TRACK', left, 59, 64, 'center');
+      });
       break;
     case 'routing':
       scene.labels.forEach((label, index) => {

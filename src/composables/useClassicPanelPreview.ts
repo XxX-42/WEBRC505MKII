@@ -110,17 +110,17 @@ function createClassicPanelPreview() {
     model.state = TrackState.STOPPED;
   }
 
-  function toggleAllTransport(): void {
+  function toggleAllTransport(startTrack?: readonly boolean[], stopMask?: readonly boolean[]): void {
     if (isAnyTrackPlaying.value) {
-      tracks.forEach((_, index) => stopTrack(index + 1, false));
+      tracks.forEach((_, index) => { if (stopMask?.[index] !== false) stopTrack(index + 1, false); });
       return;
     }
     const start = performance.now();
-    for (const model of tracks) {
-      if (model.state !== TrackState.STOPPED) continue;
+    tracks.forEach((model, index) => {
+      if (model.state !== TrackState.STOPPED || startTrack?.[index] === false) return;
       model.state = TrackState.PLAYING;
       model.playbackStartedAt = start;
-    }
+    });
   }
 
   function readPosition(trackId: number, measureOnly: boolean): number | null {

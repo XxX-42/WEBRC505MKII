@@ -52,7 +52,7 @@ export const RC505_MENU_ROOT_ITEMS: readonly Rc505DisplayRootItem[] = [
   { id: 'input', label: 'INPUT', reason: 'Input routing settings are not exposed by the current audio controller.' },
   { id: 'output', label: 'OUTPUT', target: 'menu' },
   { id: 'mixer', label: 'MIXER', target: 'mixer' },
-  { id: 'ctl-func', label: 'CTL FUNC', reason: 'Controller and function assignment are not exposed by the current audio controller.' },
+  { id: 'ctl-func', label: 'CTL FUNC', target: 'menu' },
   { id: 'assign', label: 'ASSIGN', reason: 'Assign settings are not exposed by the current audio controller.' },
   { id: 'usb', label: 'USB', reason: 'USB settings are not exposed by the current audio controller.' },
   { id: 'midi', label: 'MIDI', reason: 'MIDI settings are not exposed by the current audio controller.' },
@@ -61,8 +61,8 @@ export const RC505_MENU_ROOT_ITEMS: readonly Rc505DisplayRootItem[] = [
 ];
 
 // Owner eng04/chs04 p13 explicitly pictures LOOP as 3 + 4. MENU p17
-// pictures the first three and final two; its middle group follows the
-// documented category order and is an explicit engineering grouping.
+// pictures the first three and final two. BOSS's MENU tutorial confirms
+// the middle four columns (00:40) and the FACTORY RESET K2 entry (06:57).
 export const RC505_ROOT_PAGE_IDS: Readonly<Record<Rc505DisplayRoot, readonly (readonly string[])[]>> = {
   loop: [['track', 'rec', 'play'], ['input-fx', 'track-fx', 'rhythm', 'name']],
   menu: [['input', 'output', 'mixer'], ['ctl-func', 'assign', 'usb', 'midi'], ['setup', 'factory-reset']],

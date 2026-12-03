@@ -213,6 +213,10 @@ export function reduceRc505DisplayState(state: Rc505DisplayState, action: Rc505D
       if (state.view.kind === 'confirm') return state;
       if (state.view.kind === 'editor') {
         if (state.view.target === action.target && state.view.category === action.category) return state;
+        // MENU's nested settings return to their own category before the root.
+        if (state.view.target === 'menu' && action.target === 'menu') {
+          return pushView(state, editorView(action.target, action.category));
+        }
         return withView(state, editorView(action.target, action.category));
       }
       return pushView(state, editorView(action.target, action.category));

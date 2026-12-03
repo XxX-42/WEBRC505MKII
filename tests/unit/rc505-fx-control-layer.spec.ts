@@ -7,7 +7,7 @@ describe('RC505 FX secondary layers', () => {
   it('single EDIT opens the current object on release', () => {
     const down = step(createRc505FxControlState(), { type: 'EDIT_DOWN' });
     expect(down.effects).toEqual([]);
-    expect(step(down.state, { type: 'EDIT_UP' })).toMatchObject({ state: { layer: 'EDIT', editHeld: false }, effects: [{ type: 'OPEN_EDITOR' }] });
+    expect(step(down.state, { type: 'EDIT_UP' })).toMatchObject({ state: { layer: 'EDIT', gesture: 'idle' }, effects: [{ type: 'OPEN_EDITOR' }] });
   });
   it('EDIT+slot consumes the fallback and does not toggle', () => {
     const down = step(createRc505FxControlState(), { type: 'EDIT_DOWN' }).state;
@@ -24,6 +24,18 @@ describe('RC505 FX secondary layers', () => {
     expect(step(released.state, { type: 'SLOT', slot: 'D' }).effects).toEqual([{ type: 'APPLY_BANK', slot: 'D' }]);
     const exited = step(released.state, { type: 'EDIT_DOWN' });
     expect(step(exited.state, { type: 'EDIT_UP' })).toMatchObject({ state: { layer: 'NORMAL' }, effects: [] });
+  });
+  it('a second hold selects a temporary Bank without opening an editor', () => {
+    const down = step(createRc505FxControlState(), { type: 'EDIT_DOWN' }).state;
+    const first = step(down, { type: 'EDIT_UP', defer: true });
+    expect(first.effects).toEqual([]);
+    expect(step(first.state, { type: 'EDIT_TAP_TIMEOUT' }).effects).toEqual([{ type: 'OPEN_EDITOR' }]);
+    const second = step(first.state, { type: 'EDIT_DOWN' }).state;
+    const bank = step(second, { type: 'EDIT_HOLD' });
+    expect(bank).toMatchObject({ state: { layer: 'BANK_SELECT', gesture: 'quick-bank' }, effects: [] });
+    expect(step(bank.state, { type: 'SLOT', slot: 'B' }).effects).toEqual([{ type: 'APPLY_BANK', slot: 'B' }]);
+    expect(step(bank.state, { type: 'EDIT_UP' })).toEqual({ state: createRc505FxControlState(), effects: [] });
+    expect(step(bank.state, { type: 'CANCEL' }).state.layer).toBe('NORMAL');
   });
   it('cancel prevents a delayed hold or release from performing an action', () => {
     const cancelled = step(step(createRc505FxControlState(), { type: 'EDIT_DOWN' }).state, { type: 'CANCEL' }).state;

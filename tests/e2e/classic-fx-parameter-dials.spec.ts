@@ -91,19 +91,19 @@ test('a saved FILTER keeps its legacy processor but is absent from the new choic
   await expect(type).toHaveAttribute('aria-valuetext', 'FILTER (LEGACY)');
 });
 
-test('Classic FX follows the guide and keeps settings to the left of the first parameter page', async ({ page }) => {
-  await page.setViewportSize({ width: 1920, height: 1080 });
-  await page.goto('/?audio=browser&ui=classic');
-  const screen = lcdScreen(page);
-  const previous = page.getByRole('button', { name: 'Previous display page', exact: true });
-  const settingsKeys = ['fx-bank-mode', 'fx-switch-mode'];
-  const keys = async () => (await dialSnapshot(screen)).map(item => item.key);
-  const effectNames = async () => {
-    const labels = await screen.getByTestId('lcd-field-type').getAttribute('data-option-labels');
-    return JSON.parse(labels ?? '[]') as string[];
-  };
+for (const location of ['input', 'track'] as const) {
+  test(`Classic ${location} FX follows the guide and keeps settings to the left`, async ({ page }) => {
+    await page.setViewportSize({ width: 1920, height: 1080 });
+    await page.goto('/?audio=browser&ui=classic');
+    const screen = lcdScreen(page);
+    const previous = page.getByRole('button', { name: 'Previous display page', exact: true });
+    const settingsKeys = ['fx-slot-sw', 'fx-switch-mode', 'fx-insert'];
+    const keys = async () => (await dialSnapshot(screen)).map(item => item.key);
+    const effectNames = async () => {
+      const labels = await screen.getByTestId('lcd-field-type').getAttribute('data-option-labels');
+      return JSON.parse(labels ?? '[]') as string[];
+    };
 
-  for (const location of ['input', 'track'] as const) {
     await page.getByTestId(location + '-fx-edit-button').click();
     await expect.poll(keys).toContain('type');
     await expect.poll(effectNames).toEqual(guideEffects
@@ -138,9 +138,9 @@ test('Classic FX follows the guide and keeps settings to the left of the first p
     await nextPage(page).click();
     await expect.poll(keys).toEqual(last);
     await exit(page).click();
-  }
-  await expect(page.getByTestId('start-audio')).toHaveText('START AUDIO');
-});
+    await expect(page.getByTestId('start-audio')).toHaveText('START AUDIO');
+  });
+}
 
 test('LPF follows the pictured four-column order and the resonance encoder writes to the worklet slot', async ({ page }) => {
   await page.addInitScript(() => {

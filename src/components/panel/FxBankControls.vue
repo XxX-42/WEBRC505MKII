@@ -92,6 +92,7 @@ import { computed, onUnmounted, ref, watch } from 'vue';
 import { createRc505FxControlState, reduceRc505FxControl, type Rc505FxControlState, type Rc505FxEvent } from '../../ui/rc505/Rc505FxControlStateMachine';
 import { AudioEngine } from '../../audio/AudioEngine';
 import { getBrowserTrackFxControls } from '../../composables/browserTrackFxParameters';
+import { useDevicePanel } from '../../composables/useDevicePanel';
 import { useClassicPanelPreview } from '../../composables/useClassicPanelPreview';
 import { createEmptyFxPresetSlots } from '../../ui/rc505/Rc505FxBankStore';
 import { useFxPanelState } from '../../composables/useFxPanelState';
@@ -112,6 +113,7 @@ const props = defineProps<{ preview: boolean; location: FxLocation; title: strin
 const emit = defineEmits<{ 'update:modelValue': [value: number]; edit: [] }>();
 const sharedBank = useFxPanelState(props.location);
 const controls = useRc505Controls();
+const device = useDevicePanel();
 const banks = useRc505FxBanks(props.location);
 const engine = AudioEngine.getInstance();
 const memory = useRc505Memory();
@@ -137,6 +139,7 @@ const controlLayer = computed(() => props.preview ? previewLayer.value : control
 const shownBank = computed(() => props.preview
   ? previewFx.bank.value
   : banks.state.appliedBank);
+watch(shownBank, (bank) => controls.setFxConfirmedBank(props.location, bank ?? null), { immediate: true, flush: 'sync' });
 const bankSelectionDescription = computed(() => {
   if (controlLayer.value !== 'BANK_SELECT') return undefined;
   if (props.preview) return `Preview bank ${shownBank.value}.`;
@@ -294,13 +297,22 @@ function dispatch(event: Rc505FxEvent): void {
   }
 }
 function beginEdit(): void {
-  if (interaction.editHeld || banks.state.busy || memory.state.busy) return;
+  if ((interaction.gesture !== 'idle' && interaction.gesture !== 'tap-pending') || banks.state.busy || memory.state.busy) return;
+  const quick = interaction.gesture === 'tap-pending';
+  clearEditTimer();
   releaseAllSlots();
   dispatch({ type: 'EDIT_DOWN' });
-  // Engineering hold duration selected by the user; no official time is published.
-  if (!interaction.consumed) editTimer = window.setTimeout(() => { editTimer = null; dispatch({ type: 'EDIT_HOLD' }); }, 1500);
+  // Browser timing defaults. Roland does not document recognition thresholds.
+  const holdTime = quick ? 200 : 1500;
+  if (!interaction.consumed) editTimer = window.setTimeout(() => { editTimer = null; dispatch({ type: 'EDIT_HOLD' }); }, holdTime);
 }
-function finishEdit(): void { clearEditTimer(); dispatch({ type: 'EDIT_UP' }); }
+function finishEdit(): void {
+  clearEditTimer();
+  dispatch({ type: 'EDIT_UP', defer: props.location === 'input' && device.classicState.value.view.kind === 'play' });
+  if (interaction.gesture === 'tap-pending') {
+    editTimer = window.setTimeout(() => { editTimer = null; dispatch({ type: 'EDIT_TAP_TIMEOUT' }); }, 320);
+  }
+}
 function cancelEdit(): void { clearEditTimer(); dispatch({ type: 'CANCEL' }); }
 function applyPreviewWrites(writes: Rc505FxSwitchWrite[]): void {
   for (const write of writes) {
@@ -338,10 +350,10 @@ function discardRecalledHolds(): void {
 function pressSlot(slotId: FxSlotId): void {
   if (memory.state.busy || banks.state.busy || (!props.preview && slotsDisabled.value)) return;
   dispatch({ type: 'SLOT', slot: slotId });
-  if (interaction.consumed) clearEditTimer();
+  if (interaction.consumed || interaction.gesture === 'idle') clearEditTimer();
 }
 function handleChordKey(event: KeyboardEvent): void {
-  if ((!interaction.editHeld && controlLayer.value !== 'BANK_SELECT') || !/^[a-d]$/i.test(event.key)) return;
+  if ((interaction.gesture !== 'press' && interaction.gesture !== 'quick-press' && controlLayer.value !== 'BANK_SELECT') || !/^[a-d]$/i.test(event.key)) return;
   event.preventDefault();
   if (!event.repeat) pressSlot(event.key.toUpperCase() as FxSlotId);
 }
@@ -359,6 +371,9 @@ watch(() => props.preview, (preview) => {
     previewFx.openBank(banks.state.requestedBank ?? banks.state.appliedBank ?? 'A', sharedBank.slots.value);
   }
 }, { immediate: true, flush: 'sync' });
+watch(() => device.classicState.value.view, () => {
+  if (interaction.gesture === 'tap-pending') cancelEdit();
+});
 watch(fxDisabled, (disabled) => { if (disabled) { releaseAllSlots(); cancelEdit(); } });
 watch(() => memory.state.busy, (busy) => { if (busy) { releaseAllSlots(); cancelEdit(); } }, { flush: 'sync' });
 watch(() => banks.state.requestedBank, releaseAllSlots, { flush: 'sync' });
@@ -367,7 +382,7 @@ watch(() => switchSettings.value.state.adoptionRevision, discardRecalledHolds, {
 watch(() => switchSettings.value.state.settings, releaseAllSlots, { deep: true, flush: 'sync' });
 function cancelAll(): void { releaseAllSlots(); cancelEdit(); }
 window.addEventListener('blur', cancelAll);
-onUnmounted(() => { cancelAll(); controls.setFxBusy(props.location, false); window.clearInterval(poll); window.removeEventListener('blur', cancelAll); });
+onUnmounted(() => { cancelAll(); controls.setFxBusy(props.location, false); controls.setFxConfirmedBank(props.location, null); window.clearInterval(poll); window.removeEventListener('blur', cancelAll); });
 </script>
 
 <style scoped>

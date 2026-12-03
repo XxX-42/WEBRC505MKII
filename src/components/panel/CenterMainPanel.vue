@@ -35,13 +35,13 @@
           shape="rect"
           size="md"
           appearance="classic"
-          :color="isPlaying ? 'red' : 'green'"
-          :active="preview ? panelPreview.isAnyTrackPlaying.value : isPlaying"
-          :led-color="preview ? 'green' : undefined"
-          :led-on="preview && panelPreview.isAnyTrackPlaying.value"
-          :data-preview-light="preview && panelPreview.isAnyTrackPlaying.value"
+          :color="allTransportActive ? 'green' : 'neutral'"
+          :active="allTransportActive"
+          led-color="green"
+          :led-on="allTransportActive"
+          :data-preview-light="preview && allTransportActive"
           :label="'ALL\nSTART/STOP'"
-          :aria-label="(preview ? panelPreview.isAnyTrackPlaying.value : isPlaying) ? 'Stop all tracks' : 'Start all tracks'"
+          :aria-label="allTransportActive ? 'Stop all tracks' : 'Start all tracks'"
           class="transport-key"
           data-panel-control="all-transport"
           :disabled="(!preview && !audioReady) || memory.state.busy"
@@ -57,8 +57,8 @@
           :label="historyButtonLabel"
           :aria-label="historyButtonAriaLabel"
           :selected="undoLayerActive"
-          :led-color="preview ? 'white' : undefined"
-          :led-on="preview && undoLayerActive"
+          led-color="white"
+          :led-on="undoLayerActive"
           :data-preview-light="preview && undoLayerActive"
           :disabled="!preview && historyButtonDisabled"
           :disabled-reason="historyButtonDisabledReason"
@@ -157,7 +157,14 @@
               <b>{{ field.label }}</b>
             </div>
           </div>
-          <LcdFieldGrid v-if="isClassicEditor && !isTrackInputPage" v-show="!lcdDetail && !tempoScreen" layout="parameter-dials" :fields="screenFields" :selected-index="screenEditor.selectedFieldIndex.value"
+          <div v-if="isPlayTrackGroups && !lcdDetail && !tempoScreen" class="sr-only" aria-label="ALL track settings">
+            <div v-for="(group, index) in playTrackGroups" :key="group.label"
+              :data-play-track-group="index" :data-selected-track="group.selected + 1">
+              {{ group.label }}: track {{ group.selected + 1 }}.
+              {{ preview ? (group.values[group.selected] ? 'ON' : 'OFF') : 'Track participation controls unavailable.' }}
+            </div>
+          </div>
+          <LcdFieldGrid v-if="isClassicEditor && !isTrackInputPage && !isPlayTrackGroups" v-show="!lcdDetail && !tempoScreen" layout="parameter-dials" :fields="screenFields" :selected-index="screenEditor.selectedFieldIndex.value"
             @select="screenEditor.selectField" @update="setScreenField" @activate="activateScreenField" @details="openLcdDetails" :preview="preview" />
           <div v-if="!lcdDetail && !isFxPlayScreen && !isPlayOverview && !tempoScreen && showLcdStatus" class="lcd-status" role="status" aria-live="polite" :title="statusDetail">{{ statusHint }}</div>
           <div id="rc505-lcd-confirmations" class="lcd-confirmations"></div>
@@ -172,7 +179,7 @@
             endless-visual
             :preview-only="preview && !control.previewEditable"
             pushable
-            :interaction-context-key="`${classicScreenId}:${'pageIndex' in classicView ? classicView.pageIndex : 0}:${control.key}:${currentTrackId}:${focusState.activeInputFxSlot}:${focusState.activeTrackFxSlot}:${uiStatus.mode}:${preview}:${engine.getMixerControlIdentity()}:${fxEncoderContext(control.key)}`"
+            :interaction-context-key="`${classicScreenId}:${'pageIndex' in classicView ? classicView.pageIndex : 0}:${control.key}:${(control.key === 'track' && loopRootSelected) || control.key === 'play-current-track' ? 0 : currentTrackId}:${focusState.activeInputFxSlot}:${focusState.activeTrackFxSlot}:${uiStatus.mode}:${preview}:${engine.getMixerControlIdentity()}:${fxEncoderContext(control.key)}`"
             appearance="classic"
             :label="control.label"
             :color="control.color"
@@ -357,7 +364,7 @@ import { AudioEngine } from '../../audio/AudioEngine';
 import { NATIVE_CATALOG_FX_LABELS } from '../../audio/nativeFxCatalog';
 import { DRUM_KIT_CATALOG, RHYTHM_PATTERN_CATALOG } from '../../audio/rhythm';
 import { Transport } from '../../core/Transport';
-import { TrackState, TransportState } from '../../core/types';
+import { TrackState } from '../../core/types';
 import { usePanelFocus } from '../../composables/usePanelFocus';
 import { useDevicePanel } from '../../composables/useDevicePanel';
 import { useDeviceScreenEditor, type DeviceScreenField } from '../../composables/useDeviceScreenEditor';
@@ -441,6 +448,8 @@ const tapActive = computed(() => tapLedColor.value !== 'off');
 const TEMPO_SCREEN_IDLE_MS = 5000;
 const TAP_LED_PULSE_MS = 100;
 const isPlaying = ref(false);
+const allTransportActive = computed(() => props.preview ? panelPreview.isAnyTrackPlaying.value : audioReady.value && isPlaying.value);
+let locateTrackTimer: number | null = null;
 const outputLevel = ref(engine.getOutputLevel());
 const trackLevel = ref(engine.tracks[focusState.currentTrackId - 1]?.track.playLevel ?? 100);
 const pageActionHint = ref('');
@@ -522,6 +531,17 @@ const classicView = computed(() => classicState.value.view);
 const classicRoot = computed(() => classicView.value.kind === 'menu-root' ? 'menu' : classicView.value.kind === 'loop-root' ? 'loop' : null);
 const loopFxGroup = computed(() => classicView.value.kind === 'loop-root' && classicView.value.pageIndex === 1);
 const isClassicEditor = computed(() => classicView.value.kind === 'editor' && screenEditor.active.value);
+const isPlayTrackGroups = computed(() => {
+  const view = classicView.value;
+  return view.kind === 'editor' && view.category === 'play' && view.pageIndex === 1;
+});
+const playGroupSelections = ref([0, 0]);
+const previewParticipation = ref<boolean[][]>([Array(5).fill(true), Array(5).fill(true)]);
+const playTrackGroups = computed(() => ['ALL START', 'ALL STOP'].map((label, index) => ({
+  label, selected: playGroupSelections.value[index] ?? 0,
+  values: props.preview ? previewParticipation.value[index]! : Array<boolean | null>(5).fill(null),
+})));
+watch(() => props.preview, () => { previewParticipation.value = [Array(5).fill(true), Array(5).fill(true)]; });
 const fxPlayLocation = computed(() => classicView.value.kind === 'play'
   ? classicScreenId.value === 'input-fx' ? 'input' : classicScreenId.value === 'track-fx' ? 'track' : null
   : null);
@@ -560,10 +580,17 @@ const lcdContextLabel = computed(() => {
   if (view.kind === 'menu-root') return 'MENU';
   if (view.kind !== 'editor') return 'BOSS RC-505mkII';
   if (view.target === 'track') return `TRACK ${currentTrackId.value}`;
-  if (view.target === 'input-fx') return 'INPUT FX';
-  if (view.target === 'track-fx') return 'TRACK FX';
+  if (view.target === 'input-fx' || view.target === 'track-fx') {
+    const location = view.target === 'input-fx' ? 'input' : 'track';
+    const title = view.target === 'input-fx' ? 'INPUT FX' : 'TRACK FX';
+    const bank = controls.state.fxConfirmedBank[location];
+    const slot = props.preview ? panelPreview.fx[location].selected.value
+      : location === 'input' ? focusState.activeInputFxSlot : focusState.activeTrackFxSlot;
+    return bank ? `${title}:FX ${bank}-${slot}` : title;
+  }
   if (view.target === 'rhythm') return 'RHYTHM';
   if (isLoopStatusColorsPage.value) return screenEditor.pageTitle.value;
+  if (view.category === 'ctl-func-preference') return 'CTL FUNC:PREFERENCE';
   return view.category.toUpperCase();
 });
 const menuRootSelected = computed(() => classicView.value.kind === 'menu-root');
@@ -574,7 +601,7 @@ const hardwarePageArrows = computed(() => {
   const view = classicView.value;
   const picturedEditor = view.kind === 'editor' && (
     view.target === 'rhythm' || view.target === 'track' || view.target === 'input-fx' || view.target === 'track-fx'
-      || (view.target === 'memory' && view.category === 'rec')
+      || (view.target === 'memory' && ['rec', 'play'].includes(view.category))
       || (view.target === 'menu' && view.category === 'setup' && !isLoopStatusColorsPage.value)
   );
   const count = view.kind === 'mixer' ? RC505_MIXER_PAGES.length
@@ -711,10 +738,11 @@ const runtimeStatusPriority = computed(() => (props.preview ? rhythmPreview.erro
 const statusDetail = computed(() => runtimeStatusPriority.value ||
   (scopedControlError.value ? controls.state.errorDetail || scopedControlError.value : '') || classicState.value.notice || (isClassicEditor.value ? screenEditor.status.value : '')
   || memory.state.error || (memory.state.busy ? 'MEMORY TRANSACTION PENDING' : '')
-  || device.actionStatus.error || device.actionStatus.pending || pageActionHint.value || (undoLayerActive.value ? 'UNDO/REDO CONTROLS ACTIVE' : '')
+  || device.actionStatus.error || device.actionStatus.pending || pageActionHint.value
+  || (controls.state.locateTrack === null ? '' : `CURRENT TRACK ${controls.state.locateTrack}`) || (undoLayerActive.value ? 'UNDO/REDO CONTROLS ACTIVE' : '')
   || (rhythmPending.value ? 'RHYTHM COMMAND PENDING' : !audioReady.value ? uiStatus.value.message || 'AUDIO NOT READY'
     : rhythmMessage.value || (isPlaying.value ? 'TRANSPORT RUNNING' : 'READY')));
-const playStatus = computed(() => Boolean(runtimeStatusPriority.value || scopedControlError.value || classicState.value.notice || memory.state.error || memory.state.busy || device.actionStatus.error || device.actionStatus.pending || pageActionHint.value));
+const playStatus = computed(() => Boolean(controls.state.locateTrack || runtimeStatusPriority.value || scopedControlError.value || classicState.value.notice || memory.state.error || memory.state.busy || device.actionStatus.error || device.actionStatus.pending || pageActionHint.value));
 const statusHint = computed(() => {
   const message = runtimeStatusPriority.value || scopedControlError.value || statusDetail.value;
   if (!uiStatus.value.lastError && !scopedControlError.value && /browser audio not initialized/i.test(message)) return 'AUDIO OFF';
@@ -1043,6 +1071,7 @@ const lcdScene = computed<Rc505LcdScene>(() => {
   if (view.kind === 'mixer') return {
     ...header, kind: 'mixer', rows: lcdDataRows.value, suffix: view.pageIndex === 0 ? 'IN' : view.pageIndex > 2 ? 'OUT' : '',
   };
+  if (isPlayTrackGroups.value) return { ...header, status: undefined, kind: 'play-track-groups', groups: playTrackGroups.value };
   if (isTrackInputPage.value) return { ...header, kind: 'routing', labels: screenFields.value.map(field => field.label) };
   if (isClassicEditor.value) return {
     ...header, kind: 'editor', selected: screenEditor.selectedFieldIndex.value,
@@ -1050,8 +1079,10 @@ const lcdScene = computed<Rc505LcdScene>(() => {
     fields: screenFields.value.slice(0, 4).map((field) => {
       const { shortLabel, shortValue } = rc505LcdFieldText(field);
       return {
-        label: shortLabel, value: shortValue, dial: normalizedRc505LcdDial(field), kind: field.kind,
-        checked: field.value >= 50, disabled: field.disabled, details: hasRc505LcdFieldDetails(field),
+        label: shortLabel, value: shortValue, dial: normalizedRc505LcdDial(field),
+        kind: field.key === 'fx-switch-mode' ? 'boolean' : field.kind,
+        checked: field.key === 'fx-switch-mode' ? field.value === 1 : field.value >= 50,
+        disabled: field.disabled, details: hasRc505LcdFieldDetails(field),
       };
     }),
   };
@@ -1109,6 +1140,25 @@ const screenControls = computed<ScreenControl[]>(() => {
     onRotate: delta => { dispatchClassic({ type: 'ENCODER_ROTATE', encoderIndex: index, delta }); },
     onPress: () => { dispatchClassic({ type: 'ENCODER_PRESS', encoderIndex: index }); },
   }));
+  if (isPlayTrackGroups.value) return [0, 0, 1, 1].map((groupIndex, index) => {
+    const group = playTrackGroups.value[groupIndex]!;
+    const disabled = memory.state.busy;
+    return {
+      key: `play-group-${index}`, label: `${group.label} TRACK`, value: group.selected + 1,
+      min: 1, max: 5, step: 1, color: 'white', disabled, canRotate: true, previewEditable: true,
+      reason: disabled ? 'Memory is busy.' : props.preview ? '' : 'Track participation cannot be changed on this runtime.',
+      display: `TRACK ${group.selected + 1}`,
+      onRotate: (delta) => {
+        if (Number.isFinite(delta)) playGroupSelections.value[groupIndex] = Math.max(0, Math.min(4, group.selected + Math.trunc(delta)));
+      },
+      onPress: props.preview ? () => {
+        if (!disabled) {
+          const tracks = previewParticipation.value[groupIndex]!;
+          tracks[group.selected] = !tracks[group.selected];
+        }
+      } : undefined,
+    };
+  });
   if (isClassicEditor.value) {
     const fields = screenFields.value.slice(0, 4).map((field, index): ScreenControl => ({
       key: field.key,
@@ -1147,7 +1197,8 @@ const screenControls = computed<ScreenControl[]>(() => {
       disabled: Boolean(item.reason),
       reason: item.reason ?? '',
       display: item.reason ? 'DISABLED' : 'OPEN',
-      canRotate: false,
+      canRotate: root === 'loop' && item.id === 'track' && !memory.state.busy,
+      previewEditable: root === 'loop' && item.id === 'track',
       onPress: item.reason ? undefined : () => openRootEncoder(index),
     }));
     return [...controlsForItems, ...Array.from({ length: Math.max(0, 4 - controlsForItems.length) }, (_, index) => infoControl(`root-empty-${index}`, '', ''))];
@@ -1251,6 +1302,7 @@ function syncClassicPanel(state: Rc505DisplayState): void {
 
 function dispatchClassic(action: Rc505DisplayAction): Rc505DisplayState {
   tempoScreen.value = false;
+  clearTrackLocate();
   const next = device.classicDispatch(action);
   syncClassicPanel(next);
   return next;
@@ -1280,7 +1332,11 @@ function rotateScreenControl(index: number, delta: number, accelerated = false):
   const control = screenControls.value[index];
   if (!control) return;
   if (!tempoScreen.value && (classicView.value.kind === 'loop-root' || classicView.value.kind === 'menu-root')) {
-    dispatchClassic({ type: accelerated ? 'ENCODER_PRESS_ROTATE' : 'ENCODER_ROTATE', encoderIndex: index, delta });
+    // On LOOP page 1 only K1 rotates the track selector. Press still opens TRACK.
+    if (classicView.value.kind === 'loop-root' && classicView.value.pageIndex === 0 && index === 0
+      && !memory.state.busy && Number.isFinite(delta)) {
+      setCurrentTrack(Math.max(1, Math.min(5, currentTrackId.value + Math.trunc(delta))));
+    }
     return;
   }
   if (control.disabled || (props.preview && !control.previewEditable && classicView.value.kind !== 'memory-write')) return;
@@ -1306,6 +1362,11 @@ function changeScreenPage(direction: -1 | 1): void {
   if (isClassicEditor.value) screenEditor.stepPage(direction);
   dispatchClassic({ type: 'PAGE', direction });
 }
+function clearTrackLocate(): void {
+  if (locateTrackTimer !== null) window.clearTimeout(locateTrackTimer);
+  locateTrackTimer = null;
+  controls.setLocateTrack(null);
+}
 function exitPage(): void {
   if (tempoScreen.value) { tempoScreen.value = false; return; }
   if (lcdDetail.value) { closeLcdDetails(); return; }
@@ -1314,6 +1375,13 @@ function exitPage(): void {
     return;
   }
   const view = classicState.value.view;
+  if (view.kind === 'play' && classicState.value.returnStack.length === 0) {
+    clearTrackLocate();
+    controls.setLocateTrack(currentTrackId.value);
+    // The flash cadence and duration are software defaults.
+    locateTrackTimer = window.setTimeout(clearTrackLocate, 1200);
+    return;
+  }
   if (view.kind === 'editor') pageActionHint.value = '';
   dispatchClassic({ type: 'EXIT' });
 }
@@ -1369,9 +1437,7 @@ function hasActiveTracks(): boolean {
 }
 
 function syncPlaybackState(): void {
-  isPlaying.value = engine.getMode() === 'browser'
-    ? transport.state === TransportState.PLAYING
-    : hasActiveTracks();
+  isPlaying.value = hasActiveTracks();
   startArmedRhythmOnLoop();
 }
 
@@ -1434,11 +1500,11 @@ function pressRhythmStart(): void {
 
 function toggleAllTransport(): void {
   if (props.preview) {
-    panelPreview.toggleAllTransport();
+    panelPreview.toggleAllTransport(previewParticipation.value[0], previewParticipation.value[1]);
     return;
   }
   if (!audioReady.value) return;
-  if (isPlaying.value) engine.stopAllTracks();
+  if (hasActiveTracks()) engine.stopAllTracks();
   else engine.playAllTracks();
   window.setTimeout(syncPlaybackState, 0);
 }
@@ -1597,7 +1663,7 @@ function syncTrackLevel(): void {
   trackLevel.value = engine.getMixerState?.().tracks[currentTrackId.value - 1] ?? engine.tracks[currentTrackId.value - 1]?.track.playLevel ?? 100;
   capabilityRevision.value += 1;
   memory.refresh();
-  startArmedRhythmOnLoop();
+  syncPlaybackState();
 }
 
 let trackLevelTimer: number | null = null;
@@ -1621,6 +1687,7 @@ onMounted(() => {
 
 onUnmounted(() => {
   rhythmPreview.stop();
+  clearTrackLocate();
   navigationChord.cancel();
   window.removeEventListener('rc505-confirmation-state', handleClassicConfirmationState);
   transport.off('bpm-change', syncBpm);

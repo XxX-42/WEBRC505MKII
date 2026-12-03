@@ -205,7 +205,12 @@ export async function openLcdPage(page: Page, controlTestId: string): Promise<Lo
   const screen = lcdScreen(page);
   await expect(screen).toBeVisible();
   await page.getByTestId(controlTestId).click();
-  await expect(screen).toBeVisible();
+  if (controlTestId === 'input-fx-edit-button' || controlTestId === 'track-fx-edit-button') {
+    const location = controlTestId.startsWith('input') ? 'input' : 'track';
+    await expect(screen).toHaveAttribute('data-classic-screen', `editor-${location}-fx`);
+  } else {
+    await expect(screen).toBeVisible();
+  }
   await expect(page.locator('.device-drawer-layer[data-open="true"]')).toHaveCount(0);
   return screen;
 }
