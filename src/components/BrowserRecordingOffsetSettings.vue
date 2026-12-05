@@ -1,16 +1,15 @@
 <template>
   <section class="browser-offset-panel">
     <header class="panel-header">
-      <h3>RECORDING OFFSET</h3>
+      <h3>{{ t('RECORDING OFFSET') }}</h3>
       <p>
-        Browser-only write-position compensation. This shifts recorded audio earlier or later inside the loop.
-        It does not reduce live monitoring latency.
+        {{ t('Browser-only write-position compensation. This shifts recorded audio earlier or later inside the loop. It does not reduce live monitoring latency.') }}
       </p>
     </header>
 
     <div class="panel-grid">
       <label class="field">
-        <span class="field-label">OFFSET (MS)</span>
+        <span class="field-label">{{ t('OFFSET (MS)') }}</span>
         <input
           v-model.number="recordingOffsetMs"
           class="field-input"
@@ -22,14 +21,14 @@
       </label>
 
       <div class="field readonly">
-        <span class="field-label">OFFSET (SAMPLES)</span>
+        <span class="field-label">{{ t('OFFSET (SAMPLES)') }}</span>
         <span class="field-value">{{ recordingOffsetSamples }}</span>
       </div>
     </div>
 
     <div class="panel-actions">
-      <button type="button" class="action-btn" @click="save">SAVE</button>
-      <button type="button" class="action-btn secondary" @click="resetToZero">RESET TO 0</button>
+      <button type="button" class="action-btn" @click="save">{{ t('SAVE') }}</button>
+      <button type="button" class="action-btn secondary" @click="resetToZero">{{ t('RESET TO 0') }}</button>
     </div>
   </section>
 </template>
@@ -43,6 +42,9 @@ import {
   setBrowserRecordingOffsetConfig,
   type BrowserRecordingOffsetScope,
 } from '../audio/browserRecordingOffset';
+import { useUiLanguage } from '../composables/useUiLanguage';
+
+const { t } = useUiLanguage();
 
 const props = withDefaults(defineProps<{
   sampleRate: number

@@ -3,41 +3,56 @@
     <div class="status-cluster">
       <div class="status-pill" role="status" aria-live="polite" :class="{ ready: isInitialized, error: Boolean(initError) }">
         <span class="status-dot"></span>
-        <span class="status-label">{{ initInFlight ? (uiStatus.inputState === 'requesting' ? 'ALLOW MICROPHONE' : `CONNECTING ${audioModeLabel}`) : (!initStarted && audioModeLabel === 'BROWSER' && !isInitialized ? 'BROWSER · CLICK START AUDIO' : uiStatus.message) }}</span>
+        <span class="status-label">{{ initInFlight
+          ? (uiStatus.inputState === 'requesting' ? t('ALLOW MICROPHONE') : t('CONNECTING {mode}', { mode: t(audioModeLabel) }))
+          : (!initStarted && audioModeLabel === 'BROWSER' && !isInitialized ? t('BROWSER · CLICK START AUDIO') : t(uiStatus.message)) }}</span>
       </div>
-      <div v-if="initError" class="status-error" role="alert">{{ initError }}</div>
-      <div class="status-note mode-summary" :title="capabilitySummary">{{ capabilitySummary }}</div>
+      <div v-if="initError" class="status-error" role="alert">{{ t(initError) }}</div>
+      <div class="status-note mode-summary" :title="t(capabilitySummary)">{{ t(capabilitySummary) }}</div>
       <div v-if="audioModeLabel === 'BROWSER' && (isInitialized || uiStatus.inputCaptureWarming)" class="input-status" data-testid="input-status">
-        INPUT {{ uiStatus.inputCaptureWarming ? 'CAPTURE WARMING' : uiStatus.inputCaptureUnavailableReason ? 'LEGACY CAPTURE' : uiStatus.inputReady ? 'READY' : 'NOT CONNECTED' }} · OUTPUT READY
+        {{ t('INPUT {input} · OUTPUT READY', { input: t(uiStatus.inputCaptureWarming ? 'CAPTURE WARMING' : uiStatus.inputCaptureUnavailableReason ? 'LEGACY CAPTURE' : uiStatus.inputReady ? 'READY' : 'NOT CONNECTED') }) }}
       </div>
       <div v-if="audioModeLabel === 'BROWSER' && uiStatus.inputCaptureWarming"
         class="input-status input-warmup" data-testid="input-capture-warming" role="status" aria-live="polite">
-        Shared recording pre-roll is warming; record and overdub are disabled until ready (~186 ms at 44.1 kHz).
+        {{ t('Shared recording pre-roll is warming; record and overdub are disabled until ready (~186 ms at 44.1 kHz).') }}
       </div>
       <div v-else-if="isInitialized && audioModeLabel === 'BROWSER' && uiStatus.inputCaptureUnavailableReason"
         class="input-status input-warmup" data-testid="input-capture-unavailable" role="status">
-        {{ uiStatus.inputCaptureUnavailableReason }} Legacy recording remains available.
+        {{ t(uiStatus.inputCaptureUnavailableReason) }} {{ t('Legacy recording remains available.') }}
       </div>
       <div v-if="uiStatus.recoveryAwaitingUserResume" class="input-status input-warmup" data-testid="recovery-awaiting-resume" role="status">
-        Loops, undo history, and saved settings are restored stopped and muted. Click to resume output; reconnect input separately.
+        {{ t('Loops, undo history, and saved settings are restored stopped and muted. Click to resume output; reconnect input separately.') }}
       </div>
     </div>
 
     <div class="control-cluster">
       <button class="status-action start-action" data-testid="start-audio" type="button" :disabled="isInitialized && (audioModeLabel !== 'BROWSER' || uiStatus.inputReady)" @click="$emit('retry-audio')">
-        {{ initInFlight ? 'CONNECTING…' : uiStatus.recoveryAwaitingUserResume ? 'RESUME RECOVERED AUDIO' : uiStatus.inputCaptureWarming ? 'WARMING…' : isInitialized && (audioModeLabel !== 'BROWSER' || uiStatus.inputReady) ? 'READY' : isInitialized ? 'CONNECT INPUT' : initStarted ? 'RETRY AUDIO' : 'START AUDIO' }}
+        {{ initInFlight ? t('CONNECTING…') : uiStatus.recoveryAwaitingUserResume ? t('RESUME RECOVERED AUDIO') : uiStatus.inputCaptureWarming ? t('WARMING…') : isInitialized && (audioModeLabel !== 'BROWSER' || uiStatus.inputReady) ? t('READY') : isInitialized ? t('CONNECT INPUT') : initStarted ? t('RETRY AUDIO') : t('START AUDIO') }}
       </button>
-      <button class="status-action" type="button" :disabled="memoryBusy" :title="memoryBusy ? 'Memory transaction is pending' : undefined" @click="$emit('toggle-audio-mode')">
-        AUDIO {{ audioModeLabel }}
+      <button class="status-action" type="button" :disabled="memoryBusy" :title="memoryBusy ? t('Memory transaction is pending') : undefined" @click="$emit('toggle-audio-mode')">
+        {{ t('AUDIO {mode}', { mode: t(audioModeLabel) }) }}
       </button>
       <details class="app-menu">
-        <summary class="status-action">SETTINGS</summary>
+        <summary class="status-action">{{ t('SETTINGS') }}</summary>
         <div class="menu-items" @click="closeActionMenu">
-          <button class="status-action" type="button" @click="$emit('open-settings')">AUDIO SETTINGS</button>
-          <button class="status-action" type="button" @click="openEnhanced">ENHANCED TOOLS</button>
-          <button class="status-action" type="button" @click="$emit('toggle-tools')">MONITOR / DIAGNOSTICS</button>
-          <button v-if="audioModeLabel === 'NATIVE'" class="status-action" type="button" :disabled="initInFlight || memoryBusy" @click="$emit('restart-native')">RESTART NATIVE / APPLY FX</button>
-          <button class="status-action primary" type="button" data-testid="ui-style-toggle" @click="$emit('toggle-ui-style')">UI {{ uiStyleLabel }}</button>
+          <div class="menu-setting">
+            <label for="web-ui-language">{{ t('Language') }}</label>
+            <select id="web-ui-language" :value="language" @change="setLanguage(($event.target as HTMLSelectElement).value)">
+              <option value="en" lang="en">English</option>
+              <option value="zh-CN" lang="zh-CN">简体中文</option>
+            </select>
+          </div>
+          <label class="menu-setting quick-clear-setting">
+            <input type="checkbox" :checked="controls.state.quickClear" aria-describedby="quick-clear-help" @change="changeQuickClear">
+            <span>{{ t('QUICK CLEAR') }}</span>
+          </label>
+          <small id="quick-clear-help">{{ t('Double-click a track’s STOP button to clear only that track.') }}</small>
+          <small v-if="quickClearError" class="status-error" role="alert">{{ t('Could not save QUICK CLEAR.') }}</small>
+          <button class="status-action" type="button" @click="$emit('open-settings')">{{ t('AUDIO SETTINGS') }}</button>
+          <button class="status-action" type="button" @click="openEnhanced">{{ t('ENHANCED TOOLS') }}</button>
+          <button class="status-action" type="button" @click="$emit('toggle-tools')">{{ t('MONITOR / DIAGNOSTICS') }}</button>
+          <button v-if="audioModeLabel === 'NATIVE'" class="status-action" type="button" :disabled="initInFlight || memoryBusy" @click="$emit('restart-native')">{{ t('RESTART NATIVE / APPLY FX') }}</button>
+          <button class="status-action primary" type="button" data-testid="ui-style-toggle" @click="$emit('toggle-ui-style')">{{ t('UI {style}', { style: t(uiStyleLabel) }) }}</button>
         </div>
       </details>
     </div>
@@ -45,7 +60,20 @@
 </template>
 
 <script setup lang="ts">
+import { ref } from 'vue';
+import { useRc505Controls } from '../composables/useRc505Controls';
 import type { AudioUiStatus } from '../audio/AudioEngine';
+import { useUiLanguage } from '../composables/useUiLanguage';
+
+const { language, setLanguage, t } = useUiLanguage();
+const controls = useRc505Controls();
+const quickClearError = ref(false);
+
+function changeQuickClear(event: Event): void {
+  const checkbox = event.target as HTMLInputElement;
+  quickClearError.value = !controls.setQuickClear(checkbox.checked);
+  if (quickClearError.value) checkbox.checked = controls.state.quickClear;
+}
 
 function closeActionMenu(event: MouseEvent): void {
   if ((event.target as HTMLElement).closest('button')) (event.currentTarget as HTMLElement).closest('details')?.removeAttribute('open');
@@ -161,6 +189,25 @@ defineEmits<{
 .app-menu { position: relative; }
 .app-menu summary { list-style: none; display: flex; align-items: center; cursor: pointer; }
 .menu-items { position: absolute; right: 0; top: calc(100% + 8px); min-width: 230px; padding: 10px; display: grid; gap: 8px; background: #17191f; border: 1px solid #535563; border-radius: 10px; box-shadow: 0 12px 30px #0009; }
+
+.menu-setting {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 4px 6px;
+  color: var(--text-primary);
+  font-size: 13px;
+}
+.menu-setting select {
+  padding: 4px 6px;
+  border: 1px solid #535563;
+  border-radius: 4px;
+  background: #17191f;
+  color: inherit;
+}
+.menu-setting.quick-clear-setting { justify-content: flex-start; }
+#quick-clear-help { padding: 0 6px 4px; color: #c7cdd6; }
 
 .control-cluster {
   display: flex;

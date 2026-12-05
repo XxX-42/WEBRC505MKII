@@ -62,29 +62,68 @@ test('LOOP PLAY has three pages with paired rotary and push controls on the trac
   }
 });
 
-test('QUICK CLEAR is off by default and its preference affects only the selected STOP', async ({ page }) => {
+test('QUICK CLEAR defaults on and double-click only clears the chosen track', async ({ page }) => {
+  const stop = track(page, 1).locator('.stop-disc');
+  const select = (id: number) => track(page, id).locator('[data-track-control="select"]');
   for (const id of [1, 2]) {
     await record(page, id).click();
     await record(page, id).click();
+    await expect(select(id)).toHaveAttribute('data-led-on', 'true');
   }
-  const stop = track(page, 1).locator('.stop-disc');
-  const select = (id: number) => track(page, id).locator('[data-track-control="select"]');
   await stop.dblclick();
-  await expect(select(1)).toHaveAttribute('data-led-on', 'true');
+  await expect(select(1)).toHaveAttribute('data-led-on', 'false');
+  await expect(select(2)).toHaveAttribute('data-led-on', 'true');
+});
+
+test('live Browser QUICK CLEAR removes one recorded buffer and preserves the other', async ({ page }) => {
+  await startBrowserAudio(page);
+  const select = (id: number) => track(page, id).locator('[data-track-control="select"]');
+  const buffers = () => page.evaluate(async () => {
+    const { AudioEngine } = await import('/src/audio/AudioEngine.ts');
+    return AudioEngine.getInstance().tracks.slice(0, 2).map((item) => 'committedLoopDurationSeconds' in item ? item.committedLoopDurationSeconds ?? 0 : 0);
+  });
+  for (const id of [1, 2]) {
+    await record(page, id).click();
+    await page.waitForTimeout(350);
+    await track(page, id).locator('.stop-disc').click();
+    await expect(select(id)).toHaveAttribute('data-phrase-status', 'present');
+  }
+  const before = await buffers();
+  expect(before[0]).toBeGreaterThan(0);
+  expect(before[1]).toBeGreaterThan(0);
+  await track(page, 1).locator('.stop-disc').dblclick();
+  await expect(select(1)).toHaveAttribute('data-phrase-status', 'empty');
+  await expect.poll(buffers).toEqual([0, before[1]]);
+});
+
+test('web settings and LCD share QUICK CLEAR and persist explicit OFF', async ({ page }) => {
+  const settings = page.locator('.app-menu summary');
+  const preference = page.getByRole('checkbox', { name: 'QUICK CLEAR' });
+  await settings.click();
+  await expect(preference).toBeChecked();
+  await preference.uncheck();
+  await settings.click();
+
+  await record(page, 1).click();
+  await record(page, 1).click();
+  await track(page, 1).locator('.stop-disc').dblclick();
+  await expect(track(page, 1).locator('[data-track-control="select"]')).toHaveAttribute('data-led-on', 'true');
+
   await key(page, 'menu').click();
   await key(page, 'page-next').click();
   await encoder(page, 1).click();
   await encoder(page, 4).click();
   await expect(lcd(page)).toHaveAttribute('data-classic-screen', 'editor-ctl-func-preference');
+  const lcdPreference = lcd(page).getByTestId('lcd-field-ctl-quick-clear');
+  await expect(lcdPreference).toHaveAttribute('aria-pressed', 'false');
   await encoder(page, 3).press('ArrowUp');
-  await expect(lcd(page).getByTestId('lcd-field-ctl-quick-clear')).toHaveAttribute('aria-pressed', 'true');
-  await key(page, 'exit').click();
-  await expect(lcd(page)).toHaveAttribute('data-classic-screen', 'editor-ctl-func');
-  await key(page, 'exit').click();
-  await expect(lcd(page)).toHaveAttribute('data-classic-screen', 'menu-root');
-  await stop.dblclick();
-  await expect(select(1)).toHaveAttribute('data-led-on', 'false');
-  await expect(select(2)).toHaveAttribute('data-led-on', 'true');
+  await expect(lcdPreference).toHaveAttribute('aria-pressed', 'true');
+  await settings.click();
+  await expect(preference).toBeChecked();
+  await preference.uncheck();
+  await page.reload();
+  await settings.click();
+  await expect(preference).not.toBeChecked();
 });
 
 test('INPUT shortcut holds Bank only through the second press and keeps the Play page', async ({ page }) => {

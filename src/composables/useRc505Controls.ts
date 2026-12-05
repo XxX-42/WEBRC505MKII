@@ -5,8 +5,8 @@ type ControlErrorScope = 'general' | 'input-fx' | 'track-fx';
 
 const QUICK_CLEAR_KEY = 'webrc505.rc505.quick-clear.v1';
 function readQuickClear(): boolean {
-  try { return globalThis.localStorage?.getItem(QUICK_CLEAR_KEY) === 'on'; }
-  catch { return false; }
+  try { return globalThis.localStorage?.getItem(QUICK_CLEAR_KEY) !== 'off'; }
+  catch { return true; }
 }
 const state = reactive({
   quickClear: readQuickClear(),

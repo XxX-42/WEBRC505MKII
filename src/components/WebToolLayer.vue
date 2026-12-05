@@ -9,13 +9,13 @@
         :title="thruDisabledTitle"
         @click="toggleThru"
       >
-        THRU {{ isThruActive ? 'ON' : 'OFF' }}
+        {{ t('THRU {state}', { state: t(isThruActive ? 'ON' : 'OFF') }) }}
       </button>
       <button class="tool-btn" type="button" @click="openSettings">
-        AUDIO SETTINGS
+        {{ t('AUDIO SETTINGS') }}
       </button>
-      <button class="tool-btn" type="button" @click="showEnhanced = true">ENHANCED</button>
-      <p v-if="monitoringError" class="thru-error" role="alert">{{ monitoringError }}</p>
+      <button class="tool-btn" type="button" @click="showEnhanced = true">{{ t('ENHANCED') }}</button>
+      <p v-if="monitoringError" class="thru-error" role="alert">{{ t(monitoringError) }}</p>
     </div>
 
     <LatencyTuner class="tool-latency" />
@@ -34,6 +34,9 @@ import BrowserAudioSettings from './BrowserAudioSettings.vue';
 import LatencyTuner from './LatencyTuner.vue';
 import EnhancedTools from './EnhancedTools.vue';
 import { useMonitoringControls } from '../composables/useMonitoringControls';
+import { useUiLanguage } from '../composables/useUiLanguage';
+
+const { t } = useUiLanguage();
 
 const engine = AudioEngine.getInstance();
 const showEnhanced = ref(false);
@@ -45,12 +48,12 @@ const monitoringError = monitoring.error;
 const monitoringPending = monitoring.pending;
 const monitoringReady = monitoring.ready;
 const monitoringDisabled = computed(() => !monitoringReady.value || monitoringPending.value);
-const thruDisabledTitle = computed(() => !monitoringReady.value ? monitoring.unavailableReason.value : undefined);
+const thruDisabledTitle = computed(() => !monitoringReady.value ? t(monitoring.unavailableReason.value) : undefined);
 const thruAriaLabel = computed(() => monitoringPending.value
-  ? 'Changing direct monitoring state'
+  ? t('Changing direct monitoring state')
   : !monitoringReady.value
-    ? `Direct monitoring unavailable: ${monitoring.unavailableReason.value}`
-    : isThruActive.value ? 'Disable direct monitoring' : 'Enable direct monitoring');
+    ? t('Direct monitoring unavailable: {reason}', { reason: t(monitoring.unavailableReason.value) })
+    : isThruActive.value ? t('Disable direct monitoring') : t('Enable direct monitoring'));
 let unsubscribeStatus: (() => void) | null = null;
 const AUDIO_SETTINGS_EVENT = 'rc505-open-audio-settings';
 const handleEnhancedRequested = () => { showEnhanced.value = true; };

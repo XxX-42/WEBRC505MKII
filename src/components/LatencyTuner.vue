@@ -3,22 +3,22 @@
     <div class="tuner-header" @click="toggleCollapse">
       <div class="header-label">
         <span class="label-icon">IO</span>
-        <span>SYSTEM</span>
+        <span>{{ t('SYSTEM') }}</span>
       </div>
-      <button class="collapse-btn" :class="{ collapsed: isCollapsed }" aria-label="Toggle system panel">
-        {{ isCollapsed ? 'OPEN' : 'CLOSE' }}
+      <button class="collapse-btn" :class="{ collapsed: isCollapsed }" :aria-label="t('Toggle system panel')">
+        {{ isCollapsed ? t('OPEN') : t('CLOSE') }}
       </button>
     </div>
 
     <div v-if="!isCollapsed" class="tuner-content">
       <div class="lcd-panel">
         <div class="lcd-text">
-          <div class="lcd-line">{{ latencyInfo.mode === 'browser' ? 'BROWSER WEB AUDIO' : 'NATIVE AUDIO CORE' }}</div>
+          <div class="lcd-line">{{ latencyInfo.mode === 'browser' ? t('BROWSER WEB AUDIO') : t('NATIVE AUDIO CORE') }}</div>
           <div class="lcd-line small">
-            {{ latencyInfo.mode === 'browser' ? 'Web Audio runtime diagnostics' : 'Bridge-backed realtime diagnostics' }}
+            {{ latencyInfo.mode === 'browser' ? t('Web Audio runtime diagnostics') : t('Bridge-backed realtime diagnostics') }}
           </div>
           <div class="lcd-line small">
-            {{ latencyInfo.mode === 'browser' ? 'TrackAudio path is active for recording' : 'Web shell driving native audio core' }}
+            {{ latencyInfo.mode === 'browser' ? t('TrackAudio path is active for recording') : t('Web shell driving native audio core') }}
           </div>
         </div>
       </div>
@@ -26,53 +26,53 @@
       <div class="stats-panel">
         <div class="stats-grid">
           <div class="stat-card">
-            <div class="stat-label">{{ latencyInfo.mode === 'browser' ? 'Mode' : 'Backend' }}</div>
+            <div class="stat-label">{{ latencyInfo.mode === 'browser' ? t('Mode') : t('Backend') }}</div>
             <div class="stat-value">{{ latencyInfo.backend ?? '--' }}</div>
           </div>
           <div class="stat-card">
-            <div class="stat-label">Sample Rate</div>
+            <div class="stat-label">{{ t('Sample Rate') }}</div>
             <div class="stat-value">{{ latencyInfo.sampleRate }} Hz</div>
           </div>
           <div class="stat-card">
-            <div class="stat-label">Buffer</div>
+            <div class="stat-label">{{ t('Buffer') }}</div>
             <div class="stat-value">{{ latencyInfo.bufferFrames }} fr</div>
           </div>
           <div class="stat-card">
-            <div class="stat-label">Round Trip</div>
+            <div class="stat-label">{{ t('Round Trip') }}</div>
             <div class="stat-value">{{ formatLatency(latencyInfo.roundTripLatencyMs) }}</div>
           </div>
         </div>
       </div>
 
       <div class="diagnostic-panel">
-        <div class="diagnostic-title">{{ latencyInfo.mode === 'browser' ? 'BROWSER DIAGNOSTICS' : 'NATIVE DIAGNOSTICS' }}</div>
+        <div class="diagnostic-title">{{ latencyInfo.mode === 'browser' ? t('BROWSER DIAGNOSTICS') : t('NATIVE DIAGNOSTICS') }}</div>
         <div class="diagnostic-list">
           <div class="diagnostic-row">
-            <span class="diagnostic-key">{{ latencyInfo.mode === 'browser' ? 'Engine' : 'Bridge' }}</span>
+            <span class="diagnostic-key">{{ latencyInfo.mode === 'browser' ? t('Engine') : t('Bridge') }}</span>
             <span class="diagnostic-value" :class="{ warning: !latencyInfo.bridgeAvailable }">
-              {{ latencyInfo.mode === 'browser' ? (latencyInfo.engineRunning ? 'READY' : 'WAITING') : (latencyInfo.bridgeAvailable ? 'ONLINE' : 'OFFLINE') }}
+              {{ latencyInfo.mode === 'browser' ? (latencyInfo.engineRunning ? t('READY') : t('WAITING')) : (latencyInfo.bridgeAvailable ? t('ONLINE') : t('OFFLINE')) }}
             </span>
           </div>
           <div class="diagnostic-row">
-            <span class="diagnostic-key">{{ latencyInfo.mode === 'browser' ? 'Base I/O' : 'Engine' }}</span>
+            <span class="diagnostic-key">{{ latencyInfo.mode === 'browser' ? t('Base I/O') : t('Engine') }}</span>
             <span class="diagnostic-value" :class="{ warning: !latencyInfo.engineRunning }">
-              {{ latencyInfo.mode === 'browser' ? formatLatency(latencyInfo.baseLatencyMs) : (latencyInfo.engineRunning ? 'RUNNING' : 'STOPPED') }}
+              {{ latencyInfo.mode === 'browser' ? formatLatency(latencyInfo.baseLatencyMs) : (latencyInfo.engineRunning ? t('RUNNING') : t('STOPPED')) }}
             </span>
           </div>
           <div class="diagnostic-row">
-            <span class="diagnostic-key">{{ latencyInfo.mode === 'browser' ? 'Output I/O' : 'Input Peak' }}</span>
+            <span class="diagnostic-key">{{ latencyInfo.mode === 'browser' ? t('Output I/O') : t('Input Peak') }}</span>
             <span class="diagnostic-value">
               {{ latencyInfo.mode === 'browser' ? formatLatency(latencyInfo.outputLatencyMs) : formatPeak(latencyInfo.inputPeak) }}
             </span>
           </div>
           <div class="diagnostic-row">
-            <span class="diagnostic-key">{{ latencyInfo.mode === 'browser' ? 'Est. Monitor' : 'Output Peak' }}</span>
+            <span class="diagnostic-key">{{ latencyInfo.mode === 'browser' ? t('Est. Monitor') : t('Output Peak') }}</span>
             <span class="diagnostic-value">
               {{ latencyInfo.mode === 'browser' ? formatLatency(latencyInfo.estimatedMonitoringLatencyMs) : formatPeak(latencyInfo.outputPeak) }}
             </span>
           </div>
           <div class="diagnostic-row">
-            <span class="diagnostic-key">{{ latencyInfo.mode === 'browser' ? 'XRuns' : 'XRuns' }}</span>
+            <span class="diagnostic-key">{{ t('XRuns') }}</span>
             <span class="diagnostic-value">{{ latencyInfo.xrunsOrDropouts }}</span>
           </div>
         </div>
@@ -82,15 +82,15 @@
         size="md"
         color="blue"
         :active="isRefreshing"
-        :label="isRefreshing ? 'REFRESHING...' : 'REFRESH STATUS'"
-        :aria-label="latencyInfo.mode === 'browser' ? 'Refresh browser audio status' : 'Refresh native status'"
+        :label="isRefreshing ? t('REFRESHING...') : t('REFRESH STATUS')"
+        :aria-label="latencyInfo.mode === 'browser' ? t('Refresh browser audio status') : t('Refresh native status')"
         @press="refreshStatus"
         class="test-button"
       />
 
       <div v-if="uiError" class="error-panel">
-        <div class="error-icon">ERR</div>
-        <div class="error-text">{{ uiError }}</div>
+        <div class="error-icon">{{ t('ERR') }}</div>
+        <div class="error-text">{{ t(uiError) }}</div>
       </div>
     </div>
   </div>
@@ -100,6 +100,9 @@
 import { onMounted, onUnmounted, ref } from 'vue';
 import { AudioEngine, type LatencyInfo } from '../audio/AudioEngine';
 import HardwareButton from './ui/HardwareButton.vue';
+import { useUiLanguage } from '../composables/useUiLanguage';
+
+const { t } = useUiLanguage();
 
 const isCollapsed = ref(true);
 const isRefreshing = ref(false);

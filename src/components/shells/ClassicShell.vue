@@ -1,36 +1,36 @@
 <template>
-  <section class="classic-shell" aria-label="RC-505mkII replica view">
-    <div class="viewport-toolbar" role="toolbar" aria-label="Faceplate zoom and pan">
-      <span class="viewport-label">FACEPLATE VIEW</span>
+  <section class="classic-shell" :aria-label="t('RC-505mkII replica view')">
+    <div class="viewport-toolbar" role="toolbar" :aria-label="t('Faceplate zoom and pan')">
+      <span class="viewport-label">{{ t('FACEPLATE VIEW') }}</span>
       <p v-if="tooNarrow" class="viewport-warning" role="status" aria-live="polite">
-        当前窗口过窄／过矮，请放大窗口或收起侧栏（面板按 80% 以上比例显示）。
+        {{ t('The window is too narrow or too short. Enlarge it or hide the sidebar (the faceplate uses 80% scale or higher).') }}
       </p>
       <div class="viewport-actions">
-        <button type="button" aria-label="Zoom out" title="Zoom out" @click="adjustZoom(-0.1)">−</button>
+        <button type="button" :aria-label="t('Zoom out')" :title="t('Zoom out')" @click="adjustZoom(-0.1)">−</button>
         <label class="zoom-slider-label">
-          <span>ZOOM</span>
-          <input v-model.number="zoom" type="range" min="0.8" max="1.2" step="0.05" aria-label="Faceplate zoom" @input="markUserZoomed">
+          <span>{{ t('ZOOM') }}</span>
+          <input v-model.number="zoom" type="range" min="0.8" max="1.2" step="0.05" :aria-label="t('Faceplate zoom')" @input="markUserZoomed">
           <output>{{ Math.round(zoom * 100) }}%</output>
         </label>
-        <button type="button" aria-label="Zoom in" title="Zoom in" @click="adjustZoom(0.1)">+</button>
-        <button type="button" class="fit-button" @click="fitFace">FIT</button>
+        <button type="button" :aria-label="t('Zoom in')" :title="t('Zoom in')" @click="adjustZoom(0.1)">+</button>
+        <button type="button" class="fit-button" @click="fitFace">{{ t('FIT') }}</button>
         <span class="pan-separator" aria-hidden="true"></span>
-        <button type="button" aria-label="Pan left" title="Pan left" @click="pan(-260, 0)">←</button>
-        <button type="button" aria-label="Pan right" title="Pan right" @click="pan(260, 0)">→</button>
-        <button type="button" aria-label="Pan up" title="Pan up" @click="pan(0, -180)">↑</button>
-        <button type="button" aria-label="Pan down" title="Pan down" @click="pan(0, 180)">↓</button>
+        <button type="button" :aria-label="t('Pan left')" :title="t('Pan left')" @click="pan(-260, 0)">←</button>
+        <button type="button" :aria-label="t('Pan right')" :title="t('Pan right')" @click="pan(260, 0)">→</button>
+        <button type="button" :aria-label="t('Pan up')" :title="t('Pan up')" @click="pan(0, -180)">↑</button>
+        <button type="button" :aria-label="t('Pan down')" :title="t('Pan down')" @click="pan(0, 180)">↓</button>
       </div>
     </div>
 
-    <div class="lcd-scale-tools" role="group" aria-label="LCD 分辨率">
-      <span>LCD 分辨率</span>
+    <div class="lcd-scale-tools" role="group" :aria-label="t('LCD resolution')">
+      <span>{{ t('LCD resolution') }}</span>
       <button v-for="resolution in RC505_LCD_RESOLUTIONS" :key="resolution" type="button" :aria-pressed="lcdResolution === resolution"
         :data-testid="'lcd-scale-' + resolution" @click="lcdResolution = resolution">
         {{ RC505_LCD_WIDTH * resolution }} × {{ RC505_LCD_HEIGHT * resolution }}
       </button>
     </div>
 
-    <div ref="viewportRef" class="classic-viewport" tabindex="0" aria-label="Scrollable RC-505mkII faceplate">
+    <div ref="viewportRef" class="classic-viewport" tabindex="0" :aria-label="t('Scrollable RC-505mkII faceplate')">
       <div class="classic-fit" :style="fitStyle">
         <div ref="stageRef" class="classic-stage" :style="stageStyle">
           <Rc505Face />
@@ -45,6 +45,9 @@ import { computed, nextTick, onBeforeUnmount, onMounted, provide, ref } from 'vu
 import { RC505_LCD_WIDTH, RC505_LCD_HEIGHT } from '../../ui/rc505/Rc505LcdRaster';
 import { RC505_LCD_RESOLUTIONS, rc505LcdDisplaySettings, type Rc505LcdResolution } from '../../ui/rc505/Rc505LcdResolution';
 import Rc505Face from '../panel/Rc505Face.vue';
+import { useUiLanguage } from '../../composables/useUiLanguage';
+
+const { t } = useUiLanguage();
 
 const viewportRef = ref<HTMLElement | null>(null);
 const stageRef = ref<HTMLElement | null>(null);

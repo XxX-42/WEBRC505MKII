@@ -4,13 +4,13 @@
       <div v-if="isOpen" class="modal-overlay" @click="handleOverlayClick">
         <div class="modal-container" @click.stop>
           <div class="modal-header">
-            <h2 class="modal-title">BROWSER AUDIO SETTINGS</h2>
-            <button class="close-btn" @click="close" aria-label="Close browser audio settings">×</button>
+            <h2 class="modal-title">{{ t('BROWSER AUDIO SETTINGS') }}</h2>
+            <button class="close-btn" @click="close" :aria-label="t('Close browser audio settings')">×</button>
           </div>
 
           <div class="modal-content">
             <div class="setting-group">
-              <label class="setting-label" for="browser-input-device">INPUT DEVICE</label>
+              <label class="setting-label" for="browser-input-device">{{ t('INPUT DEVICE') }}</label>
               <select id="browser-input-device" v-model="selectedInput" @change="handleInputChange" class="device-select">
                 <option v-for="device in inputDevices" :key="device.id" :value="device.id">
                   {{ device.name }}
@@ -19,7 +19,7 @@
             </div>
 
             <div class="setting-group">
-              <label class="setting-label" for="browser-output-device">OUTPUT DEVICE</label>
+              <label class="setting-label" for="browser-output-device">{{ t('OUTPUT DEVICE') }}</label>
               <select id="browser-output-device" v-model="selectedOutput" @change="handleOutputChange" class="device-select">
                 <option v-for="device in outputDevices" :key="device.id" :value="device.id">
                   {{ device.name }}
@@ -36,26 +36,26 @@
                   class="monitoring-checkbox"
                 >
                 <span class="checkbox-custom"></span>
-                <span>SOFTWARE MONITORING</span>
+                <span>{{ t('SOFTWARE MONITORING') }}</span>
               </label>
               <div class="warning-box">
-                <div class="warning-icon">WARNING</div>
+                <div class="warning-icon">{{ t('WARNING') }}</div>
                 <div class="warning-content">
-                  <strong>Browser monitoring affects live passthrough only.</strong>
-                  <p>Recording offset below corrects loop write position, not live monitoring feel.</p>
+                  <strong>{{ t('Browser monitoring affects live passthrough only.') }}</strong>
+                  <p>{{ t('Recording offset below corrects loop write position, not live monitoring feel.') }}</p>
                 </div>
               </div>
             </div>
 
             <div class="setting-row">
               <div class="setting-group half">
-                <label class="setting-label">SAMPLE RATE</label>
+                <label class="setting-label">{{ t('SAMPLE RATE') }}</label>
                 <div class="readonly-field">{{ sampleRate }} Hz</div>
               </div>
 
               <div class="setting-group half">
-                <label class="setting-label">ROUND TRIP COMP</label>
-                <div class="readonly-field">{{ roundTripDisplay }}</div>
+                <label class="setting-label">{{ t('ROUND TRIP COMP') }}</label>
+                <div class="readonly-field">{{ t(roundTripDisplay) }}</div>
               </div>
             </div>
 
@@ -63,15 +63,15 @@
               <HardwareButton
                 size="md"
                 color="blue"
-                label="TEST TONE"
-                aria-label="Play browser output test tone"
+                :label="t('TEST TONE')"
+                :aria-label="t('Play browser output test tone')"
                 @press="playTestTone"
               />
               <HardwareButton
                 size="md"
                 color="white"
-                :label="isTesting ? 'TESTING...' : 'RUN LOOPBACK'"
-                aria-label="Run browser loopback latency test"
+                :label="isTesting ? t('TESTING...') : t('RUN LOOPBACK')"
+                :aria-label="t('Run browser loopback latency test')"
                 @press="runLoopback"
               />
             </div>
@@ -85,15 +85,15 @@
 
             <div class="status-box">
               <div class="status-line">
-                <span>MODE</span>
-                <span>BROWSER WEB AUDIO</span>
+                <span>{{ t('MODE') }}</span>
+                <span>{{ t('BROWSER WEB AUDIO') }}</span>
               </div>
               <div class="status-line">
-                <span>STATUS</span>
-                <span>{{ uiStatus.message }}</span>
+                <span>{{ t('STATUS') }}</span>
+                <span>{{ t(uiStatus.message) }}</span>
               </div>
               <div v-if="uiStatus.lastError" class="status-error">
-                {{ uiStatus.lastError }}
+                {{ t(uiStatus.lastError) }}
               </div>
             </div>
           </div>
@@ -102,8 +102,8 @@
             <HardwareButton
               size="lg"
               color="white"
-              label="CLOSE"
-              aria-label="Close browser audio settings"
+              :label="t('CLOSE')"
+              :aria-label="t('Close browser audio settings')"
               @press="close"
             />
           </div>
@@ -118,6 +118,9 @@ import { onMounted, onUnmounted, ref, watch, computed } from 'vue';
 import { AudioEngine, type AudioDeviceInfo, type AudioUiStatus } from '../audio/AudioEngine';
 import BrowserRecordingOffsetSettings from './BrowserRecordingOffsetSettings.vue';
 import HardwareButton from './ui/HardwareButton.vue';
+import { useUiLanguage } from '../composables/useUiLanguage';
+
+const { t } = useUiLanguage();
 
 const props = defineProps<{
   modelValue: boolean

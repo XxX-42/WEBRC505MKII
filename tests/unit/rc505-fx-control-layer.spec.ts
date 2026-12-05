@@ -16,6 +16,22 @@ describe('RC505 FX secondary layers', () => {
     expect(step(chord.state, { type: 'EDIT_HOLD' }).state.layer).toBe('EDIT');
     expect(step(chord.state, { type: 'EDIT_UP' }).effects).toEqual([]);
   });
+  it('direct slot edit replaces a pending EDIT tap without toggling or reopening', () => {
+    const down = step(createRc505FxControlState(), { type: 'EDIT_DOWN' }).state;
+    const pending = step(down, { type: 'EDIT_UP', defer: true }).state;
+    const edit = step(pending, { type: 'EDIT_SLOT', slot: 'D' });
+    expect(edit).toEqual({
+      state: { layer: 'EDIT', gesture: 'idle', consumed: false },
+      effects: [{ type: 'OPEN_EDITOR', slot: 'D' }],
+    });
+    expect(step(edit.state, { type: 'EDIT_TAP_TIMEOUT' }).effects).toEqual([]);
+  });
+  it('direct slot edit does not interfere with an active EDIT hold or Bank Select', () => {
+    const down = step(createRc505FxControlState(), { type: 'EDIT_DOWN' }).state;
+    expect(step(down, { type: 'EDIT_SLOT', slot: 'D' })).toEqual({ state: down, effects: [] });
+    const bank = step(down, { type: 'EDIT_HOLD' }).state;
+    expect(step(bank, { type: 'EDIT_SLOT', slot: 'D' })).toEqual({ state: bank, effects: [] });
+  });
   it('hold enters Bank Select, slot selects bank, EDIT exits with no toggle or editor', () => {
     const held = step(step(createRc505FxControlState(), { type: 'EDIT_DOWN' }).state, { type: 'EDIT_HOLD' }).state;
     expect(held.layer).toBe('BANK_SELECT');

@@ -4,20 +4,20 @@
       <div v-if="isOpen" class="modal-overlay" @click="handleOverlayClick">
         <div class="modal-container" @click.stop>
           <div class="modal-header">
-            <h2 class="modal-title">NATIVE AUDIO SETTINGS</h2>
-            <button class="close-btn" @click="close" aria-label="Close audio settings">×</button>
+            <h2 class="modal-title">{{ t('NATIVE AUDIO SETTINGS') }}</h2>
+            <button class="close-btn" @click="close" :aria-label="t('Close audio settings')">×</button>
           </div>
 
           <div class="modal-content">
             <div class="setting-group">
-              <label class="setting-label" for="backend">BACKEND</label>
+              <label class="setting-label" for="backend">{{ t('BACKEND') }}</label>
               <select id="backend" v-model="selectedBackend" @change="handleBackendChange" class="device-select" :disabled="!bridgeAvailable">
                 <option v-for="backend in backends" :key="backend" :value="backend">{{ backend }}</option>
               </select>
             </div>
 
             <div class="setting-group">
-              <label class="setting-label" for="input-device">INPUT DEVICE</label>
+              <label class="setting-label" for="input-device">{{ t('INPUT DEVICE') }}</label>
               <select id="input-device" v-model="selectedInput" @change="handleInputChange" class="device-select" :disabled="!bridgeAvailable">
                 <option v-for="device in inputDevices" :key="device.id" :value="device.id">
                   {{ device.name }}
@@ -26,7 +26,7 @@
             </div>
 
             <div class="setting-group">
-              <label class="setting-label" for="output-device">OUTPUT DEVICE</label>
+              <label class="setting-label" for="output-device">{{ t('OUTPUT DEVICE') }}</label>
               <select id="output-device" v-model="selectedOutput" @change="handleOutputChange" class="device-select" :disabled="!bridgeAvailable">
                 <option v-for="device in outputDevices" :key="device.id" :value="device.id">
                   {{ device.name }}
@@ -36,34 +36,34 @@
 
             <div class="setting-row">
               <div class="setting-group half">
-                <label class="setting-label" for="sample-rate">SAMPLE RATE</label>
+                <label class="setting-label" for="sample-rate">{{ t('SAMPLE RATE') }}</label>
                 <select id="sample-rate" v-model.number="selectedSampleRate" @change="handleSampleRateChange" class="device-select" :disabled="!bridgeAvailable">
                   <option v-for="sampleRate in sampleRates" :key="sampleRate" :value="sampleRate">
                     {{ sampleRate }} Hz
                   </option>
                 </select>
-                <small v-if="selectedBackend !== 'BROWSER'" class="setting-help">Changing Native sample rate requires all five tracks to be empty. Export or back up loops, clear every track, then change the rate.</small>
+                <small v-if="selectedBackend !== 'BROWSER'" class="setting-help">{{ t('Changing Native sample rate requires all five tracks to be empty. Export or back up loops, clear every track, then change the rate.') }}</small>
               </div>
 
               <div class="setting-group half">
-                <label class="setting-label" for="buffer-frames">BUFFER</label>
+                <label class="setting-label" for="buffer-frames">{{ t('BUFFER') }}</label>
                 <span v-if="selectedBackend === 'BROWSER'" class="device-select" aria-live="polite">
-                  {{ selectedBufferFrames > 0 ? `${selectedBufferFrames} actual frames` : 'Waiting for render quantum' }}
+                  {{ selectedBufferFrames > 0 ? t('{count} actual frames', { count: selectedBufferFrames }) : 'Waiting for render quantum' }}
                 </span>
                 <select v-else id="buffer-frames" v-model.number="selectedBufferFrames" @change="handleBufferChange" class="device-select" :disabled="!bridgeAvailable">
                   <option v-for="buffer in bufferOptions" :key="buffer" :value="buffer">
-                    {{ buffer }} frames
+                    {{ t('{count} frames', { count: buffer }) }}
                   </option>
                 </select>
               </div>
             </div>
 
             <div v-if="selectedBackend !== 'BROWSER'" class="setting-group">
-              <label class="setting-label" for="loop-storage-budget">NATIVE LOOP MEMORY BUDGET</label>
+              <label class="setting-label" for="loop-storage-budget">{{ t('NATIVE LOOP MEMORY BUDGET') }}</label>
               <select id="loop-storage-budget" v-model.number="selectedLoopStorageBudget" @change="handleLoopStorageBudgetChange" class="device-select" :disabled="!bridgeAvailable">
                 <option v-for="budget in loopStorageBudgets" :key="budget.bytes" :value="budget.bytes">{{ budget.label }}</option>
               </select>
-              <small class="setting-help">The default 768 MiB covers 300 seconds per track at 48 kHz. Choose 1.5 GiB for 96 kHz or 2.5 GiB for 192 kHz. The Native engine must allocate and touch this loop memory; available system RAM can still limit startup.</small>
+              <small class="setting-help">{{ t('The default 768 MiB covers 300 seconds per track at 48 kHz. Choose 1.5 GiB for 96 kHz or 2.5 GiB for 192 kHz. The Native engine must allocate and touch this loop memory; available system RAM can still limit startup.') }}</small>
             </div>
 
             <div class="setting-group monitoring-group">
@@ -76,21 +76,21 @@
                   :disabled="!bridgeAvailable"
                 >
                 <span class="checkbox-custom"></span>
-                <span>SOFTWARE MONITORING</span>
+                <span>{{ t('SOFTWARE MONITORING') }}</span>
               </label>
               <div class="warning-box">
-                <div class="warning-icon">WARNING</div>
+                <div class="warning-icon">{{ t('WARNING') }}</div>
                 <div class="warning-content">
-                  <strong>DANGER: FEEDBACK RISK</strong>
-                  <p>Native monitoring is live passthrough. Use headphones only.</p>
+                  <strong>{{ t('DANGER: FEEDBACK RISK') }}</strong>
+                  <p>{{ t('Native monitoring is live passthrough. Use headphones only.') }}</p>
                 </div>
               </div>
             </div>
 
             <div class="setting-group">
               <div class="native-status" :class="{ offline: !bridgeAvailable }">
-                <span>{{ bridgeAvailable ? 'Native bridge connected' : 'Native bridge unavailable' }}</span>
-                <span v-if="lastError" class="native-status-error">{{ lastError }}</span>
+                <span>{{ bridgeAvailable ? t('Native bridge connected') : t('Native bridge unavailable') }}</span>
+                <span v-if="lastError" class="native-status-error">{{ t(lastError) }}</span>
               </div>
             </div>
           </div>
@@ -99,8 +99,8 @@
             <HardwareButton
               size="lg"
               color="white"
-              label="CLOSE"
-              aria-label="Close audio settings"
+              :label="t('CLOSE')"
+              :aria-label="t('Close audio settings')"
               @press="close"
             />
           </div>
@@ -114,6 +114,9 @@
 import { ref, onMounted, onUnmounted, watch } from 'vue';
 import { AudioEngine, type AudioBackend, type AudioDeviceInfo } from '../audio/AudioEngine';
 import HardwareButton from './ui/HardwareButton.vue';
+import { useUiLanguage } from '../composables/useUiLanguage';
+
+const { t } = useUiLanguage();
 
 const props = defineProps<{
   modelValue: boolean

@@ -7,9 +7,11 @@ import TechShell from './components/shells/TechShell.vue';
 import { AudioEngine, type AudioMode, type AudioUiStatus } from './audio/AudioEngine';
 import { useUiStyle } from './composables/useUiStyle';
 import { useRc505Memory } from './composables/useRc505Memory';
+import { useUiLanguage } from './composables/useUiLanguage';
 
 const engine = AudioEngine.getInstance();
 const semanticMemory = useRc505Memory();
+const { language, t } = useUiLanguage();
 const isInitialized = ref(false);
 const initError = ref('');
 const actionError = ref('');
@@ -72,7 +74,13 @@ const capabilitySummary = computed(() => {
   // state. Track the subscribed status ref so a post-init bridge ACK rerenders
   // the summary (for example, one track becoming five, or FX becoming ready).
   void uiStatus.value;
-  return engine.getCapabilities().modeSummary;
+  const capabilities = engine.getCapabilities();
+  if (capabilities.mode !== 'native' || language.value === 'en') return t(capabilities.modeSummary);
+  return t('NATIVE: {tracks} tracks; INPUT A–D {input}; TRACK A–D {track}', {
+    tracks: capabilities.supportedTrackCount,
+    input: t(capabilities.supportsInputFx ? 'AVAILABLE' : 'UNAVAILABLE'),
+    track: t(capabilities.supportsTrackFx ? 'AVAILABLE' : 'UNAVAILABLE'),
+  });
 });
 
 const initAudio = async (silent = false) => {
@@ -250,11 +258,11 @@ onUnmounted(() => {
     <div class="confirmation-backdrop" :class="{ 'confirmation-in-lcd': confirmationInLcd }" @click.self="finishConfirmation(false)">
       <section role="alertdialog" aria-modal="true" aria-labelledby="audio-confirm-title" aria-describedby="audio-confirm-message"
         class="audio-confirmation" @keydown.esc.stop.prevent="finishConfirmation(false)" @keydown.tab="trapConfirmationFocus">
-        <h2 id="audio-confirm-title">Confirm audio change</h2>
-        <p id="audio-confirm-message">{{ confirmation }}</p>
+        <h2 id="audio-confirm-title">{{ confirmationInLcd ? 'Confirm audio change' : t('Confirm audio change') }}</h2>
+        <p id="audio-confirm-message">{{ confirmationInLcd ? confirmation : t(confirmation) }}</p>
         <div class="confirmation-actions">
-          <button ref="cancelConfirmationButton" type="button" @click="finishConfirmation(false)">CANCEL</button>
-          <button type="button" @click="finishConfirmation(true)">CONTINUE</button>
+          <button ref="cancelConfirmationButton" type="button" @click="finishConfirmation(false)">{{ confirmationInLcd ? 'CANCEL' : t('CANCEL') }}</button>
+          <button type="button" @click="finishConfirmation(true)">{{ confirmationInLcd ? 'CONTINUE' : t('CONTINUE') }}</button>
         </div>
       </section>
     </div>

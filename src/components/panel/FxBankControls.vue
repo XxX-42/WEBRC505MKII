@@ -55,6 +55,8 @@
             :data-testid="`${location}-fx-slot-${slot.id.toLowerCase()}`"
             data-hardware-control="button"
             @press="pressSlot(slot.id)"
+            @pointerdown.middle.prevent
+            @auxclick.middle.prevent="editSlot(slot.id, $event)"
             @release="releaseSlot(slot.id)"
             @cancel="releaseSlot(slot.id)"
           />
@@ -367,10 +369,19 @@ function discardRecalledHolds(): void {
   // submit OFF against that new graph or mutate its adopted slot rows.
   switchController.cancel(); heldRows.clear();
 }
+function canUseSlot(): boolean {
+  return !memory.state.busy && !banks.state.busy && (props.preview || !slotsDisabled.value);
+}
 function pressSlot(slotId: FxSlotId): void {
-  if (memory.state.busy || banks.state.busy || (!props.preview && slotsDisabled.value)) return;
+  if (!canUseSlot()) return;
   dispatch({ type: 'SLOT', slot: slotId });
   if (interaction.consumed || interaction.gesture === 'idle') clearEditTimer();
+}
+function editSlot(slotId: FxSlotId, event: MouseEvent): void {
+  if (!canUseSlot()) return;
+  (event.currentTarget as HTMLButtonElement).focus({ preventScroll: true });
+  dispatch({ type: 'EDIT_SLOT', slot: slotId });
+  if (interaction.gesture === 'idle') clearEditTimer();
 }
 function handleChordKey(event: KeyboardEvent): void {
   if ((interaction.gesture !== 'press' && interaction.gesture !== 'quick-press' && controlLayer.value !== 'BANK_SELECT') || !/^[a-d]$/i.test(event.key)) return;
