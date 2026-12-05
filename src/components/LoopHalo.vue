@@ -69,7 +69,8 @@ let blinkPhase = 0;
 let classicHighlights: CanvasGradient[] | null = null;
 let classicDiffuser: { color: string; paint: CanvasGradient } | null = null;
 
-const currentState = ref<TrackState | null>(props.status ?? null);
+const sampledState = ref<TrackState | null>(null);
+const currentState = computed(() => props.status === undefined ? sampledState.value : props.status);
 const currentProgress = ref<number | null>(normalize(props.position));
 const sampledLevel = ref<number | null>(null);
 const currentLevel = computed(() => props.readLevel ? sampledLevel.value : normalize(props.level));
@@ -245,19 +246,11 @@ const readTrackSignals = () => {
   const needsStatus = effectiveMode.value === 'LEGACY' || effectiveMode.value === 'STATUS';
   const needsPosition = effectiveMode.value === 'LEGACY' || effectiveMode.value === 'LOOP_POSITION';
 
-  if (props.status !== undefined) {
-    currentState.value = props.status;
-  } else if (needsStatus && validIndex) {
-    const states = AudioEngine.getInstance().trackStates;
-    if (!states || trackIndex >= states.length) {
-      currentState.value = null;
-    } else {
-    const stateValues = Object.values(TrackState) as TrackState[];
-      const stateIndex = Atomics.load(states, trackIndex);
-    currentState.value = stateValues[stateIndex] ?? null;
-    }
-  } else {
-    currentState.value = null;
+  if (props.status === undefined) {
+    const states = needsStatus && validIndex ? AudioEngine.getInstance().trackStates : null;
+    sampledState.value = states && trackIndex < states.length
+      ? Object.values(TrackState)[Atomics.load(states, trackIndex)] ?? null
+      : null;
   }
 
   if (props.readLevel) {

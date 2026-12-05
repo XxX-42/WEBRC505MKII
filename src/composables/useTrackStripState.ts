@@ -549,18 +549,28 @@ export function useTrackStripState(trackId: number, memoryBusy: () => boolean = 
     }
   };
 
-  function clearTrackFromStop(): void {
+  function clearTrackFromStop(feedback?: { start(): void; cancel(): void }): void {
     if (memoryBusy()) return;
     if (preview()) {
-      if (stopPreview?.canStop()) stopPreview.apply(true);
+      if (stopPreview?.canStop()) {
+        feedback?.start();
+        stopPreview.apply(true);
+      }
       return;
     }
     if (isClearing.value || !trackTransportEnabled.value || !getPitchRuntimeReady()
       || classicControls.state.controlLayer !== 'NORMAL') return;
     isClearing.value = true;
-    const reportClearError = (error: unknown) => classicControls.reportError('CLEAR FAILED', error instanceof Error ? error.message : String(error));
-    try { Promise.resolve(trackAudio.clear()).catch(reportClearError); }
-    catch (error) { reportClearError(error); }
+    feedback?.start();
+    const reportClearError = (error: unknown) => {
+      feedback?.cancel();
+      classicControls.reportError('CLEAR FAILED', error instanceof Error ? error.message : String(error));
+    };
+    try {
+      void Promise.resolve(trackAudio.clear()).then((result) => {
+        if (result === false) reportClearError('The track was not cleared.');
+      }, reportClearError);
+    } catch (error) { reportClearError(error); }
     clearVisualTimer = window.setTimeout(() => {
       isClearing.value = false;
       clearVisualTimer = null;

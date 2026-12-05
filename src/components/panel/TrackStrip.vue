@@ -106,16 +106,16 @@
     <div class="main-button-column">
       <div class="halo-wrapper">
         <LoopHalo :track-id="trackId" appearance="classic" :indicator-mode="loopIndicatorMode"
-          :status="preview || (audioReady && trackAvailable) ? displayedTrackState : null" :has-phrase="hasDisplayedPhrase === true"
+          :status="clearFlashPhase === null ? indicatorState : TrackState.EMPTY" :has-phrase="clearFlashPhase === null && hasDisplayedPhrase === true"
           :read-position="readLoopIndicatorPosition" :level="loopIndicatorLevel"
           :read-level="preview ? readPreviewLoopLevel : undefined" :simulated="preview" class="halo-layer" />
         <HardwareButton
           shape="circle"
           size="lg"
-          :led-color="resolvedControls.record.ledColor"
-          :led-on="resolvedControls.record.ledOn"
-          :led-blink-period-ms="resolvedControls.record.ledBlinkPeriodMs ?? 0"
-          :data-led-blink-period-ms="resolvedControls.record.ledBlinkPeriodMs ?? 0"
+          :led-color="recordLed.ledColor"
+          :led-on="recordLed.ledOn"
+          :led-blink-period-ms="recordLed.ledBlinkPeriodMs ?? 0"
+          :data-led-blink-period-ms="recordLed.ledBlinkPeriodMs ?? 0"
           :disabled="!preview && !resolvedControls.record.enabled"
           :busy="recordOperationBusy"
           :disabled-reason="resolvedControls.record.unavailableReason || recordActionDisabledReason"
@@ -125,7 +125,7 @@
           label="▶ / ●"
           data-panel-control="record-play"
           data-hardware-control="button"
-          :class="{ 'rec-play-pointer-focus': recPlayPointerFocus }"
+          :class="{ 'rec-play-pointer-focus': recPlayPointerFocus, 'clear-flashing': clearFlashPhase !== null }"
           @pointerdown.capture="recPlayPointerFocus = true"
           @keydown.capture="recPlayPointerFocus = false"
           @blur="recPlayPointerFocus = false"
@@ -185,6 +185,35 @@ const { mode: loopIndicatorMode } = useClassicPanelLoopIndicator(() => props.pre
 const { colors: loopStatusColors } = useClassicPanelLoopStatusColors(() => props.preview);
 const audioStatusRevision = ref(0);
 const recPlayPointerFocus = ref(false);
+const CLEAR_FLASH_STEP_MS = 120;
+const CLEAR_FLASH_PHASES = 3;
+const clearFlashPhase = ref<number | null>(null);
+let clearFlashTimer: number | null = null;
+let clearFlashRequest: symbol | null = null;
+
+function cancelClearFlash(): void {
+  if (clearFlashTimer !== null) window.clearTimeout(clearFlashTimer);
+  clearFlashTimer = null;
+  clearFlashRequest = null;
+  clearFlashPhase.value = null;
+}
+
+function startClearFlash(request: symbol): void {
+  cancelClearFlash();
+  clearFlashRequest = request;
+  const startedAt = performance.now();
+  function advance(): void {
+    const elapsed = performance.now() - startedAt;
+    const phase = Math.floor(elapsed / CLEAR_FLASH_STEP_MS);
+    if (phase >= CLEAR_FLASH_PHASES) {
+      cancelClearFlash();
+      return;
+    }
+    clearFlashPhase.value = phase;
+    clearFlashTimer = window.setTimeout(advance, Math.ceil((phase + 1) * CLEAR_FLASH_STEP_MS - elapsed));
+  }
+  advance();
+}
 const nativeLevelDisplay = computed(() => { audioStatusRevision.value; return audioEngine.getMode() === 'native'; });
 const controlOperationPending = ref(false);
 const audioReady = computed(() => {
@@ -233,7 +262,12 @@ const {
 } = trackController;
 
 function handleStopDoubleClick(): void {
-  if (controls.state.quickClear && !stopPressActive.value && resolvedControls.value.stop.enabled) trackController.clearTrackFromStop();
+  if (!controls.state.quickClear || stopPressActive.value || !resolvedControls.value.stop.enabled) return;
+  const request = Symbol();
+  trackController.clearTrackFromStop({
+    start: () => startClearFlash(request),
+    cancel: () => { if (clearFlashRequest === request) cancelClearFlash(); },
+  });
 }
 
 function handleStopClick(event: MouseEvent): void {
@@ -246,6 +280,7 @@ function handleStopClick(event: MouseEvent): void {
 
 const trackTransportReady = computed(() => trackTransportEnabled.value && audioReady.value);
 const displayedTrackState = computed(() => props.preview ? previewTrack.value.state : trackState.value);
+const indicatorState = computed(() => props.preview || (audioReady.value && trackAvailable.value) ? displayedTrackState.value : null);
 const hasDisplayedPhrase = computed(() => {
   runtimeRevision.value;
   return props.preview ? previewTrack.value.hasPhrase : audioEngine.getTrackHasPhrase?.(props.trackId) ?? null;
@@ -312,14 +347,21 @@ function resolveControls(operationPending: boolean) {
   });
 }
 const resolvedControls = computed(() => resolveControls(controlOperationPending.value || semanticMemory.state.busy));
+const recordLed = computed(() => {
+  if (clearFlashPhase.value === null) return resolvedControls.value.record;
+  const red = clearFlashPhase.value === 1;
+  return { ledColor: red ? 'red' : 'off', ledOn: red, ledBlinkPeriodMs: 0 } as const;
+});
 const controlsWithoutOperation = computed(() => resolveControls(semanticMemory.state.busy));
 const recordOperationBusy = computed(() => controlOperationPending.value && !resolvedControls.value.record.enabled && controlsWithoutOperation.value.record.enabled);
 const stopOperationBusy = computed(() => controlOperationPending.value && !resolvedControls.value.stop.enabled && controlsWithoutOperation.value.stop.enabled);
 const trackFxDisabledReason = computed(() => resolvedControls.value.fx.unavailableReason);
 watch(() => resolvedControls.value.stop.enabled, (enabled) => { if (!enabled && !props.preview) cancelStopPress(); }, { flush: 'sync' });
 watch([() => props.preview, undoLayer, displayedTrackState], () => cancelStopPress(), { flush: 'sync' });
+watch([() => props.preview, undoLayer, () => semanticMemory.state.busy], cancelClearFlash, { flush: 'sync' });
 async function handleTrackRecPlay(): Promise<void> {
   if (!resolvedControls.value.record.enabled) return;
+  cancelClearFlash();
   if (props.preview) { panelPreview.pressRecord(props.trackId); return; }
   if (!undoLayer.value) { handleRecPlay(); return; }
   controlOperationPending.value = true;
@@ -389,7 +431,7 @@ onMounted(() => {
   unregisterTrackController = registerDeviceTrackController(props.trackId, trackController);
   unsubscribeAudioStatus = audioEngine.onStatusChange(() => { audioStatusRevision.value += 1; });
 });
-onUnmounted(() => { unsubscribeAudioStatus?.(); unregisterTrackController?.(); });
+onUnmounted(() => { cancelClearFlash(); unsubscribeAudioStatus?.(); unregisterTrackController?.(); });
 
 const stateLabel = computed(() => {
   switch (displayedTrackState.value) {
@@ -1042,6 +1084,7 @@ const stateLabel = computed(() => {
   inset: 7px;
   border-width: 5px;
 }
+.halo-wrapper > :deep(.clear-flashing .led-ring) { transition: none; }
 .halo-wrapper > :deep([data-panel-control="record-play"][data-led-on="true"] .led-ring) {
   border-color: var(--record-ink, #d3d7df);
   box-shadow: 0 0 3px 1px color-mix(in srgb, var(--record-glow, #8d96a3) 65%, transparent),

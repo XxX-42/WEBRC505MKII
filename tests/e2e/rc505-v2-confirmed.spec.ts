@@ -75,6 +75,49 @@ test('QUICK CLEAR defaults on and double-click only clears the chosen track', as
   await expect(select(2)).toHaveAttribute('data-led-on', 'true');
 });
 
+test('QUICK CLEAR flashes the central lamp for three 120 ms phases and keeps the outer indicator dark', async ({ page }) => {
+  await page.addInitScript(() => localStorage.setItem('webrc505_classic_loop_status_colors_v1', JSON.stringify({
+    rec: 'red', play: 'green', dub: 'yellow', stop: 'off', blank: 'cyan',
+  })));
+  await page.clock.install();
+  await page.reload();
+  const first = record(page, 1);
+  const second = record(page, 2);
+  const halo = track(page, 1).locator('.halo-layer');
+  const readLamp = (id: number) => record(page, id).evaluate((button) => [
+    button.getAttribute('data-led-on'), button.getAttribute('data-led-color'),
+  ]);
+  await expect(first).toHaveAttribute('data-led-color', 'cyan');
+  for (const button of [first, second]) {
+    await button.click();
+    await button.click();
+  }
+  await expect(halo).toHaveAttribute('data-indicator-pattern', 'measure-position');
+  const playing = await readLamp(2);
+  await page.clock.pauseAt((await page.evaluate(() => Date.now())) + 500);
+  await track(page, 1).locator('.stop-disc').dispatchEvent('dblclick');
+
+  const expectLamp = async (on: string, color: string) => {
+    expect(await readLamp(1)).toEqual([on, color]);
+    expect(await halo.getAttribute('data-indicator-pattern')).toBe('off');
+    expect(await readLamp(2)).toEqual(playing);
+  };
+  await expectLamp('false', 'off');
+  await page.clock.runFor(119);
+  await expectLamp('false', 'off');
+  await page.clock.runFor(1);
+  await expectLamp('true', 'red');
+  await page.clock.runFor(119);
+  await expectLamp('true', 'red');
+  await page.clock.runFor(1);
+  await expectLamp('false', 'off');
+  await page.clock.runFor(119);
+  await expectLamp('false', 'off');
+  await page.clock.runFor(1);
+  await expectLamp('true', 'cyan');
+  await expect(page.getByTestId('clear-flash-interval')).toHaveCount(0);
+});
+
 test('live Browser QUICK CLEAR removes one recorded buffer and preserves the other', async ({ page }) => {
   await startBrowserAudio(page);
   const select = (id: number) => track(page, id).locator('[data-track-control="select"]');
