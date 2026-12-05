@@ -17,7 +17,7 @@ import { RHYTHM_PATTERN_CATALOG, RHYTHM_SECTIONS, RHYTHM_VARIATIONS, DRUM_KIT_CA
 import type { WavSampleFormat } from '../audio/export/wavEncoder';
 import { getDeviceTrackController } from './deviceTrackControllers';
 import { useBrowserTrackFxState } from './useBrowserTrackFxState';
-import { getBrowserInputFxControls, getBrowserTrackFxControls, sanitizeBrowserTrackFxParameters } from './browserTrackFxParameters';
+import { DEFAULT_BROWSER_INPUT_FILTER_CUTOFF, getBrowserInputFxControls, getBrowserTrackFxControls, isBrowserInputFilter, sanitizeBrowserTrackFxParameters } from './browserTrackFxParameters';
 import { useDevicePanel, type DevicePanelPage } from './useDevicePanel';
 import { browserFxOptionsFor, useFxPanelState, type FxSlotState } from './useFxPanelState';
 import { useNativeTrackFxState } from './useNativeTrackFxState';
@@ -462,6 +462,9 @@ export function useDeviceScreenEditor(options: DeviceScreenEditorOptions = {}) {
         }
       }
       if (!sameType) {
+        if (target === 'input' && engine.getMode() === 'browser' && isBrowserInputFilter(choice.type)) {
+          row.value = row.namedParametersByType?.[choice.type]?.official_cutoff ?? DEFAULT_BROWSER_INPUT_FILTER_CUTOFF;
+        }
         row.type = choice.type;
       }
       return true;
@@ -688,7 +691,8 @@ export function useDeviceScreenEditor(options: DeviceScreenEditorOptions = {}) {
       const previewEditable = inPreview();
       const disabled = !previewEditable && (location === 'input' ? input.fxDisabled.value : trackFx.fxDisabled.value);
       const reason = disabled ? (location === 'input' ? input.fxUnavailableReason.value : trackFx.fxUnavailableReason.value) : undefined;
-      const value = current[control.key] ?? control.defaultValue;
+      const useInputFilterMacro = location === 'input' && control.key === 'official_cutoff' && isBrowserInputFilter(type);
+      const value = current[control.key] ?? (useInputFilterMacro ? slot.value : control.defaultValue);
       const setter = (next: number): boolean => {
         if (slot.type !== type) return false;
         const latest = slot.namedParametersByType?.[type] ?? {};

@@ -2215,61 +2215,21 @@ export class BrowserAudioEngine implements IAudioEngine {
         return slot === 'A' ? 0 : slot === 'B' ? 1 : slot === 'C' ? 2 : 3;
     }
 
-    /**
-     * Rebuild the entire Input FX Chain
-     * Source -> Slot A -> Slot B -> Slot C -> Slot D -> Monitor/Tracks
-     */
+    /** Wire one serial input insert without touching the source or the raw capture tap. */
     private rebuildInputChain() {
-        // Disconnect everything first? 
-        // It's tricky to disconnect "everything" without tracking connections.
-        // Simplified approach: Re-connect the chain flow.
+        const { input, output } = this.inputFxChain;
+        input.disconnect();
+        // Each slot can previously have fed the tail or a different successor.
+        // Keep only its new edge so a single phrase cannot reach the tail twice.
+        for (const fx of this.inputFxInstances) fx?.output.disconnect();
 
-        // 1. Disconnect Input Source
-        if (this.currentInputStream) {
-            this.currentInputStream.disconnect();
+        let current: AudioNode = input;
+        for (const fx of this.inputFxInstances) {
+            if (!fx) continue;
+            current.connect(fx.input);
+            current = fx.output;
         }
-
-        // 2. Chain nodes
-
-        // If no input, we can't connect, but we prepare the chain.
-        // Actually, we need a stable "Input Head" node.
-        // Let's use inputFxChain.input as the Head, and inputFxChain.output as the Tail.
-        // But wait, I want to replace the internal logic of inputFxChain.
-
-        // Let's use the existing `this.inputFxChain.input` and `this.inputFxChain.output` as anchors.
-        // We will disconnect `this.inputFxChain.input` from its internal hardcoded chain 
-        // and route it through our dynamic slots.
-
-        const head = this.inputFxChain.input;
-        const tail = this.inputFxChain.output;
-
-        // Break existing internal connections of FXChain if possible, 
-        // or just ignore FXChain's internal graph and repurpose the input/output nodes?
-        // FXChain constructor connects input->compressor->...->output.
-        // I should disconnect that.
-        head.disconnect();
-
-        let currentNode: AudioNode = head;
-
-        this.inputFxInstances.forEach((fx) => {
-            if (fx) {
-                currentNode.connect(fx.input);
-                currentNode = fx.output;
-            }
-        });
-
-        currentNode.connect(tail);
-
-        // Re-connect Input Source to Head if needed (it should already be connected to inputFxChain.input)
-        if (this.currentInputStream) {
-            this.currentInputStream.connect(head);
-            // Rebuilding the Input FX insert graph disconnects every edge from
-            // its source. Restore the parallel raw lane to capture as well.
-            if (this.inputCaptureNode) {
-                this.currentInputStream.connect(this.inputCaptureNode, 0, 0);
-                this.inputCaptureRawSource = this.currentInputStream;
-            }
-        }
+        current.connect(output);
     }
 
     /**

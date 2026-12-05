@@ -19,7 +19,7 @@
         appearance="classic"
         :model-value="displayedKnobValue"
         :confirmed-only="!preview && activeFx?.type === 'FLANGER' && !legacyFlanger"
-        :label="activeFx?.type === 'FLANGER' && preview ? 'FLANGER · E.LEVEL' : legacyFlanger ? 'FLANGER · LEGACY AMOUNT' : activeFxName"
+        :label="inputFilterCutoff !== null ? `${activeFxName} · CUTOFF` : activeFx?.type === 'FLANGER' && preview ? 'FLANGER · E.LEVEL' : legacyFlanger ? 'FLANGER · LEGACY AMOUNT' : activeFxName"
         :color="color"
         :size="140"
         :disabled="!preview && valueDisabled"
@@ -91,7 +91,7 @@
 import { computed, onUnmounted, ref, watch } from 'vue';
 import { createRc505FxControlState, reduceRc505FxControl, type Rc505FxControlState, type Rc505FxEvent } from '../../ui/rc505/Rc505FxControlStateMachine';
 import { AudioEngine } from '../../audio/AudioEngine';
-import { getBrowserTrackFxControls } from '../../composables/browserTrackFxParameters';
+import { getBrowserTrackFxControls, isBrowserInputFilter } from '../../composables/browserTrackFxParameters';
 import { useDevicePanel } from '../../composables/useDevicePanel';
 import { useClassicPanelPreview } from '../../composables/useClassicPanelPreview';
 import { createEmptyFxPresetSlots } from '../../ui/rc505/Rc505FxBankStore';
@@ -199,7 +199,13 @@ watch([interactionContextKey, flangerKnobValue], ([context, value]) => {
 }, { immediate: true, flush: 'sync' });
 const flangerPreviewDefault = computed(() => getBrowserTrackFxControls('FLANGER', activeFx.value?.namedParametersByType?.FLANGER)
   .find(control => control.key === 'official_e_level')?.defaultValue ?? activeFx.value?.value ?? 0);
+const inputFilterCutoff = computed(() => {
+  const slot = activeFx.value;
+  if (props.location !== 'input' || engine.getMode() !== 'browser' || !slot || !isBrowserInputFilter(slot.type)) return null;
+  return slot.namedParametersByType?.[slot.type]?.official_cutoff ?? slot.value;
+});
 const displayedKnobValue = computed(() => {
+  if (inputFilterCutoff.value !== null) return inputFilterCutoff.value;
   if (props.preview) return activeFx.value?.type === 'FLANGER'
     ? activeFx.value.namedParametersByType?.FLANGER?.official_e_level ?? flangerPreviewDefault.value
     : activeFx.value?.value ?? props.modelValue;
@@ -207,6 +213,20 @@ const displayedKnobValue = computed(() => {
     ?? (lastConfirmed.value?.context === interactionContextKey.value ? lastConfirmed.value.value : props.modelValue);
 });
 function updateKnobValue(value: number): void {
+  if (inputFilterCutoff.value !== null) {
+    const slot = activeFx.value;
+    if (!slot || (!props.preview && valueDisabled.value)) return;
+    const named = slot.namedParametersByType?.[slot.type];
+    if (named?.official_cutoff !== undefined) {
+      slot.namedParametersByType = { ...slot.namedParametersByType,
+        [slot.type]: { ...named, official_cutoff: Math.round(value) } };
+    } else if (props.preview) {
+      slot.value = value;
+    } else {
+      emit('update:modelValue', value);
+    }
+    return;
+  }
   if (props.preview) {
     const slot = activeFx.value;
     if (!slot?.type || slot.type === 'NONE') return;

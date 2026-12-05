@@ -5,6 +5,12 @@ import { FX_CATALOG, type FxParameterOption } from '../audio/fx/catalog';
 import { BROWSER_WORKLET_FX_TYPES } from '../audio/fx/BrowserWorkletFX';
 import { BROWSER_PER_TRACK_FX_TYPES } from '../audio/BrowserTrackFxChain';
 
+export function isBrowserInputFilter(type: string): boolean {
+  return type === 'DSP LPF' || type === 'DSP BPF' || type === 'DSP HPF';
+}
+
+export const DEFAULT_BROWSER_INPUT_FILTER_CUTOFF = 50;
+
 export interface BrowserTrackFxControl {
   key: string;
   provenance?: 'official-interface' | 'extension' | 'routing';

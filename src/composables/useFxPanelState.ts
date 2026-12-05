@@ -18,7 +18,7 @@ import { createDefaultAutoRiffParameters, sanitizeAutoRiffParameters, toCatalogA
 import { createDefaultRobotFxParameters, sanitizeRobotFxParameters, toCatalogRobotParameters, type RobotFxParameters } from '../audio/robotFxParameters';
 import { createDefaultHrmAutoParameters, sanitizeHrmAutoParameters, toCatalogHrmAutoParameters, type HrmAutoParameters } from '../audio/hrmAutoParameters';
 import { createDefaultElectricParameters, sanitizeElectricParameters, toBrowserElectricParameters, toNativeElectricParameters, type ElectricParameters } from '../audio/electricParameters';
-import { getBrowserInputFxControls, getBrowserTrackFxControls, sanitizeBrowserTrackFxParameters } from './browserTrackFxParameters';
+import { DEFAULT_BROWSER_INPUT_FILTER_CUTOFF, getBrowserInputFxControls, getBrowserTrackFxControls, sanitizeBrowserTrackFxParameters } from './browserTrackFxParameters';
 import { type FxLocation, type FxSlotId, usePanelFocus } from './usePanelFocus';
 import { adoptCommittedBrowserTrackFxState, ensureBrowserTrackFxStateInitialized } from './useBrowserTrackFxState';
 import type { BrowserMemoryConfiguration } from '../audio/BrowserRc505Memory';
@@ -106,7 +106,7 @@ const engine = AudioEngine.getInstance();
 const focus = usePanelFocus();
 
 const defaultInputSlots: FxSlotState[] = [
-  { id: 'A', type: 'DSP LPF', value: 0, active: false },
+  { id: 'A', type: 'DSP LPF', value: DEFAULT_BROWSER_INPUT_FILTER_CUTOFF, active: false },
   { id: 'B', type: 'DELAY', value: 0, active: false },
   { id: 'C', type: 'REVERB', value: 0, active: false },
   { id: 'D', type: 'SLICER', value: 0, active: false },
