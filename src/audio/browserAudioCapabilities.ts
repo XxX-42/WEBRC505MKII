@@ -17,23 +17,30 @@ export interface BrowserAudioCapabilityReport {
 }
 
 /** Inspect capabilities without constructing a context, opening a device, or asking for permission. */
-export function inspectBrowserAudioCapabilities(): BrowserAudioCapabilityReport {
+export function inspectBrowserAudioCapabilities(environment: {
+  readonly isSecureContext?: boolean;
+  readonly crossOriginIsolated?: boolean;
+  readonly AudioContext?: unknown;
+  readonly SharedArrayBuffer?: unknown;
+  readonly AudioWorkletNode?: unknown;
+  readonly navigator?: { readonly mediaDevices?: { readonly getUserMedia?: unknown } };
+} = globalThis): BrowserAudioCapabilityReport {
   let outputIssue: BrowserAudioCapabilityIssue | null = null;
-  if (!globalThis.isSecureContext) {
+  if (!environment.isSecureContext) {
     outputIssue = { code: 'secure-context', message: 'Open this page through HTTPS or localhost to use Browser audio.' };
-  } else if (typeof AudioContext !== 'function') {
+  } else if (typeof environment.AudioContext !== 'function') {
     outputIssue = { code: 'audio-context', message: 'This browser does not provide Web Audio AudioContext.' };
-  } else if (!globalThis.crossOriginIsolated) {
+  } else if (!environment.crossOriginIsolated) {
     outputIssue = { code: 'origin-isolation', message: 'Browser audio requires cross-origin isolation. Serve this page with COOP same-origin and COEP require-corp.' };
-  } else if (typeof SharedArrayBuffer !== 'function') {
+  } else if (typeof environment.SharedArrayBuffer !== 'function') {
     outputIssue = { code: 'shared-buffer', message: 'SharedArrayBuffer is unavailable in this browser environment.' };
-  } else if (typeof AudioWorkletNode !== 'function' || !('audioWorklet' in AudioContext.prototype)) {
+  } else if (typeof environment.AudioWorkletNode !== 'function' || !('audioWorklet' in environment.AudioContext.prototype)) {
     outputIssue = { code: 'audio-worklet', message: 'AudioWorklet is unavailable in this browser environment.' };
   }
 
   return {
     outputIssue,
-    inputIssue: typeof globalThis.navigator?.mediaDevices?.getUserMedia === 'function'
+    inputIssue: typeof environment.navigator?.mediaDevices?.getUserMedia === 'function'
       ? null : { code: 'microphone-api', message: 'Microphone capture is unavailable. Open this page in a browser that supports getUserMedia.' },
   };
 }

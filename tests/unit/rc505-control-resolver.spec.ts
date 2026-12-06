@@ -9,7 +9,7 @@ describe('Classic hardware control semantics', () => {
     expect(resolveRc505TrackControls({ ...base, state: 'RECORDING' }).track.ledOn).toBe(false);
   });
   it.each([['RECORDING', 'red'], ['PLAYING', 'green'], ['OVERDUBBING', 'yellow'], ['STOPPED', 'red'], ['EMPTY', 'off']])('resolves %s transport to %s', (state, color) => {
-    expect(resolveRc505TrackControls({ ...base, state }).record.ledColor).toBe(color);
+    expect(resolveRc505TrackControls({ ...base, state, hasPhrase: state === 'STOPPED' }).record.ledColor).toBe(color);
   });
   const customColors = { rec: 'white', play: 'blue', dub: 'purple', stop: 'green', blank: 'cyan' } as const;
   it.each([
