@@ -9,7 +9,7 @@ describe('device LCD page navigation', () => {
     panel.setEditorPageCount(1);
   });
 
-  it('cycles subpages without changing the selected editor category', () => {
+  it('stops at the first and last subpages without changing the editor', () => {
     panel.openPage('input-fx');
     panel.setEditorPageCount(3);
 
@@ -21,10 +21,15 @@ describe('device LCD page navigation', () => {
     expect(panel.state.editorPageIndex).toBe(2);
 
     panel.changePage(1);
-    expect(panel.state.editorPageIndex).toBe(0);
+    expect(panel.state.editorPageIndex).toBe(2);
 
     panel.changePage(-1);
-    expect(panel.state.editorPageIndex).toBe(2);
+    expect(panel.state.editorPageIndex).toBe(1);
+    panel.changePage(-1);
+    expect(panel.state.editorPageIndex).toBe(0);
+    panel.changePage(-1);
+    expect(panel.state.editorPageIndex).toBe(0);
+    expect(panel.state.page).toBe('input-fx');
   });
 
   it('clamps a stale subpage index when page content shrinks', () => {
