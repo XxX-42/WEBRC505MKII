@@ -178,7 +178,7 @@ test('SETUP previews all five REC/PLAY colors locally, restores saved colors at 
   })).toBe(true);
   await rec.click();
   await expect(rec).toHaveAttribute('data-led-color', 'cyan');
-  await expect(ring).toHaveAttribute('data-indicator-pattern', 'tempo-blink');
+  await expect(ring).toHaveAttribute('data-indicator-pattern', 'measure-position');
   await stop.click();
   await expect(rec).toHaveAttribute('data-led-color', 'red');
   await expect(ring).toHaveAttribute('data-indicator-pattern', 'steady');
