@@ -63,3 +63,38 @@ test('Native load distinguishes missing live readback from the software referenc
   await expect(dialog).toContainText('Software reference at 48 kHz: 1024 frames');
   await expect(dialog).toContainText('UNAVAILABLE');
 });
+
+test('project import offers a cancel path and can restore the pre-import take', async ({ page }) => {
+  await page.setViewportSize({ width: 1920, height: 1080 });
+  await page.goto('/?audio=browser&ui=classic');
+  await startBrowserAudio(page);
+  const track = page.locator('[data-track-id="1"]');
+  const phrase = track.locator('[data-track-control="select"]');
+  let tools = await openSessionTools(page);
+  const exported = page.waitForEvent('download');
+  await tools.getByRole('button', { name: 'EXPORT PROJECT FILE' }).click();
+  const projectPath = await (await exported).path();
+  await tools.getByRole('button', { name: 'CLOSE' }).click();
+  await track.locator('[data-panel-control="record-play"]').click();
+  await page.waitForTimeout(350);
+  await track.locator('.stop-disc').click();
+  await expect(phrase).toHaveAttribute('data-phrase-status', 'present');
+  tools = await openSessionTools(page);
+
+  const selectProject = async () => {
+    const choosing = page.waitForEvent('filechooser');
+    await tools.getByRole('button', { name: 'IMPORT PROJECT FILE' }).click();
+    await (await choosing).setFiles(projectPath);
+    await expect(tools).toContainText('UNSAVED PROJECT');
+  };
+  await selectProject();
+  await tools.getByRole('button', { name: 'CANCEL' }).click();
+  await expect(phrase).toHaveAttribute('data-phrase-status', 'present');
+  await selectProject();
+  await tools.getByRole('button', { name: 'DISCARD' }).click();
+  await expect(tools).toContainText('PROJECT LOADED');
+  await expect(phrase).toHaveAttribute('data-phrase-status', 'empty');
+  await tools.getByRole('button', { name: 'RESTORE BEFORE SWITCH' }).click();
+  await expect(tools).toContainText('PROJECT RESTORED');
+  await expect(phrase).toHaveAttribute('data-phrase-status', 'present');
+});

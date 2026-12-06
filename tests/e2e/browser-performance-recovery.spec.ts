@@ -20,9 +20,10 @@ test('a closed Browser graph retains the rendered rhythm take across recovery an
   await page.evaluate(async () => {
     const path = '/src/audio/AudioEngine.ts';
     const { AudioEngine } = await import(path);
-    await AudioEngine.getInstance().startPerformanceRecording();
+    const engine = AudioEngine.getInstance();
+    await engine.startPerformanceRecording();
+    engine.rhythmEngine.start();
   });
-  await page.locator('[data-panel-control="rhythm-start"]').click();
   const readStatus = () => page.evaluate(async () => {
     const path = '/src/audio/AudioEngine.ts';
     return (await import(path)).AudioEngine.getInstance().getPerformanceRecordingStatus();
