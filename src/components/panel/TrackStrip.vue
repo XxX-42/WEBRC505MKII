@@ -186,14 +186,13 @@ const { colors: loopStatusColors } = useClassicPanelLoopStatusColors(() => props
 const audioStatusRevision = ref(0);
 const recPlayPointerFocus = ref(false);
 const CLEAR_FLASH_STEP_MS = 120;
-const CLEAR_FLASH_PHASES = 3;
 const clearFlashPhase = ref<number | null>(null);
-let clearFlashTimer: number | null = null;
+let clearFlashTimers: number[] = [];
 let clearFlashRequest: symbol | null = null;
 
 function cancelClearFlash(): void {
-  if (clearFlashTimer !== null) window.clearTimeout(clearFlashTimer);
-  clearFlashTimer = null;
+  for (const timer of clearFlashTimers) window.clearTimeout(timer);
+  clearFlashTimers = [];
   clearFlashRequest = null;
   clearFlashPhase.value = null;
 }
@@ -201,18 +200,12 @@ function cancelClearFlash(): void {
 function startClearFlash(request: symbol): void {
   cancelClearFlash();
   clearFlashRequest = request;
-  const startedAt = performance.now();
-  function advance(): void {
-    const elapsed = performance.now() - startedAt;
-    const phase = Math.floor(elapsed / CLEAR_FLASH_STEP_MS);
-    if (phase >= CLEAR_FLASH_PHASES) {
-      cancelClearFlash();
-      return;
-    }
-    clearFlashPhase.value = phase;
-    clearFlashTimer = window.setTimeout(advance, Math.ceil((phase + 1) * CLEAR_FLASH_STEP_MS - elapsed));
-  }
-  advance();
+  clearFlashPhase.value = 0;
+  clearFlashTimers = [
+    window.setTimeout(() => { clearFlashPhase.value = 1; }, CLEAR_FLASH_STEP_MS),
+    window.setTimeout(() => { clearFlashPhase.value = 2; }, CLEAR_FLASH_STEP_MS * 2),
+    window.setTimeout(cancelClearFlash, CLEAR_FLASH_STEP_MS * 3),
+  ];
 }
 const nativeLevelDisplay = computed(() => { audioStatusRevision.value; return audioEngine.getMode() === 'native'; });
 const controlOperationPending = ref(false);
