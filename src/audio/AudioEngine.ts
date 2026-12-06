@@ -14,6 +14,7 @@ import type { BrowserFxAlgorithm, BrowserFxParameters } from './fx/dsp/BrowserFx
 import type { NativeFxPath } from './nativeFxCatalog';
 import type { NativeStepSlicerParameters } from './nativeStepSlicerParameters';
 import type { BrowserRecoverySnapshot } from './BrowserRecoverySnapshot';
+import { unavailablePerformanceRecorderStatus } from './export/BrowserPerformanceRecorder';
 import { buildBrowserRecoveryCandidate } from './BrowserRecoveryCandidate';
 import { toBrowserPreampParameters, toNativePreampParameters, type PreampParameters } from './preampParameters';
 import { MidiInputController, type MidiInputState, type MidiNoteEvent } from './MidiInputController';
@@ -425,6 +426,7 @@ export class AudioEngine {
     // apparent failed transaction.
     this.runRecoveryPostCommitCleanup('old Browser UI subscription cleanup', () => oldBinding?.dispose());
     this.runRecoveryPostCommitCleanup('old Browser MIDI subscription cleanup', () => oldMidiUnsubscribe?.());
+    this.runRecoveryPostCommitCleanup('Browser performance take handoff', () => candidate.inheritPerformanceRecording(expectedOldEngine));
     try {
       // Once the candidate is published, the old context no longer needs its
       // render graph. Disposal preserves PCM/history references on the returned
@@ -635,6 +637,7 @@ export class AudioEngine {
     return this.nativeEngine.nativeTrackState(trackId);
   }
 
+  public getNativePitchStatus() { return this.currentMode === 'native' ? this.nativeEngine.getNativePitchStatus() : null; }
   public getNativeTrackPanStatus(trackId: number) { return this.currentMode === 'native' ? this.nativeEngine.getNativeTrackPanStatus(trackId) : null; }
   public isNativeTrackPanWritePending(): boolean { return this.currentMode === 'native' && this.nativeEngine.isNativeTrackPanWritePending(); }
   public hasPendingNativeTrackPanChanges(): boolean { return this.currentMode === 'native' && this.nativeEngine.hasPendingNativeTrackPanChanges(); }
@@ -959,6 +962,27 @@ export class AudioEngine {
       : { available: true, reason: '' };
   }
   public getMidiClockSyncMode(): BrowserMidiSyncMode { return this.currentMode === 'browser' ? this.browser.getMidiClockSyncMode() : 'off'; }
+  public getPerformanceRecordingStatus() {
+    if (this.currentMode !== 'browser') return unavailablePerformanceRecorderStatus('Performance recording is available in Browser audio.');
+    return this.browserEngine?.getPerformanceRecordingStatus()
+      ?? unavailablePerformanceRecorderStatus('Start Browser audio before recording the Master output.');
+  }
+
+  public async startPerformanceRecording(): Promise<void> {
+    if (this.currentMode !== 'browser') throw new Error('Performance recording is available in Browser audio.');
+    await this.browser.startPerformanceRecording();
+  }
+
+  public async stopPerformanceRecording(): Promise<void> {
+    if (this.currentMode !== 'browser') throw new Error('Performance recording is available in Browser audio.');
+    await this.browser.stopPerformanceRecording();
+  }
+
+  public async exportPerformanceWav(): Promise<Blob> {
+    if (this.currentMode !== 'browser') throw new Error('Performance recording is available in Browser audio.');
+    return this.browser.exportPerformanceWav();
+  }
+
   public setMidiClockSyncMode(mode: BrowserMidiSyncMode): void {
     if (this.currentMode === 'browser') this.browser.setMidiClockSyncMode(mode);
   }

@@ -23,6 +23,7 @@
     <AudioSettings v-if="audioMode === 'native'" v-model="showSettings" />
     <BrowserAudioSettings v-else v-model="showSettings" />
     <EnhancedTools v-if="showEnhanced" @close="showEnhanced = false" />
+    <SessionTools v-if="showSessionTools" @setup-input="$emit('setup-input')" @close="showSessionTools = false" />
   </aside>
 </template>
 
@@ -33,13 +34,16 @@ import AudioSettings from './AudioSettings.vue';
 import BrowserAudioSettings from './BrowserAudioSettings.vue';
 import LatencyTuner from './LatencyTuner.vue';
 import EnhancedTools from './EnhancedTools.vue';
+import SessionTools from './SessionTools.vue';
 import { useMonitoringControls } from '../composables/useMonitoringControls';
 import { useUiLanguage } from '../composables/useUiLanguage';
 
+defineEmits<{ 'setup-input': [] }>();
 const { t } = useUiLanguage();
 
 const engine = AudioEngine.getInstance();
 const showEnhanced = ref(false);
+const showSessionTools = ref(false);
 const showSettings = ref(false);
 const audioMode = ref(engine.getMode());
 const monitoring = useMonitoringControls(engine);
@@ -57,6 +61,7 @@ const thruAriaLabel = computed(() => monitoringPending.value
 let unsubscribeStatus: (() => void) | null = null;
 const AUDIO_SETTINGS_EVENT = 'rc505-open-audio-settings';
 const handleEnhancedRequested = () => { showEnhanced.value = true; };
+const handleSessionToolsRequested = () => { showSessionTools.value = true; };
 
 const openSettings = () => {
   window.dispatchEvent(new Event(AUDIO_SETTINGS_EVENT));
@@ -70,6 +75,7 @@ const handleSettingsRequested = () => {
 onMounted(() => {
   window.addEventListener(AUDIO_SETTINGS_EVENT, handleSettingsRequested);
   window.addEventListener('rc505-open-enhanced', handleEnhancedRequested);
+  window.addEventListener('rc505-open-session-tools', handleSessionToolsRequested);
   unsubscribeStatus = engine.onStatusChange((status) => {
     audioMode.value = status.mode;
   });
@@ -78,6 +84,7 @@ onMounted(() => {
 onUnmounted(() => {
   window.removeEventListener(AUDIO_SETTINGS_EVENT, handleSettingsRequested);
   window.removeEventListener('rc505-open-enhanced', handleEnhancedRequested);
+  window.removeEventListener('rc505-open-session-tools', handleSessionToolsRequested);
   unsubscribeStatus?.();
 });
 </script>

@@ -171,7 +171,11 @@ const retryAudio = () => {
 
 const toggleAudioMode = async () => {
   if (semanticMemory.state.busy) { actionError.value = 'Finish the pending Memory transaction before changing audio backend.'; return; }
-  if (engine.hasUnsavedLoops() && !await requestConfirmation('Switching audio mode reloads the app and discards the current unsaved loops. Continue?')) return;
+  const take = engine.getPerformanceRecordingStatus();
+  const unsavedPerformance = take.canStop || take.hasUnsavedTake || take.state === 'exporting';
+  if (unsavedPerformance) {
+    if (!await requestConfirmation('Switching audio mode discards unsaved audio, including the Master recording. Continue?')) return;
+  } else if (engine.hasUnsavedLoops() && !await requestConfirmation('Switching audio mode reloads the app and discards the current unsaved loops. Continue?')) return;
   const nextMode: AudioMode = audioMode.value === 'browser' ? 'native' : 'browser';
   AudioEngine.setPreferredMode(nextMode);
   const nextUrl = new URL(window.location.href);
@@ -252,7 +256,7 @@ onUnmounted(() => {
     </main>
 
     <div class="tool-dock" :class="{ 'tools-open': toolsOpen }">
-      <WebToolLayer />
+      <WebToolLayer @setup-input="retryAudio" />
     </div>
     <Teleport v-if="confirmation" :to="confirmationInLcd ? '#rc505-lcd-confirmations' : 'body'">
     <div class="confirmation-backdrop" :class="{ 'confirmation-in-lcd': confirmationInLcd }" @click.self="finishConfirmation(false)">

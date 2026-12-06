@@ -49,6 +49,7 @@
           <small id="quick-clear-help">{{ t('Double-click a track’s STOP button to clear only that track.') }}</small>
           <small v-if="quickClearError" class="status-error" role="alert">{{ t('Could not save QUICK CLEAR.') }}</small>
           <button class="status-action" type="button" @click="$emit('open-settings')">{{ t('AUDIO SETTINGS') }}</button>
+          <button class="status-action" type="button" @click="openSessionTools">{{ t('SESSION TOOLS') }}</button>
           <button class="status-action" type="button" @click="openEnhanced">{{ t('ENHANCED TOOLS') }}</button>
           <button class="status-action" type="button" @click="$emit('toggle-tools')">{{ t('MONITOR / DIAGNOSTICS') }}</button>
           <button v-if="audioModeLabel === 'NATIVE'" class="status-action" type="button" :disabled="initInFlight || memoryBusy" @click="$emit('restart-native')">{{ t('RESTART NATIVE / APPLY FX') }}</button>
@@ -78,6 +79,7 @@ function changeQuickClear(event: Event): void {
 function closeActionMenu(event: MouseEvent): void {
   if ((event.target as HTMLElement).closest('button')) (event.currentTarget as HTMLElement).closest('details')?.removeAttribute('open');
 }
+function openSessionTools(): void { window.dispatchEvent(new Event('rc505-open-session-tools')); }
 function openEnhanced(): void { window.dispatchEvent(new Event('rc505-open-enhanced')); }
 
 defineProps<{
