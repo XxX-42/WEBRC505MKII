@@ -68,6 +68,7 @@ let lastBlinkFrame: number | null = null;
 let blinkPhase = 0;
 let classicHighlights: CanvasGradient[] | null = null;
 let classicDiffuser: { color: string; paint: CanvasGradient } | null = null;
+let classicLightLayer: CanvasRenderingContext2D | null = null;
 
 const sampledState = ref<TrackState | null>(null);
 const currentState = computed(() => props.status === undefined ? sampledState.value : props.status);
@@ -87,8 +88,8 @@ const classicPattern = computed<ClassicPattern | undefined>(() => {
   switch (state) {
     case TrackState.STOPPED: return props.hasPhrase ? 'steady' : 'off';
     case TrackState.RECORDING:
-    case TrackState.REC_FINISHING:
-    case TrackState.OVERDUBBING: return 'tempo-blink';
+    case TrackState.REC_FINISHING: return 'tempo-blink';
+    case TrackState.OVERDUBBING:
     case TrackState.PLAYING: return 'measure-position';
     default: return 'off';
   }
@@ -313,6 +314,8 @@ const CLASSIC_EMITTER_ENDS = CLASSIC_EMITTER_CENTERS.map((center, index) => {
   return nextCenter === undefined ? CLASSIC_LENS_END : (center + nextCenter) / 2;
 });
 const CLASSIC_HIGHLIGHT_SPAN = 10;
+const CLASSIC_TAIL_CELLS = 0.7;
+const CLASSIC_TAIL_OPACITY = 0.8;
 const CLASSIC_SILVER_DETAILS = [
   { radius: 61.8, start: 175, end: 185, width: 2.5, color: '#a7aeb9' },
   { radius: 61.8, start: 188, end: 218, width: 2.1, color: '#959da9' },
@@ -345,8 +348,7 @@ function tintWithWhite(color: string, amount: number): string {
 
 function getClassicIllumination(now: number): number {
   const pattern = classicPattern.value;
-  const overdubbing = currentState.value === TrackState.OVERDUBBING;
-  if (pattern === 'tempo-blink' || overdubbing) {
+  if (pattern === 'tempo-blink') {
     const elapsed = Math.max(0, now - (lastBlinkFrame ?? now));
     lastBlinkFrame = now;
     blinkPhase = (blinkPhase + elapsed * RECORDING_INDICATOR_BPM / 60_000) % 1;
@@ -355,14 +357,12 @@ function getClassicIllumination(now: number): number {
     lastBlinkFrame = null;
     blinkPhase = 0;
   }
-  // Keep one visible lamp as a capture cue even when the meter is silent.
-  const captureCue = overdubbing ? 1 / CLASSIC_EMITTER_CENTERS.length : 0;
   switch (pattern) {
     case 'steady':
     case 'tempo-blink': return 1;
     case 'measure-position':
-    case 'loop-position': return Math.max(currentProgress.value ?? 0, captureCue);
-    case 'level': return Math.max(currentLevel.value ?? 0, captureCue);
+    case 'loop-position': return currentProgress.value ?? 0;
+    case 'level': return currentLevel.value ?? 0;
     default: return 0;
   }
 }
@@ -376,7 +376,9 @@ const drawClassicIndicator = (cx: number, cy: number, now: number) => {
   // joins adjacent lit emitters without introducing dark seams between them.
   const litCount = Math.ceil(getClassicIllumination(now) * CLASSIC_EMITTER_CENTERS.length);
   const end = CLASSIC_EMITTER_ENDS[litCount - 1] ?? CLASSIC_LENS_START;
-  const frame = `${color}:${litCount}`;
+  const fades = classicPattern.value === 'measure-position'
+    || classicPattern.value === 'loop-position' || classicPattern.value === 'level';
+  const frame = `${color}:${litCount}:${fades}`;
   if (frame === lastClassicFrame) return;
   lastClassicFrame = frame;
 
@@ -389,7 +391,15 @@ const drawClassicIndicator = (cx: number, cy: number, now: number) => {
   if (end <= CLASSIC_LENS_START) return;
 
   // The arc is a single lit diffuser. Soft highlights fade into its color.
-  const context = ctx;
+  if (!classicLightLayer) {
+    const layer = document.createElement('canvas');
+    layer.width = cx * 2;
+    layer.height = cy * 2;
+    classicLightLayer = layer.getContext('2d');
+  }
+  const context = classicLightLayer;
+  if (!context) return;
+  context.clearRect(0, 0, cx * 2, cy * 2);
   if (classicDiffuser?.color !== color) {
     const halfWidth = 5.5;
     const paint = context.createRadialGradient(cx, cy, CLASSIC_LENS_RADIUS - halfWidth, cx, cy, CLASSIC_LENS_RADIUS + halfWidth);
@@ -420,6 +430,25 @@ const drawClassicIndicator = (cx: number, cy: number, now: number) => {
     const stop = Math.min(center + CLASSIC_HIGHLIGHT_SPAN, end);
     strokeClassicArc(context, cx, cy, CLASSIC_LENS_RADIUS, start, stop, 8, classicHighlights[index]!);
   }
+  if (fades && typeof context.createConicGradient === 'function') {
+    const span = end - CLASSIC_LENS_START;
+    const lastCellStart = CLASSIC_EMITTER_ENDS[litCount - 2] ?? CLASSIC_LENS_START;
+    const tail = (end - lastCellStart) * CLASSIC_TAIL_CELLS;
+    const mask = context.createConicGradient(radians(CLASSIC_LENS_START), cx, cy);
+    mask.addColorStop(0, '#fff');
+    mask.addColorStop((span - tail) / 360, '#fff');
+    // Blend into the dimmer tail without a visible step at its leading edge.
+    mask.addColorStop((span - tail * 0.9) / 360, `rgb(255 255 255 / ${CLASSIC_TAIL_OPACITY})`);
+    mask.addColorStop((span - tail * 0.45) / 360, `rgb(255 255 255 / ${CLASSIC_TAIL_OPACITY / 2})`);
+    mask.addColorStop(span / 360, '#ffffff00');
+    mask.addColorStop(1, '#ffffff00');
+    context.save();
+    context.globalCompositeOperation = 'destination-in';
+    context.fillStyle = mask;
+    context.fillRect(0, 0, cx * 2, cy * 2);
+    context.restore();
+  }
+  ctx.drawImage(context.canvas, 0, 0);
 };
 
 const drawExplicitIndicator = (cx: number, cy: number, radius: number) => {

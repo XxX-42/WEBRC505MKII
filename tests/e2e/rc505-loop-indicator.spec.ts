@@ -200,3 +200,23 @@ test('SETUP previews all five REC/PLAY colors locally, restores saved colors at 
   await expect(field('rec')).toHaveAttribute('aria-valuetext', 'AMBER');
   expect(await readStored()).toEqual({ ...saved, rec: 'yellow' });
 });
+
+test('Classic keeps overdub on the playback arc and uses a red stopped lamp', async ({ page }) => {
+  await page.setViewportSize({ width: 1920, height: 1080 });
+  await page.goto('/?audio=browser&ui=classic');
+  const strip = page.locator('[data-track-id="1"]');
+  const rec = strip.locator('[data-panel-control="record-play"]');
+  const ring = strip.locator('.loop-halo-container');
+  await expect(strip.locator('.fader-input')).toHaveValue('200');
+  await rec.click();
+  await expect(ring).toHaveAttribute('data-indicator-pattern', 'tempo-blink');
+  await rec.click();
+  await expect(ring).toHaveAttribute('data-indicator-pattern', 'measure-position');
+  await rec.click();
+  await expect(rec).toHaveAttribute('data-led-color', 'yellow');
+  await expect(ring).toHaveAttribute('data-indicator-pattern', 'measure-position');
+  await expectMovingArc(ring);
+  await strip.locator('.stop-disc').click();
+  await expect(rec).toHaveAttribute('data-led-color', 'red');
+  await expect(ring).toHaveAttribute('data-indicator-pattern', 'steady');
+});
