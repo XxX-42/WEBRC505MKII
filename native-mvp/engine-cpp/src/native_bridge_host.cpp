@@ -12,10 +12,13 @@
 
 #include <cmath>
 #include <algorithm>
+#include <array>
 #include <cctype>
 #include <charconv>
+#include <chrono>
 #include <iostream>
 #include <limits>
+#include <thread>
 
 #include "httplib.h"
 #include "nlohmann/json.hpp"
@@ -472,6 +475,40 @@ bool readUnsignedJsonInteger(const json& value, std::uint64_t maximum, std::uint
     return result <= maximum;
 }
 
+std::optional<AsioLoopbackConfig> readAsioConfig(const httplib::Request& request, httplib::Response& response) {
+    AsioLoopbackConfig config;
+    try {
+        const auto body = json::parse(request.body);
+        config.deviceName = body.value("deviceName", std::string{});
+        if (config.deviceName.empty()) {
+            response.status = 400;
+            writeError(response, "'deviceName' must specify an ASIO device.");
+            return std::nullopt;
+        }
+        const auto readOption = [&body](const char* key, unsigned int maximum, unsigned int& value, bool allowZero = false) {
+            const auto field = body.find(key);
+            if (field == body.end()) return true;
+            std::uint64_t parsed = 0U;
+            if (!readUnsignedJsonInteger(*field, maximum, parsed) || (!allowZero && parsed == 0U)) return false;
+            value = static_cast<unsigned int>(parsed);
+            return true;
+        };
+        if (!readOption("inputChannel", 65535U, config.inputChannel) ||
+            !readOption("outputChannel", 65535U, config.outputChannel) ||
+            !readOption("sampleRate", LooperCore::kMaximumSampleRate, config.sampleRate) ||
+            !readOption("bufferFrames", 8192U, config.bufferFrames, true)) {
+            response.status = 400;
+            writeError(response, "Channels and sample rate must be positive integers. Buffer size must be between 0 and 8192 frames.");
+            return std::nullopt;
+        }
+    } catch (const json::exception& error) {
+        response.status = 400;
+        writeError(response, error.what());
+        return std::nullopt;
+    }
+    return config;
+}
+
 bool isAllowedUiOrigin(const std::string& origin) {
     // The bridge is an unauthenticated loopback control API. Only the exact
     // local Vite dev/preview origins used by the project are allowed to issue
@@ -653,6 +690,124 @@ int main() {
 
     server.Get("/v1/status", [&engine](const httplib::Request&, httplib::Response& response) {
         writeJson(response, statusToJson(engine.getStatus()));
+    });
+
+    server.Get("/v1/asio/loopback/devices", [&engine](const httplib::Request&, httplib::Response& response) {
+        try {
+            std::vector<DeviceDescriptor> devices;
+            std::string error;
+            if (!engine.getAsioLoopbackDevices(devices, error)) {
+                response.status = 409;
+                writeError(response, error);
+                return;
+            }
+            auto list = json::array();
+            for (const auto& device : devices) {
+                list.push_back({
+                    {"name", device.name},
+                    {"sampleRates", device.sampleRates},
+                    {"inputChannels", device.maxInputChannels},
+                    {"outputChannels", device.maxOutputChannels},
+                });
+            }
+            writeJson(response, json{{"ok", true}, {"devices", std::move(list)}});
+        } catch (const std::exception& error) {
+            response.status = 500;
+            writeError(response, error.what());
+        }
+    });
+
+    server.Post("/v1/asio/loopback", [&engine](const httplib::Request& request, httplib::Response& response) {
+        const auto config = readAsioConfig(request, response);
+        if (!config) return;
+
+        try {
+            AsioLoopbackResult result;
+            std::string error;
+            if (!engine.measureAsioLoopback(*config, result, error)) {
+                response.status = 409;
+                writeError(response, error);
+                return;
+            }
+            writeJson(response, json{
+                {"ok", true},
+                {"latencyMs", static_cast<double>(result.latencyFrames) * 1000.0 / result.sampleRate},
+                {"sampleRate", result.sampleRate},
+                {"bufferFrames", result.bufferFrames},
+            });
+        } catch (const std::exception& error) {
+            response.status = 500;
+            writeError(response, error.what());
+        }
+    });
+
+    server.Post("/v1/asio/rc505/settings", [&engine](const httplib::Request&, httplib::Response& response) {
+        try {
+            std::string error;
+            if (!engine.showRc505DriverSettings(error)) {
+                response.status = 409;
+                writeError(response, error);
+                return;
+            }
+            writeJson(response, json{{"ok", true}});
+        } catch (const std::exception& error) {
+            response.status = 500;
+            writeError(response, error.what());
+        }
+    });
+
+    server.Post("/v1/asio/monitor", [&engine](const httplib::Request& request, httplib::Response& response) {
+        const auto config = readAsioConfig(request, response);
+        if (!config) return;
+
+        try {
+            std::string error;
+            const auto monitor = engine.openAsioInputMonitor(*config, error);
+            if (!monitor) {
+                response.status = 409;
+                writeError(response, error);
+                return;
+            }
+
+            response.set_header("Cache-Control", "no-store");
+            response.set_chunked_content_provider("application/x-ndjson",
+                [monitor, lastFrames = std::uint64_t{0}, lastActivity = std::chrono::steady_clock::now()]
+                (std::size_t offset, httplib::DataSink& sink) mutable {
+                    if (offset != 0U) std::this_thread::sleep_for(std::chrono::milliseconds(40));
+                    if (!sink.is_writable()) return false;
+
+                    const auto frames = monitor->forwardedFrames();
+                    const auto now = std::chrono::steady_clock::now();
+                    if (frames != lastFrames) {
+                        lastFrames = frames;
+                        lastActivity = now;
+                    } else if (now - lastActivity > std::chrono::seconds(2)) {
+                        sink.done();
+                        return true;
+                    }
+
+                    json status{{"forwardedFrames", frames}};
+                    const auto latency = monitor->nativeLatencyMs();
+                    status["nativeLatencyMs"] = latency ? json(*latency) : json(nullptr);
+                    if (offset == 0U) {
+                        status["outputDevice"] = monitor->outputDevice();
+                        status["sampleRate"] = monitor->sampleRate();
+                        status["inputBufferFrames"] = monitor->inputBufferFrames();
+                        status["outputBufferFrames"] = monitor->outputBufferFrames();
+                        if (const auto& range = monitor->inputBufferRange()) {
+                            status["inputBufferRange"] = {
+                                {"minimum", range->minimum}, {"maximum", range->maximum},
+                                {"preferred", range->preferred}, {"granularity", range->granularity},
+                            };
+                        }
+                    }
+                    const auto line = status.dump() + '\n';
+                    return sink.write(line.data(), line.size());
+                });
+        } catch (const std::exception& error) {
+            response.status = 500;
+            writeError(response, error.what());
+        }
     });
 
     server.Get("/v1/export/loop-snapshot", [&engine](const httplib::Request& request, httplib::Response& response) {

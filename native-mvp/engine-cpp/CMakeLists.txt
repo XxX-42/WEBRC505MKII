@@ -813,15 +813,24 @@ if(ENABLE_ASIO)
     message(FATAL_ERROR "ENABLE_ASIO requires ASIOSDK_DIR.")
   endif()
 
-  file(GLOB ASIO_COMMON_SOURCES "${ASIOSDK_DIR}/common/*.cpp")
-  file(GLOB ASIO_HOST_SOURCES "${ASIOSDK_DIR}/host/*.cpp")
-
-  if(NOT ASIO_COMMON_SOURCES OR NOT ASIO_HOST_SOURCES)
-    message(FATAL_ERROR "ASIOSDK_DIR is missing ASIO SDK source files.")
+  if(NOT EXISTS "${ASIOSDK_DIR}/host/pc/asiolist.cpp" OR
+     NOT EXISTS "${ASIOSDK_DIR}/common/asio.cpp" OR
+     NOT EXISTS "${ASIOSDK_DIR}/host/asiodrivers.cpp")
+    message(FATAL_ERROR "ASIOSDK_DIR must point to the Windows ASIO SDK root.")
   endif()
 
-  target_sources(rtaudio PRIVATE ${ASIO_COMMON_SOURCES} ${ASIO_HOST_SOURCES})
-  target_include_directories(rtaudio PUBLIC "${ASIOSDK_DIR}/common" "${ASIOSDK_DIR}/host")
+  # RtAudio owns its driver list and leaves the SDK's optional global list null.
+  # Apply the same ASIOExit guard as RtAudio's bundled ASIO wrapper.
+  file(READ "${ASIOSDK_DIR}/common/asio.cpp" ASIO_WRAPPER)
+  string(REPLACE "asioDrivers->removeCurrentDriver();"
+    "if (asioDrivers) asioDrivers->removeCurrentDriver();" ASIO_WRAPPER "${ASIO_WRAPPER}")
+  set(ASIO_WRAPPER_PATH "${CMAKE_CURRENT_BINARY_DIR}/asio_rtaudio_wrapper.cpp")
+  file(CONFIGURE OUTPUT "${ASIO_WRAPPER_PATH}" CONTENT "${ASIO_WRAPPER}" @ONLY)
+  target_sources(rtaudio PRIVATE "${ASIO_WRAPPER_PATH}"
+    "${ASIOSDK_DIR}/host/asiodrivers.cpp" "${ASIOSDK_DIR}/host/pc/asiolist.cpp")
+  target_include_directories(rtaudio BEFORE PRIVATE
+    "${ASIOSDK_DIR}/common" "${ASIOSDK_DIR}/host" "${ASIOSDK_DIR}/host/pc")
+  target_compile_definitions(rtaudio PRIVATE __WINDOWS_ASIO__)
   target_compile_definitions(rtaudio PUBLIC RTAUDIO_API_ASIO)
 endif()
 
@@ -866,11 +875,29 @@ add_library(native_audio_core STATIC
 )
 target_include_directories(native_audio_core PUBLIC include third_party/signalsmith/include)
 target_link_libraries(native_audio_core PUBLIC rtaudio nlohmann_json::nlohmann_json)
+if(ENABLE_ASIO)
+  target_include_directories(native_audio_core PRIVATE "${ASIOSDK_DIR}/common")
+  target_link_libraries(native_audio_core PRIVATE shell32)
+endif()
 enable_rubberband_hq(native_audio_core)
 
 add_executable(native_bridge_host src/native_bridge_host.cpp)
 target_link_libraries(native_bridge_host PRIVATE native_audio_core httplib::httplib nlohmann_json::nlohmann_json)
 copy_native_notices_next_to(native_bridge_host)
+if(ENABLE_ASIO AND EXISTS "${ASIOSDK_DIR}/LICENSE.txt")
+  add_custom_command(TARGET native_bridge_host POST_BUILD
+    COMMAND ${CMAKE_COMMAND} -E make_directory "$<TARGET_FILE_DIR:native_bridge_host>/THIRD_PARTY/steinberg-asio"
+    COMMAND ${CMAKE_COMMAND} -E copy "${ASIOSDK_DIR}/LICENSE.txt"
+      "$<TARGET_FILE_DIR:native_bridge_host>/THIRD_PARTY/steinberg-asio/LICENSE.txt"
+    VERBATIM
+  )
+endif()
+if(ENABLE_ASIO)
+  add_executable(asio_loopback_probe_tests tests/asio_loopback_probe_tests.cpp)
+  target_include_directories(asio_loopback_probe_tests PRIVATE src)
+  enable_strict_warnings(asio_loopback_probe_tests)
+  add_test(NAME asio_loopback_probe_tests COMMAND asio_loopback_probe_tests)
+endif()
 if(WIN32)
   target_link_libraries(native_bridge_host PRIVATE ws2_32)
 endif()

@@ -35,6 +35,34 @@ and rejects POST requests whose `Origin` is absent or outside that allowlist.
 Serve the UI on one of these loopback origins; the bridge is not exposed to a
 LAN interface or arbitrary remote web pages.
 
+## ASIO Round-Trip Test
+
+Build the host with `-DENABLE_ASIO=ON` and
+`-DASIOSDK_DIR=<extracted ASIOSDK directory>`. The Windows build was verified
+with Steinberg ASIO SDK 2.3.4. Start that host, then run
+`npm --prefix webaudiotest run build` and
+`npm --prefix webaudiotest run preview -- --host 127.0.0.1 --port 4173 --strictPort`.
+
+Connect the selected ASIO output to the selected ASIO input and start the
+test in the browser. The result displays the signal's round-trip delay in
+milliseconds using the actual stream sample rate. The host returns an error
+when the return signal is absent or an active Native ASIO stream is using
+the driver.
+
+The monitor button routes the selected ASIO input to the Realtek WASAPI
+playback device in the Native host. The browser holds the control
+connection while monitoring. The displayed one-way software latency is a
+smoothed measurement from the ASIO input callback to the WASAPI output
+callback using the same monotonic clock. Stop monitoring before starting
+a round-trip measurement.
+
+Changing the requested ASIO buffer while monitoring reopens the stream
+and refreshes the actual frame count. Once monitoring begins, the selector
+uses the buffer range advertised by the active ASIO driver.
+When the RC-505mk2 exposes only its current size, use its driver settings
+button. The page pauses monitoring while the BOSS window is open and
+reopens the stream with the driver default after the window closes.
+
 ## Frontend
 
 ```powershell

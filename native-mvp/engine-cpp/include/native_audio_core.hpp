@@ -9,6 +9,7 @@
 
 #include <array>
 #include <atomic>
+#include <chrono>
 #include <cstdint>
 #include <limits>
 #include <map>
@@ -58,6 +59,20 @@ struct EngineConfig {
     unsigned int bufferFrames = 128;
     bool monitoringEnabled = false;
     std::uint64_t nativeLooperStorageBudgetBytes = LooperCore::kDefaultAggregateLoopStorageBudgetBytes;
+};
+
+struct AsioLoopbackConfig {
+    std::string deviceName;
+    unsigned int inputChannel = 1U;
+    unsigned int outputChannel = 1U;
+    unsigned int sampleRate = 48000U;
+    unsigned int bufferFrames = 64U;
+};
+
+struct AsioLoopbackResult {
+    std::size_t latencyFrames = 0U;
+    unsigned int sampleRate = 0U;
+    unsigned int bufferFrames = 0U;
 };
 
 struct EngineStatus {
@@ -337,12 +352,70 @@ private:
     std::atomic<std::size_t> writeIndex_{0};
 };
 
+struct AsioBufferRange {
+    unsigned int minimum = 0;
+    unsigned int maximum = 0;
+    unsigned int preferred = 0;
+    int granularity = 0;
+};
+
+class AsioInputMonitor {
+public:
+    [[nodiscard]] unsigned int sampleRate() const noexcept { return sampleRate_; }
+    [[nodiscard]] unsigned int inputBufferFrames() const noexcept { return inputBufferFrames_; }
+    [[nodiscard]] const std::optional<AsioBufferRange>& inputBufferRange() const noexcept { return inputBufferRange_; }
+    [[nodiscard]] unsigned int outputBufferFrames() const noexcept { return outputBufferFrames_; }
+    [[nodiscard]] const std::string& outputDevice() const noexcept { return outputDevice_; }
+    [[nodiscard]] std::uint64_t forwardedFrames() const noexcept {
+        return forwardedFrames_.load(std::memory_order_relaxed);
+    }
+    [[nodiscard]] std::optional<double> nativeLatencyMs() const noexcept {
+        const auto latency = latencyNs_.load(std::memory_order_relaxed);
+        if (latency < 0) return std::nullopt;
+        return static_cast<double>(latency) / 1000000.0;
+    }
+
+private:
+    friend class NativeAudioCore;
+    struct CapturedSample {
+        float value = 0.0f;
+        std::chrono::steady_clock::time_point receivedAt{};
+    };
+    explicit AsioInputMonitor(std::unique_lock<std::mutex> driverLock);
+    static int capture(void* output, void* input, unsigned int frames, double time,
+                       RtAudioStreamStatus status, void* context) noexcept;
+    static int render(void* output, void* input, unsigned int frames, double time,
+                      RtAudioStreamStatus status, void* context) noexcept;
+
+    std::unique_lock<std::mutex> driverLock_;
+    SpscRingQueue<CapturedSample, 16384> samples_;
+    unsigned int sampleRate_ = 0;
+    unsigned int inputBufferFrames_ = 0;
+    std::optional<AsioBufferRange> inputBufferRange_;
+    unsigned int outputBufferFrames_ = 0;
+    unsigned int outputChannels_ = 0;
+    std::string outputDevice_;
+    std::atomic<std::uint64_t> forwardedFrames_{0};
+    std::atomic<std::int64_t> latencyNs_{-1};
+    bool renderPrimed_ = false;
+    CapturedSample currentSample_;
+    CapturedSample nextSample_;
+    double phase_ = 0.0;
+    // Close both streams before destroying the FIFO or releasing the ASIO driver.
+    std::unique_ptr<RtAudio> inputStream_;
+    std::unique_ptr<RtAudio> outputStream_;
+};
+
 class NativeAudioCore {
 public:
     NativeAudioCore();
     ~NativeAudioCore();
 
     DeviceCatalog getDeviceCatalog() const;
+    bool getAsioLoopbackDevices(std::vector<DeviceDescriptor>& devices, std::string& error);
+    bool measureAsioLoopback(const AsioLoopbackConfig& config, AsioLoopbackResult& result, std::string& error);
+    std::shared_ptr<AsioInputMonitor> openAsioInputMonitor(const AsioLoopbackConfig& config, std::string& error);
+    bool showRc505DriverSettings(std::string& error);
     std::optional<EngineConfig> getCurrentConfig() const;
     EngineStatus getStatus() const;
 
@@ -553,6 +626,7 @@ private:
     );
 
     mutable std::mutex controlMutex_;
+    std::mutex asioMonitorMutex_;
     std::mutex loopSnapshotMutex_;
     mutable std::string lastError_;
     std::unique_ptr<RtAudio> audio_;

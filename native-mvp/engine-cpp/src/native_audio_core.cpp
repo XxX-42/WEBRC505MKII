@@ -1,5 +1,15 @@
 #include "native_audio_core.hpp"
 #include "native_hrm_auto_processor.hpp"
+#ifdef RTAUDIO_API_ASIO
+#include "asio_loopback_probe.hpp"
+#include "asiosys.h"
+#include "asio.h"
+#define WIN32_LEAN_AND_MEAN
+#define NOMINMAX
+#include <windows.h>
+#include <shlobj.h>
+#include <filesystem>
+#endif
 
 #include <algorithm>
 #include <chrono>
@@ -30,6 +40,49 @@ bool parseDeviceId(const std::string& raw, unsigned int& outDeviceId) {
         return false;
     }
 }
+
+#ifdef RTAUDIO_API_ASIO
+RtAudio::DeviceInfo findAsioDevice(RtAudio& audio, const std::string& name) {
+    for (const auto id : audio.getDeviceIds()) {
+        auto info = audio.getDeviceInfo(id);
+        if (info.name == name) return info;
+    }
+    return {};
+}
+
+std::optional<AsioBufferRange> readAsioBufferRange() {
+    long minimum = 0;
+    long maximum = 0;
+    long preferred = 0;
+    long granularity = 0;
+    if (ASIOGetBufferSize(&minimum, &maximum, &preferred, &granularity) != ASE_OK ||
+        minimum <= 0 || maximum < minimum || preferred < minimum || preferred > maximum || granularity < -1) {
+        return std::nullopt;
+    }
+    return AsioBufferRange{
+        static_cast<unsigned int>(minimum), static_cast<unsigned int>(maximum),
+        static_cast<unsigned int>(preferred), static_cast<int>(granularity)
+    };
+}
+
+RtAudio::DeviceInfo findRealtekOutput(RtAudio& audio, std::string& error) {
+    const auto ids = audio.getDeviceIds();
+    const auto defaultId = audio.getDefaultOutputDevice();
+    RtAudio::DeviceInfo candidate;
+    unsigned int matches = 0U;
+    for (const auto id : ids) {
+        auto info = audio.getDeviceInfo(id);
+        if (info.outputChannels == 0U || info.name.find("Realtek") == std::string::npos) continue;
+        if (id == defaultId) return info;
+        candidate = std::move(info);
+        ++matches;
+    }
+    if (matches == 1U) return candidate;
+    error = matches == 0U ? "No Realtek WASAPI playback device is available."
+        : "Multiple Realtek playback devices are available. Set the intended Realtek output as the Windows default.";
+    return {};
+}
+#endif
 
 } // namespace
 
@@ -70,6 +123,321 @@ NativeAudioCore::~NativeAudioCore() {
 DeviceCatalog NativeAudioCore::getDeviceCatalog() const {
     std::lock_guard<std::mutex> lock(controlMutex_);
     return deviceCatalog_;
+}
+
+AsioInputMonitor::AsioInputMonitor(std::unique_lock<std::mutex> driverLock)
+    : driverLock_(std::move(driverLock)) {}
+
+int AsioInputMonitor::capture(void*, void* input, unsigned int frames, double,
+                              RtAudioStreamStatus, void* context) noexcept {
+    if (!input) return 0;
+    auto& monitor = *static_cast<AsioInputMonitor*>(context);
+    const auto* samples = static_cast<const float*>(input);
+    const auto receivedAt = std::chrono::steady_clock::now();
+    for (unsigned int frame = 0; frame < frames; ++frame) {
+        if (!monitor.samples_.push({samples[frame], receivedAt})) break;
+    }
+    return 0;
+}
+
+int AsioInputMonitor::render(void* output, void*, unsigned int frames, double,
+                             RtAudioStreamStatus, void* context) noexcept {
+    if (!output) return 0;
+    auto& monitor = *static_cast<AsioInputMonitor*>(context);
+    auto* destination = static_cast<float*>(output);
+    const auto channels = monitor.outputChannels_;
+    std::fill_n(destination, static_cast<std::size_t>(frames) * channels, 0.0f);
+
+    const auto target = static_cast<std::size_t>(monitor.inputBufferFrames_) + frames;
+    auto buffered = monitor.samples_.size();
+    if (buffered > 3U * target) {
+        CapturedSample discarded;
+        while (buffered > target && monitor.samples_.pop(discarded)) --buffered;
+        monitor.renderPrimed_ = false;
+        monitor.latencyNs_.store(-1, std::memory_order_relaxed);
+    }
+    if (!monitor.renderPrimed_) {
+        if (buffered < target || !monitor.samples_.pop(monitor.currentSample_) ||
+            !monitor.samples_.pop(monitor.nextSample_)) {
+            monitor.latencyNs_.store(-1, std::memory_order_relaxed);
+            return 0;
+        }
+        monitor.phase_ = 0.0;
+        monitor.renderPrimed_ = true;
+    }
+
+    // The ASIO and Realtek devices use different clocks. Keep the small FIFO
+    // centered with a slight rate adjustment as their clocks drift apart.
+    const double fillError = (static_cast<double>(buffered) - static_cast<double>(target)) /
+        static_cast<double>(target);
+    const double step = 1.0 + std::clamp(fillError * 0.01, -0.003, 0.003);
+    constexpr float monitorGain = 0.15f;
+    using Nanoseconds = std::chrono::nanoseconds;
+    const auto renderStarted = std::chrono::steady_clock::now();
+    Nanoseconds accumulatedAge{};
+    unsigned int forwarded = 0U;
+    for (; forwarded < frames && monitor.renderPrimed_; ++forwarded) {
+        const float sample = monitor.currentSample_.value +
+            (monitor.nextSample_.value - monitor.currentSample_.value) * static_cast<float>(monitor.phase_);
+        const float level = std::isfinite(sample) ? std::clamp(sample, -1.0f, 1.0f) * monitorGain : 0.0f;
+        std::fill_n(destination + static_cast<std::size_t>(forwarded) * channels, channels, level);
+        accumulatedAge += std::chrono::duration_cast<Nanoseconds>(renderStarted - monitor.currentSample_.receivedAt);
+
+        monitor.phase_ += step;
+        while (monitor.phase_ >= 1.0) {
+            monitor.phase_ -= 1.0;
+            monitor.currentSample_ = monitor.nextSample_;
+            if (!monitor.samples_.pop(monitor.nextSample_)) {
+                monitor.renderPrimed_ = false;
+                break;
+            }
+        }
+    }
+    if (forwarded > 0U) {
+        // Timestamp the completed WASAPI callback buffer on the same clock as capture.
+        const auto renderTime = std::chrono::duration_cast<Nanoseconds>(std::chrono::steady_clock::now() - renderStarted);
+        const auto blockLatency = (accumulatedAge / forwarded + renderTime).count();
+        const auto previous = monitor.latencyNs_.load(std::memory_order_relaxed);
+        const auto windowFrames = std::max(monitor.sampleRate_ / 5U, forwarded);
+        const auto smoothed = previous < 0 ? blockLatency :
+            previous + (blockLatency - previous) * forwarded / windowFrames;
+        monitor.latencyNs_.store(smoothed, std::memory_order_relaxed);
+    }
+    monitor.forwardedFrames_.fetch_add(forwarded, std::memory_order_relaxed);
+    return 0;
+}
+
+bool NativeAudioCore::getAsioLoopbackDevices(std::vector<DeviceDescriptor>& devices, std::string& error) {
+    devices.clear();
+#ifndef RTAUDIO_API_ASIO
+    error = "This Native bridge was built without ASIO support.";
+    return false;
+#else
+    std::unique_lock<std::mutex> lock(controlMutex_, std::try_to_lock);
+    std::unique_lock<std::mutex> monitorLock(asioMonitorMutex_, std::try_to_lock);
+    if (!lock.owns_lock() || !monitorLock.owns_lock() || (currentConfig_ && currentConfig_->backend == Backend::Asio &&
+                             engineRunning_.load(std::memory_order_acquire))) {
+        error = "ASIO is busy. Stop monitoring or the Native ASIO engine, or wait for the current test.";
+        return false;
+    }
+
+    RtAudio audio(RtAudio::WINDOWS_ASIO);
+    for (const auto id : audio.getDeviceIds()) {
+        const auto info = audio.getDeviceInfo(id);
+        if (info.inputChannels == 0U || info.outputChannels == 0U || info.sampleRates.empty()) continue;
+        devices.push_back({
+            makeDeviceId("ASIO", id), info.name, info.sampleRates, false, info.inputChannels, info.outputChannels
+        });
+    }
+    return true;
+#endif
+}
+
+bool NativeAudioCore::measureAsioLoopback(
+    const AsioLoopbackConfig& config, AsioLoopbackResult& result, std::string& error
+) {
+    result = {};
+#ifndef RTAUDIO_API_ASIO
+    (void)config;
+    error = "This Native bridge was built without ASIO support.";
+    return false;
+#else
+    std::unique_lock<std::mutex> lock(controlMutex_, std::try_to_lock);
+    std::unique_lock<std::mutex> monitorLock(asioMonitorMutex_, std::try_to_lock);
+    if (!lock.owns_lock() || !monitorLock.owns_lock() || (currentConfig_ && currentConfig_->backend == Backend::Asio &&
+                             engineRunning_.load(std::memory_order_acquire))) {
+        error = "ASIO is busy. Stop monitoring or the Native ASIO engine, or wait for the current test.";
+        return false;
+    }
+
+    // Declare the probe first so its capture buffers outlive the audio stream.
+    std::optional<AsioLoopbackProbe> probe;
+    RtAudio audio(RtAudio::WINDOWS_ASIO);
+    const auto device = findAsioDevice(audio, config.deviceName);
+    if (device.inputChannels == 0U || device.outputChannels == 0U) {
+        error = "The selected ASIO device is unavailable or has no input/output pair.";
+        return false;
+    }
+    if (config.inputChannel == 0U || config.inputChannel > device.inputChannels ||
+        config.outputChannel == 0U || config.outputChannel > device.outputChannels) {
+        error = "The selected channel is outside the ASIO device's range.";
+        return false;
+    }
+    if (config.sampleRate == 0U || config.sampleRate > LooperCore::kMaximumSampleRate ||
+        std::find(device.sampleRates.begin(), device.sampleRates.end(), config.sampleRate) == device.sampleRates.end()) {
+        error = "The selected ASIO device does not support that sample rate.";
+        return false;
+    }
+
+    RtAudio::StreamParameters input{device.ID, 1U, config.inputChannel - 1U};
+    RtAudio::StreamParameters output{device.ID, 1U, config.outputChannel - 1U};
+    const auto callback = [](void* outputBuffer, void* inputBuffer, unsigned int frames, double,
+                             RtAudioStreamStatus status, void* data) -> int {
+        auto& capture = *static_cast<std::optional<AsioLoopbackProbe>*>(data);
+        capture->process(static_cast<float*>(outputBuffer), static_cast<const float*>(inputBuffer), frames, status != 0U);
+        return 0;
+    };
+
+    unsigned int bufferFrames = config.bufferFrames;
+    if (audio.openStream(&output, &input, RTAUDIO_FLOAT32, config.sampleRate, &bufferFrames,
+                         callback, &probe) != RTAUDIO_NO_ERROR) {
+        error = "Unable to open the ASIO stream. " + audio.getErrorText();
+        return false;
+    }
+    const auto sampleRate = audio.getStreamSampleRate();
+    if (sampleRate == 0U || sampleRate > LooperCore::kMaximumSampleRate || bufferFrames == 0U) {
+        error = "The ASIO driver returned an invalid sample rate or buffer size.";
+        return false;
+    }
+    probe.emplace(sampleRate, bufferFrames);
+    if (audio.startStream() != RTAUDIO_NO_ERROR) {
+        error = "Unable to start the ASIO stream. " + audio.getErrorText();
+        return false;
+    }
+
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(3);
+    while (!probe->finished() && audio.isStreamRunning() && std::chrono::steady_clock::now() < deadline) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
+    if (audio.isStreamOpen()) audio.closeStream();
+    if (!probe->finished() || probe->failed()) {
+        error = "ASIO capture stopped, timed out, or dropped samples. Try again or select a larger buffer.";
+        return false;
+    }
+    const auto latency = probe->delayFrames();
+    if (!latency) {
+        error = "No matching loopback signal was found. Check the output-to-input connection and channel selection.";
+        return false;
+    }
+    result = {*latency, sampleRate, bufferFrames};
+    return true;
+#endif
+}
+
+std::shared_ptr<AsioInputMonitor> NativeAudioCore::openAsioInputMonitor(
+    const AsioLoopbackConfig& config, std::string& error
+) {
+#ifndef RTAUDIO_API_ASIO
+    (void)config;
+    error = "This Native bridge was built without ASIO support.";
+    return {};
+#else
+    std::unique_lock<std::mutex> lock(controlMutex_, std::try_to_lock);
+    std::unique_lock<std::mutex> driverLock(asioMonitorMutex_, std::try_to_lock);
+    if (!lock.owns_lock() || !driverLock.owns_lock() || (currentConfig_ && currentConfig_->backend == Backend::Asio &&
+                             engineRunning_.load(std::memory_order_acquire))) {
+        error = "ASIO is busy. Stop monitoring or the Native ASIO engine, or wait for the current test.";
+        return {};
+    }
+    lock.unlock();
+
+    auto monitor = std::shared_ptr<AsioInputMonitor>(new AsioInputMonitor(std::move(driverLock)));
+    monitor->inputStream_ = std::make_unique<RtAudio>(RtAudio::WINDOWS_ASIO);
+    auto& audio = *monitor->inputStream_;
+    const auto device = findAsioDevice(audio, config.deviceName);
+    if (config.inputChannel == 0U || config.inputChannel > device.inputChannels) {
+        error = "The selected ASIO device or input channel is unavailable.";
+        return {};
+    }
+    if (std::find(device.sampleRates.begin(), device.sampleRates.end(), config.sampleRate) == device.sampleRates.end()) {
+        error = "The selected ASIO device does not support that sample rate.";
+        return {};
+    }
+
+    RtAudio::StreamParameters input{device.ID, 1U, config.inputChannel - 1U};
+    unsigned int bufferFrames = config.bufferFrames;
+    if (audio.openStream(nullptr, &input, RTAUDIO_FLOAT32, config.sampleRate, &bufferFrames,
+                         &AsioInputMonitor::capture, monitor.get()) != RTAUDIO_NO_ERROR) {
+        error = "Unable to open the ASIO input. " + audio.getErrorText();
+        return {};
+    }
+    monitor->sampleRate_ = audio.getStreamSampleRate();
+    monitor->inputBufferFrames_ = bufferFrames;
+    monitor->inputBufferRange_ = readAsioBufferRange();
+    if (monitor->sampleRate_ < 8000U || monitor->sampleRate_ > LooperCore::kMaximumSampleRate ||
+        bufferFrames == 0U || bufferFrames > 8192U) {
+        error = "The ASIO driver returned an unsupported sample rate or buffer size.";
+        return {};
+    }
+
+    monitor->outputStream_ = std::make_unique<RtAudio>(RtAudio::WINDOWS_WASAPI);
+    auto& playback = *monitor->outputStream_;
+    const auto speaker = findRealtekOutput(playback, error);
+    if (speaker.outputChannels == 0U) return {};
+    monitor->outputDevice_ = speaker.name;
+    monitor->outputChannels_ = std::min(2U, speaker.outputChannels);
+    RtAudio::StreamParameters output{speaker.ID, monitor->outputChannels_, 0U};
+    auto outputFrames = std::min(bufferFrames, 128U);
+    if (playback.openStream(&output, nullptr, RTAUDIO_FLOAT32, monitor->sampleRate_, &outputFrames,
+                            &AsioInputMonitor::render, monitor.get()) != RTAUDIO_NO_ERROR) {
+        error = "Unable to open the Realtek output. " + playback.getErrorText();
+        return {};
+    }
+    monitor->outputBufferFrames_ = outputFrames;
+
+    if (audio.startStream() != RTAUDIO_NO_ERROR) {
+        error = "Unable to start the ASIO input. " + audio.getErrorText();
+        return {};
+    }
+    if (playback.startStream() != RTAUDIO_NO_ERROR) {
+        error = "Unable to start the Realtek output. " + playback.getErrorText();
+        return {};
+    }
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+    while (monitor->forwardedFrames() == 0U && std::chrono::steady_clock::now() < deadline) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
+    if (monitor->forwardedFrames() == 0U) {
+        error = "The ASIO input and Realtek output did not start passing audio.";
+        return {};
+    }
+    return monitor;
+#endif
+}
+
+bool NativeAudioCore::showRc505DriverSettings(std::string& error) {
+#ifndef RTAUDIO_API_ASIO
+    error = "This Native bridge was built without ASIO support.";
+    return false;
+#else
+    std::unique_lock<std::mutex> lock(controlMutex_, std::try_to_lock);
+    std::unique_lock<std::mutex> driverLock(asioMonitorMutex_, std::try_to_lock);
+    if (!lock.owns_lock() || !driverLock.owns_lock() || (currentConfig_ && currentConfig_->backend == Backend::Asio &&
+                             engineRunning_.load(std::memory_order_acquire))) {
+        error = "Stop the ASIO stream before opening the RC-505mk2 driver settings.";
+        return false;
+    }
+    lock.unlock();
+
+    PWSTR directory = nullptr;
+    if (FAILED(SHGetKnownFolderPath(FOLDERID_ProgramFiles, 0U, nullptr, &directory))) {
+        error = "Unable to locate the Windows Program Files directory.";
+        return false;
+    }
+    const std::unique_ptr<wchar_t, decltype(&CoTaskMemFree)> programFiles(directory, CoTaskMemFree);
+    const auto executable = std::filesystem::path(programFiles.get()) /
+        L"Roland/RC-505mk2 Driver/Files/RDDP1227.EXE";
+    if (!std::filesystem::is_regular_file(executable)) {
+        error = "The RC-505mk2 driver settings program is not installed.";
+        return false;
+    }
+    STARTUPINFOW startup{};
+    startup.cb = sizeof(startup);
+    PROCESS_INFORMATION process{};
+    if (!CreateProcessW(executable.c_str(), nullptr, nullptr, nullptr, FALSE, 0U, nullptr,
+                        executable.parent_path().c_str(), &startup, &process)) {
+        error = "Unable to open the RC-505mk2 driver settings.";
+        return false;
+    }
+    CloseHandle(process.hThread);
+    const DWORD closed = WaitForSingleObject(process.hProcess, INFINITE);
+    CloseHandle(process.hProcess);
+    if (closed != WAIT_OBJECT_0) {
+        error = "Unable to wait for the RC-505mk2 driver settings to close.";
+        return false;
+    }
+    return true;
+#endif
 }
 
 std::optional<EngineConfig> NativeAudioCore::getCurrentConfig() const {
@@ -404,6 +772,14 @@ bool NativeAudioCore::hasNonEmptyTrackLocked() const noexcept {
 
 bool NativeAudioCore::applyConfig(const EngineConfig& config, std::string& error) {
     std::lock_guard<std::mutex> lock(controlMutex_);
+    if (config.backend == Backend::Asio) {
+        std::unique_lock<std::mutex> monitorLock(asioMonitorMutex_, std::try_to_lock);
+        if (!monitorLock.owns_lock()) {
+            error = "Stop the ASIO input monitor before applying an ASIO configuration.";
+            updateLastErrorLocked(error);
+            return false;
+        }
+    }
     EngineConfig validated = config;
     if (!validateConfigLocked(validated, error)) {
         updateLastErrorLocked(error);
@@ -1834,6 +2210,11 @@ bool NativeAudioCore::openStreamLocked(std::string& error) {
         return false;
     }
 
+    std::unique_lock<std::mutex> monitorLock(asioMonitorMutex_, std::defer_lock);
+    if (currentConfig_->backend == Backend::Asio && !monitorLock.try_lock()) {
+        error = "Stop the ASIO input monitor before starting the Native ASIO engine.";
+        return false;
+    }
     closeStreamLocked();
 
     unsigned int inputDeviceId = 0;
