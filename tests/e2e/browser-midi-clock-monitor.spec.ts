@@ -1,5 +1,23 @@
-import { expect, test } from '@playwright/test';
+import { expect, test, type Page } from '@playwright/test';
 import { startBrowserAudio } from './uiHelpers';
+
+// Classic no longer renders the Tech transport. Mount the real legacy control
+// separately, sharing the app's Vue module, AudioEngine and AudioContext.
+async function mountLegacyTransport(page: Page) {
+  await page.evaluate(async () => {
+    const { createApp } = await import('/tests/e2e/vueFixture.ts');
+    const { default: TransportControls } = await import('/src/components/TransportControls.vue');
+    const host = document.body.appendChild(document.createElement('div'));
+    host.style.cssText = 'position:fixed;inset:0;z-index:10000;overflow:auto;background:#111';
+    createApp(TransportControls).mount(host);
+  });
+}
+
+async function startLegacyMonitor(page: Page) {
+  await page.goto('/?audio=browser&ui=classic');
+  await startBrowserAudio(page);
+  await mountLegacyTransport(page);
+}
 
 test('queues an early MIDI Start until stable selected-source clock evidence arrives', async ({ page }) => {
   await page.addInitScript(() => {
@@ -22,8 +40,7 @@ test('queues an early MIDI Start until stable selected-source clock evidence arr
     Object.defineProperty(navigator, 'permissions', { configurable: true, value: { query: async () => permissionStatus } });
   });
 
-  await page.goto('/?audio=browser&ui=tech');
-  await startBrowserAudio(page);
+  await startLegacyMonitor(page);
   await page.getByRole('button', { name: 'Connect MIDI clock input' }).click();
   await page.getByTestId('midi-clock-input-select').selectOption({ label: 'Clock Master' });
   await page.getByTestId('midi-clock-sync-mode').selectOption('rhythm');
@@ -110,8 +127,7 @@ test('explicit MIDI sync follows stable clock and starts/stops the Browser rhyth
     Object.defineProperty(navigator, 'requestMIDIAccess', { configurable: true, value: async () => access });
     Object.defineProperty(navigator, 'permissions', { configurable: true, value: { query: async () => permissionStatus } });
   });
-  await page.goto('/?audio=browser&ui=tech');
-  await startBrowserAudio(page);
+  await startLegacyMonitor(page);
   await page.getByRole('button', { name: 'Connect MIDI clock input' }).click();
   await page.getByTestId('midi-clock-input-select').selectOption({ label: 'Clock Master' });
 
@@ -191,10 +207,11 @@ test('explicit MIDI sync follows stable clock and starts/stops the Browser rhyth
   })).toBe('MEASURE');
 });
 
-test('renders the MIDI clock control only in the Tech interface', async ({ page }) => {
+test('renders the legacy MIDI clock control only in the separately mounted Tech transport', async ({ page }) => {
   await page.goto('/?audio=browser&ui=classic');
+  await expect(page.locator('.app-root')).toBeVisible();
   await expect(page.getByTestId('midi-clock-status')).toHaveCount(0);
-  await page.goto('/?audio=browser&ui=tech');
+  await mountLegacyTransport(page);
   await expect(page.getByTestId('midi-clock-status')).toHaveText('Clock monitor off');
 });
 
@@ -236,8 +253,7 @@ test('explicitly connects a read-only MIDI clock monitor in the transport bar', 
     Object.defineProperty(navigator, 'requestMIDIAccess', { configurable: true, value: async () => access });
     Object.defineProperty(navigator, 'permissions', { configurable: true, value: { query: async () => permissionStatus } });
   });
-  await page.goto('/?audio=browser&ui=tech');
-  await startBrowserAudio(page);
+  await startLegacyMonitor(page);
 
   const status = page.getByTestId('midi-clock-status');
   await expect(status).toHaveText('Clock monitor off');

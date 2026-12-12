@@ -535,7 +535,12 @@ watch(() => props.preview, (preview) => {
     previewFx.openBank(banks.state.requestedBank ?? banks.state.appliedBank ?? 'A', sharedBank.slots.value);
   }
 }, { immediate: true, flush: 'sync' });
-watch(() => device.classicState.value.view, () => {
+// A deferred EDIT belongs to a Play page. A refresh of the same page must
+// not discard the tap, but navigating to a different screen still cancels it.
+watch(() => {
+  const view = device.classicState.value.view;
+  return view.kind === 'play' ? view.pageIndex : null;
+}, () => {
   if (interaction.gesture === 'tap-pending') cancelEdit();
 });
 watch(fxDisabled, (disabled) => { if (disabled) { releaseAllSlots(); cancelEdit(); } });

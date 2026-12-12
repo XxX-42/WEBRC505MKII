@@ -1,17 +1,12 @@
 import { expect, test } from '@playwright/test';
-import { startBrowserAudio } from './uiHelpers';
+import { startJsCapture } from './jsCaptureFixture';
+import { findLcdField } from './uiHelpers';
 
 test('Browser one-shot renders one finite pass on five tracks with reverse, loop FX, Memory and active shared FX', async ({ page }) => {
-  await page.goto('/?audio=browser&ui=classic');
-  await startBrowserAudio(page);
+  await startJsCapture(page);
 
   const result = await page.evaluate(async () => {
-    const loadModule = (specifier: string) =>
-      (new Function('specifier', 'return import(specifier)') as (value: string) => Promise<any>)(specifier);
-    const [{ AudioEngine }, { TrackAudio }] = await Promise.all([
-      loadModule('/src/audio/AudioEngine.ts'), loadModule('/src/audio/TrackAudio.ts'),
-    ]);
-    const engine = AudioEngine.getInstance();
+    const { engine, TrackAudio } = window.__rc505JsCapture;
     const tracks = engine.tracks as any[];
     const context = tracks[0]!.engine.context as AudioContext;
     if (tracks.length !== 5 || context.state !== 'running') throw new Error('Expected five live Browser tracks');
@@ -112,30 +107,32 @@ test('Browser one-shot renders one finite pass on five tracks with reverse, loop
 
 test('Classic LCD 1SHOT changes the selected track and preserves its audio while playing', async ({ page }) => {
   await page.setViewportSize({ width: 1920, height: 1080 });
-  await page.goto('/?audio=browser&ui=classic');
-  await startBrowserAudio(page);
-  await page.evaluate(async () => {
-    const { AudioEngine } = await import('/src/audio/AudioEngine.ts');
-    const { TrackAudio } = await import('/src/audio/TrackAudio.ts');
-    const engine = AudioEngine.getInstance();
+  await startJsCapture(page);
+  await page.evaluate(() => {
+    const { engine, TrackAudio } = window.__rc505JsCapture;
     const context = (engine as any).browser.context as AudioContext;
     const buffer = context.createBuffer(2, context.sampleRate * 2, context.sampleRate);
     buffer.getChannelData(0).fill(0.12); buffer.getChannelData(1).fill(-0.1);
-    const result = TrackAudio.restoreProjectBuffersAtomically(engine.tracks, [buffer, null, null, null, null]);
+    const result = TrackAudio.restoreProjectBuffersAtomically(engine.tracks as import('../../src/audio/TrackAudio').TrackAudio[], [buffer, null, null, null, null]);
     if (!result.ok) throw new Error(result.reason);
   });
   const control = (key: string) => page.locator(`[data-panel-control="${key}"]`);
-  await control('loop').click(); await control('screen-encoder-1').click(); await control('page-next').click();
-  const oneShot = page.getByTestId('lcd-field-track-one-shot');
+  const openOneShot = async () => {
+    await control('loop').click();
+    await control('screen-encoder-1').click();
+    return (await findLcdField(page, 'track-one-shot')).getByTestId('lcd-field-track-one-shot');
+  };
+  const oneShot = await openOneShot();
   await oneShot.click();
   await expect(oneShot).toHaveAttribute('aria-pressed', 'true');
-  await expect.poll(() => page.evaluate(async () => (await import('/src/audio/AudioEngine.ts')).AudioEngine.getInstance().tracks[0]!.track.oneShot)).toBe('ON');
+  await expect.poll(() => page.evaluate(() => window.__rc505JsCapture.engine.tracks[0]!.track.oneShot)).toBe('ON');
   await control('exit').click(); await control('exit').click();
   const rec = page.locator('.track-strip[data-track-id="1"] [data-panel-control="record-play"]');
   await rec.click();
-  await expect.poll(() => page.evaluate(async () => (await import('/src/audio/AudioEngine.ts')).AudioEngine.getInstance().tracks[0]!.state)).toBe('PLAYING');
-  await control('loop').click(); await control('screen-encoder-1').click(); await control('page-next').click();
-  await expect(page.getByTestId('lcd-field-track-one-shot')).toBeDisabled();
-  await expect.poll(() => page.evaluate(async () => (await import('/src/audio/AudioEngine.ts')).AudioEngine.getInstance().tracks[0]!.state), { timeout: 5_000 }).toBe('STOPPED');
-  await expect(page.getByTestId('lcd-field-track-one-shot')).toBeEnabled();
+  const readState = () => page.evaluate(() => window.__rc505JsCapture.engine.tracks[0]!.state);
+  await expect.poll(readState).toBe('PLAYING');
+  const playingOneShot = await openOneShot();
+  await expect(playingOneShot).toBeDisabled();
+  await expect.poll(readState, { timeout: 5_000 }).toBe('STOPPED');
+  await expect(playingOneShot).toBeEnabled();
 });

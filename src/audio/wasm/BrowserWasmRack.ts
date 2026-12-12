@@ -364,23 +364,29 @@ export class BrowserWasmRack {
     });
   }
 
-  public async importProjectPcm(context: BaseAudioContext, projectTracks: ProjectArchive['tracks'],
+  public async importProjectPcm(context: BaseAudioContext, projectTracks: ProjectArchive['tracks'] | readonly AudioBuffer[],
     assertCurrent: () => void): Promise<BrowserWasmTrackState[]> {
     let scratch = new ArrayBuffer(snapshotFrames * 2 * Float32Array.BYTES_PER_ELEMENT);
     for (const [index, track] of projectTracks.entries()) {
       if (!track) continue;
-      const converted = track.sampleRate === context.sampleRate ? null : await resampleProjectTrack(track, context.sampleRate);
-      const frames = converted?.length ?? track.frameCount;
+      const converted = !('pcm' in track) ? track :
+        track.sampleRate === context.sampleRate ? null : await resampleProjectTrack(track, context.sampleRate);
+      const frames = converted?.length ?? ('pcm' in track ? track.frameCount : track.length);
       const left = converted?.getChannelData(0);
-      const right = converted?.getChannelData(track.channels - 1);
+      const right = converted?.getChannelData(converted.numberOfChannels - 1);
       for (let firstFrame = 0; firstFrame < frames; firstFrame += snapshotFrames) {
         assertCurrent();
         const count = Math.min(snapshotFrames, frames - firstFrame);
         const data = new Float32Array(scratch);
         for (let i = 0; i < count; i++) {
           const frame = firstFrame + i;
-          data[i * 2] = left?.[frame] ?? track.pcm[frame * track.channels]!;
-          data[i * 2 + 1] = right?.[frame] ?? track.pcm[(frame + 1) * track.channels - 1]!;
+          if (left && right) {
+            data[i * 2] = left[frame]!;
+            data[i * 2 + 1] = right[frame]!;
+          } else if ('pcm' in track) {
+            data[i * 2] = track.pcm[frame * track.channels]!;
+            data[i * 2 + 1] = track.pcm[(frame + 1) * track.channels - 1]!;
+          }
         }
         const receipt = await this.command({ type: 'importSlice', track: index, firstFrame, frames: count, scratch });
         if (!receipt.pcm) throw new Error('Browser WASM did not acknowledge the project audio transfer.');

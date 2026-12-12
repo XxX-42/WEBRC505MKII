@@ -1256,19 +1256,31 @@ export class BrowserAudioEngine implements IAudioEngine {
             && this.context.state !== 'closed';
     }
 
-    public async init() {
+    public async init(prepareInitialLoops?: () => readonly AudioBuffer[]) {
         if (this.isAudioContextClosed()) {
             this.handleClosedAudioContext();
             throw new Error(CLOSED_AUDIO_CONTEXT_ERROR);
         }
         if (this.initialized) {
+            if (prepareInitialLoops) throw new Error('Initial loops require a new Browser runtime.');
             await this.resumeFromUserActivation();
             return;
         }
 
         try {
             await this.resumeFromUserActivation();
-            await this.initializeOutputRuntime();
+            // Resume within the trusted gesture before generating any preview PCM.
+            const loops = prepareInitialLoops?.();
+            if (loops && (this.wasmRack || loops.length !== this.tracks.length ||
+                loops.some(loop => !loop.length || loop.sampleRate !== this.context.sampleRate ||
+                    (loop.numberOfChannels !== 1 && loop.numberOfChannels !== 2)))) {
+                throw new Error('Initial loops require five buffers matching the new Browser runtime.');
+            }
+            await this.initializeOutputRuntime(loops);
+            if (loops && !this.wantsWasmTransport) {
+                const loaded = TrackAudio.restoreProjectBuffersAtomically(this.tracks, loops, undefined, 'memory-boundary');
+                if (!loaded.ok) throw new Error(loaded.reason);
+            }
 
             if (this.selectedInputDeviceId) {
                 try {
@@ -1343,11 +1355,23 @@ export class BrowserAudioEngine implements IAudioEngine {
         }
     }
 
-    private async initializeOutputRuntime(): Promise<void> {
+    private async initializeOutputRuntime(initialLoops?: readonly AudioBuffer[]): Promise<void> {
         if (this.wantsWasmTransport && !this.wasmMixers) await this.installWasmMixers();
         if (this.wantsWasmTransport && !this.wasmRack) {
-            const rack = await BrowserWasmRack.create(this.context, BROWSER_WASM_LOOP_CAPACITY_SECONDS, true, false, this.rhythmPhaseEpochBuffer);
+            // A fixed preview needs only its own phrase duration. The staging
+            // processor holds frame zero until every PCM slice is committed.
+            const capacity = initialLoops ? Math.ceil(Math.max(...initialLoops.map(loop => loop.length)) /
+                this.context.sampleRate) : BROWSER_WASM_LOOP_CAPACITY_SECONDS;
+            const rack = await BrowserWasmRack.create(this.context, capacity, true, !!initialLoops, this.rhythmPhaseEpochBuffer);
             try {
+                if (initialLoops) {
+                    const loaded = await rack.importProjectPcm(this.context, initialLoops, () => {
+                        if (this.isAudioContextClosed()) throw new Error(CLOSED_AUDIO_CONTEXT_ERROR);
+                    });
+                    if (initialLoops.some((loop, i) => loaded[i]?.frames !== loop.length || loaded[i]?.state !== 2)) {
+                        throw new Error('The C++ loop rack did not confirm all initial phrases.');
+                    }
+                }
                 const applied = await configureBrowserRc505(rack, this.rc505Settings, this.recordPlaySettings, this.rc505Clock());
                 this.inputFxChain.output.connect(rack.node, 0, 1);
                 this.rhythmEngine.outputNode.connect(rack.node, 0, 2);

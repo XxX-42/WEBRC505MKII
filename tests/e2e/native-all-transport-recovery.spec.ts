@@ -84,11 +84,15 @@ test('Classic ALL controls recover one exact five-track batch without replay', a
     });
     let statusFault: 'capability' | 'incomplete' | null = null;
     await page.route('**/v1/status', async route => {
+      // Don't intercept healthy polls during reconnect or fixture teardown.
+      // Commit to the fault active when the request arrived.
+      const fault = statusFault;
+      if (!fault) return route.continue();
       const response = await route.fetch();
       const status = await response.json();
-      if (statusFault) status.nativeLoopFrameScheduling.batchTransportReason = `Test ${statusFault} baseline rejected`;
-      if (statusFault === 'capability') status.nativeLoopFrameScheduling.batchTransportAvailable = false;
-      if (statusFault === 'incomplete') status.nativeMemory.loopSync = status.nativeMemory.loopSync.slice(0, 4);
+      status.nativeLoopFrameScheduling.batchTransportReason = `Test ${fault} baseline rejected`;
+      if (fault === 'capability') status.nativeLoopFrameScheduling.batchTransportAvailable = false;
+      if (fault === 'incomplete') status.nativeMemory.loopSync = status.nativeMemory.loopSync.slice(0, 4);
       await route.fulfill({ response, json: status });
     });
     const expectRejectedAll = async (action: 'Start' | 'Stop', fault: 'capability' | 'incomplete') => {

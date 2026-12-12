@@ -240,6 +240,11 @@ test('real Chromium Rhythm AudioWorklet phase schedules LOOP SYNC capture; inter
     signal.connect(signalGain); signalGain.connect(captureNode, 0, 0); signalGain.connect(captureNode, 0, 1);
     signal.start();
 
+    // Let the new graph render before anchoring the rhythm grid. Never
+    // re-arm or discard discontinuities after a capture has been scheduled.
+    const readyAt = context.currentTime + 8192 / context.sampleRate;
+    await waitFor(() => context.currentTime >= readyAt, 'input graph warm-up');
+    await browser.waitForInputCaptureReady();
     browser.rhythmEngine.start();
     await waitFor(() => !!browser.rhythmEngine.measurePhaseSnapshot, 'real Rhythm phase acknowledgement');
     const phase = browser.rhythmEngine.measurePhaseSnapshot;

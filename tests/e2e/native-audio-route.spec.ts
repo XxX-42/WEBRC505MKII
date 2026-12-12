@@ -30,6 +30,10 @@ test('Native uses one explicit four-field route for record and playback', async 
   });
 
   await page.goto('/?audio=native&ui=classic');
+  // Native starts with the default route before the explicit four-field edit.
+  await expect.poll(() => posts.map(post => post.path)).toEqual(['/v1/config/apply', '/v1/engine/start']);
+  expect(posts[0]?.body).toMatchObject({ inputDeviceId: '', outputDeviceId: '', monitoringEnabled: true });
+  posts.length = 0;
   await page.getByText('SETTINGS', { exact: true }).click();
   await page.getByRole('button', { name: 'AUDIO SETTINGS', exact: true }).click();
   const settings = page.getByRole('dialog', { name: 'NATIVE AUDIO SETTINGS' });
@@ -52,7 +56,8 @@ test('Native uses one explicit four-field route for record and playback', async 
   expect(posts).toEqual([]);
 
   await apply.click();
-  await expect.poll(() => posts.map(post => post.path)).toEqual(['/v1/config/apply', '/v1/engine/start']);
+  // The already-running engine applies the selected route without a second start.
+  await expect.poll(() => posts.map(post => post.path)).toEqual(['/v1/config/apply']);
   expect(posts[0]?.body).toMatchObject({
     backend: 'ASIO', inputDeviceId: 'ASIO:7', inputChannel: 3, inputChannelCount: 2,
     outputBackend: 'WASAPI', outputDeviceId: 'WASAPI:10', outputChannel: 2, outputChannelCount: 1,
@@ -62,5 +67,6 @@ test('Native uses one explicit four-field route for record and playback', async 
   await expect(outputChannels).toHaveValue('2:1');
   await settings.getByRole('button', { name: 'Close audio settings' }).first().click();
   await expect(settings).toBeHidden();
-  expect(posts).toHaveLength(2);
+  await expect(page.locator('.status-pill')).toContainText('NATIVE AUDIO READY');
+  expect(posts).toHaveLength(1);
 });

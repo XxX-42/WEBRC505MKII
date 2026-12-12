@@ -1,6 +1,6 @@
 import path from 'node:path';
 import { expect, test, type Locator } from '@playwright/test';
-import { startBrowserAudio } from './uiHelpers';
+import { openLegacyFx } from './legacyFxFixture';
 
 const initScriptPath = path.join(process.cwd(), 'tests', 'e2e', 'initMocks.js');
 
@@ -9,8 +9,7 @@ test.beforeEach(async ({ page }) => {
 });
 
 test('exposes and persists PITCH BEND controls in the Browser Input FX panel', async ({ page }) => {
-  await page.goto('/?audio=browser&ui=tech');
-  await startBrowserAudio(page);
+  await openLegacyFx(page);
 
   const panel = page.locator('.top-panel [data-panel="input-fx"]');
   const selector = panel.locator('select.fx-select').first();
@@ -64,15 +63,14 @@ test('exposes and persists PITCH BEND controls in the Browser Input FX panel', a
       && saved.trackSlots[0].pitchBendParameters?.rangeSemitones === 6;
   });
 
-  await page.reload();
-  await startBrowserAudio(page);
-  const restored = page.locator('[data-panel="input-fx"] [data-pitch-bend-editor]');
+  await openLegacyFx(page, true);
+  const restored = page.locator('.top-panel [data-panel="input-fx"] [data-pitch-bend-editor]');
   await expect(restored).toBeVisible();
   await expect(restored.getByLabel('Pitch bend range in semitones')).toHaveValue('18');
   await expect(restored.getByLabel('Pitch bend direction')).toHaveValue('1');
   await expect(restored.getByLabel('Pitch bend mix percent')).toHaveValue('73');
   await expect(restored.locator('.bend-control').nth(1)).toContainText('TIME 1064 MS');
-  const restoredTrack = page.locator('[data-panel="track-fx"] [data-pitch-bend-editor]');
+  const restoredTrack = page.locator('.top-panel [data-panel="track-fx"] [data-pitch-bend-editor]');
   await expect(restoredTrack).toBeVisible();
   await expect(restoredTrack.getByLabel('Pitch bend range in semitones')).toHaveValue('6');
   await expect(restoredTrack.getByLabel('Pitch bend direction')).toHaveValue('0');

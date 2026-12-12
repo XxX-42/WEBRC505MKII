@@ -1,0 +1,659 @@
+{
+  "unit": {
+    "passed": 3420,
+    "files": 268
+  },
+  "playwright": {
+    "startTime": "2026-12-12T07:33:26.113Z",
+    "duration": 766643.685,
+    "expected": 251,
+    "skipped": 0,
+    "unexpected": 0,
+    "flaky": 0
+  },
+  "retries": 0,
+  "simulationPort": 18755,
+  "e2eFrontendPort": 4174,
+  "oldFailedCaseIndex": "1-based index into e2e-first.json failedCases. Each listed replacement ran once and passed.",
+  "cases": [
+    {
+      "index": 1,
+      "spec": "app.spec.ts",
+      "now": [
+        "defaults to Classic and keeps it after reloading with a retired Tech preference"
+      ]
+    },
+    {
+      "index": 2,
+      "spec": "app.spec.ts",
+      "now": [
+        "keeps the standalone track filter and fader working with a retired Tech link"
+      ]
+    },
+    {
+      "index": 3,
+      "spec": "app.spec.ts",
+      "now": [
+        "selects the explicitly experimental REVERSE REVERB from the Browser FX panel"
+      ]
+    },
+    {
+      "index": 4,
+      "spec": "app.spec.ts",
+      "now": [
+        "shows Native capability reasons in Classic, Enhanced Tools and rhythm controls"
+      ]
+    },
+    {
+      "index": 5,
+      "spec": "app.spec.ts",
+      "now": [
+        "edits and restores all six PREAMP controls from the live Browser FX panel"
+      ]
+    },
+    {
+      "index": 6,
+      "spec": "app.spec.ts",
+      "now": [
+        "sends all six PREAMP controls from the Browser Track A editor to its FX worklet"
+      ]
+    },
+    {
+      "index": 7,
+      "spec": "app.spec.ts",
+      "now": [
+        "edits, routes and restores the Browser ROLL controls through the live FX worklet"
+      ]
+    },
+    {
+      "index": 8,
+      "spec": "app.spec.ts",
+      "now": [
+        "routes and restores the Browser FREEZE micro-loop controls through the FX worklet"
+      ]
+    },
+    {
+      "index": 9,
+      "spec": "app.spec.ts",
+      "now": [
+        "sends and restores Browser SYNTH controls on Input and Track A worklet routes"
+      ]
+    },
+    {
+      "index": 10,
+      "spec": "app.spec.ts",
+      "now": [
+        "sends and restores Browser G2B tracking, octave blend, and body controls on Input and Track A"
+      ]
+    },
+    {
+      "index": 11,
+      "spec": "app.spec.ts",
+      "now": [
+        "exposes the full clean-room rhythm catalog and shared kit, variation, section, and timing controls"
+      ]
+    },
+    {
+      "index": 12,
+      "spec": "browser-audio-context-closed.spec.ts",
+      "now": [
+        "closed Browser AudioContext retains PCM and permits project export"
+      ]
+    },
+    {
+      "index": 13,
+      "spec": "browser-audio-context-closed.spec.ts",
+      "now": [
+        "closed Browser AudioContext candidate preserves PCM and rolls back failures"
+      ]
+    },
+    {
+      "index": 14,
+      "spec": "browser-audio-context-closed.spec.ts",
+      "now": [
+        "closed Browser AudioContext production recovery adopts and resumes safely"
+      ]
+    },
+    {
+      "index": 15,
+      "spec": "browser-dub-modes.spec.ts",
+      "now": [
+        "REPLACE2 mutes only the Browser loop reader while a real stereo Bounce/input render replaces PCM"
+      ]
+    },
+    {
+      "index": 16,
+      "spec": "browser-input-capture.spec.ts",
+      "now": [
+        "Classic LCD Bounce controls route another playing track into the destination"
+      ]
+    },
+    {
+      "index": 17,
+      "spec": "browser-input-capture.spec.ts",
+      "now": [
+        "Browser Auto Rec arms the shared worklet and records only after the input trigger"
+      ]
+    },
+    {
+      "index": 18,
+      "spec": "browser-input-capture.spec.ts",
+      "now": [
+        "Browser UI blocks new recording and overdub while the shared tap rewarms"
+      ]
+    },
+    {
+      "index": 19,
+      "spec": "browser-input-fx-monitor.spec.ts",
+      "now": [
+        "Browser Input FX uses one serial monitoring route and keeps new effects audible"
+      ]
+    },
+    {
+      "index": 20,
+      "spec": "browser-input-named-controls.spec.ts",
+      "now": [
+        "routes Browser Input named controls to the selected worklet and restores them per slot and effect"
+      ]
+    },
+    {
+      "index": 21,
+      "spec": "browser-livepoly-tempo-follow.spec.ts",
+      "now": [
+        "TrackAudio tempo API requires explicit source BPM and leaves loop PCM/history unchanged"
+      ]
+    },
+    {
+      "index": 22,
+      "spec": "browser-livepoly-tempo-follow.spec.ts",
+      "now": [
+        "canceled LIVE_POLY follow leaves a moving LIVE_MONO playback cursor in Chromium"
+      ]
+    },
+    {
+      "index": 23,
+      "spec": "browser-livepoly-tempo-follow.spec.ts",
+      "now": [
+        "opt-in follows one known-BPM LIVE_POLY loop and resets safely when F8 becomes stale"
+      ]
+    },
+    {
+      "index": 24,
+      "spec": "browser-loop-source-transport.spec.ts",
+      "now": [
+        "applies BEAT SHIFT to one selected stored loop and audibly starts at its source offset"
+      ]
+    },
+    {
+      "index": 25,
+      "spec": "browser-loop-source-transport.spec.ts",
+      "now": [
+        "VINYL FLICK speed is independent of dry/wet mix on one real Browser loop source"
+      ]
+    },
+    {
+      "index": 26,
+      "spec": "browser-loop-sync-quantized-capture.spec.ts",
+      "now": [
+        "real Chromium quantized capture follows master frames exactly and cancellation keeps prior PCM"
+      ]
+    },
+    {
+      "index": 27,
+      "spec": "browser-loop-sync-quantized-capture.spec.ts",
+      "now": [
+        "real Chromium Rhythm AudioWorklet phase schedules LOOP SYNC capture; internal Memory API preserves PCM on rejection"
+      ]
+    },
+    {
+      "index": 28,
+      "spec": "browser-manual-harmonist-ui.spec.ts",
+      "now": [
+        "exposes and persists the two HRM MANUAL voices in Browser Input and Track panels"
+      ]
+    },
+    {
+      "index": 29,
+      "spec": "browser-manual-harmonist.spec.ts",
+      "now": [
+        "adds two independently shifted voices on a running AudioContext with centered dry, shared pan, mix and direct bypass"
+      ]
+    },
+    {
+      "index": 30,
+      "spec": "browser-midi-clock-monitor.spec.ts",
+      "now": [
+        "queues an early MIDI Start until stable selected-source clock evidence arrives"
+      ]
+    },
+    {
+      "index": 31,
+      "spec": "browser-midi-clock-monitor.spec.ts",
+      "now": [
+        "explicit MIDI sync follows stable clock and starts/stops the Browser rhythm only when enabled"
+      ]
+    },
+    {
+      "index": 32,
+      "spec": "browser-midi-clock-monitor.spec.ts",
+      "now": [
+        "renders the legacy MIDI clock control only in the separately mounted Tech transport"
+      ]
+    },
+    {
+      "index": 33,
+      "spec": "browser-midi-clock-monitor.spec.ts",
+      "now": [
+        "explicitly connects a read-only MIDI clock monitor in the transport bar"
+      ]
+    },
+    {
+      "index": 34,
+      "spec": "browser-octave-ui.spec.ts",
+      "now": [
+        "exposes and persists OCTAVE voice levels and mix in Browser Input and Track panels"
+      ]
+    },
+    {
+      "index": 35,
+      "spec": "browser-octave.spec.ts",
+      "now": [
+        "produces the three octave targets from a competing harmonic input and scales the harmony layer"
+      ]
+    },
+    {
+      "index": 36,
+      "spec": "browser-octave.spec.ts",
+      "now": [
+        "aligns active dry to voice latency and keeps bypass on a direct zero-latency path"
+      ]
+    },
+    {
+      "index": 37,
+      "spec": "browser-one-shot.spec.ts",
+      "now": [
+        "Classic LCD 1SHOT changes the selected track and preserves its audio while playing"
+      ]
+    },
+    {
+      "index": 38,
+      "spec": "browser-overdub-main-thread-stall.spec.ts",
+      "now": [
+        "Browser overdub survives or rolls back a 50 ms main-thread block"
+      ]
+    },
+    {
+      "index": 39,
+      "spec": "browser-overdub-main-thread-stall.spec.ts",
+      "now": [
+        "Browser overdub survives or rolls back a 100 ms main-thread block"
+      ]
+    },
+    {
+      "index": 40,
+      "spec": "browser-overdub-main-thread-stall.spec.ts",
+      "now": [
+        "Browser overdub survives or rolls back a 500 ms main-thread block"
+      ]
+    },
+    {
+      "index": 41,
+      "spec": "browser-pcm-history.spec.ts",
+      "now": [
+        "physical Undo/Redo control layer restores exact recorded stereo PCM through track REC/PLAY"
+      ]
+    },
+    {
+      "index": 42,
+      "spec": "browser-per-track-fx.spec.ts",
+      "now": [
+        "Tech compatibility FX editor: selects target track/slot and restores state independently from the shared bank"
+      ]
+    },
+    {
+      "index": 43,
+      "spec": "browser-per-track-fx.spec.ts",
+      "now": [
+        "LCD per-track OSC VOC editor sends MIDI connect for its exact track and slot"
+      ]
+    },
+    {
+      "index": 44,
+      "spec": "browser-performance-recovery.spec.ts",
+      "now": [
+        "a closed Browser graph retains the rendered rhythm take across recovery and suspended output"
+      ]
+    },
+    {
+      "index": 45,
+      "spec": "browser-pitch-bend-ui.spec.ts",
+      "now": [
+        "exposes and persists PITCH BEND controls in the Browser Input FX panel"
+      ]
+    },
+    {
+      "index": 46,
+      "spec": "browser-project-memory.spec.ts",
+      "now": [
+        "Browser project archives preserve stereo PCM and slot loads restore all five tracks atomically"
+      ]
+    },
+    {
+      "index": 47,
+      "spec": "browser-project-memory.spec.ts",
+      "now": [
+        "Browser v2 archive round-trips verified track tempo while v1 imports stay unknown"
+      ]
+    },
+    {
+      "index": 48,
+      "spec": "browser-project-memory.spec.ts",
+      "now": [
+        "Browser project loads reject PCM, history, or transport edits completed during asynchronous reads"
+      ]
+    },
+    {
+      "index": 49,
+      "spec": "browser-record-stop-timeout.spec.ts",
+      "now": [
+        "a suspended AudioContext cannot leave a shared recording stuck busy or corrupt a resumed take"
+      ]
+    },
+    {
+      "index": 50,
+      "spec": "browser-record-stop-timeout.spec.ts",
+      "now": [
+        "a shared capture receives its exact stop ACK while running and keeps the committed take after suspension"
+      ]
+    },
+    {
+      "index": 51,
+      "spec": "browser-repeated-recovery.spec.ts",
+      "now": [
+        "repeated closed-context recovery preserves authored gain before explicit output resume"
+      ]
+    },
+    {
+      "index": 52,
+      "spec": "browser-rhythm-worklet.spec.ts",
+      "now": [
+        "the production Browser rhythm worklet renders audible hits on a live AudioContext"
+      ]
+    },
+    {
+      "index": 53,
+      "spec": "browser-semantic-memory.spec.ts",
+      "now": [
+        "real Browser Memory stages FX and jointly acknowledged gates before replacing five PCM loops"
+      ]
+    },
+    {
+      "index": 54,
+      "spec": "browser-stereo-track-io.spec.ts",
+      "now": [
+        "records, plays and overdubs distinct stereo through all five Browser tracks"
+      ]
+    },
+    {
+      "index": 55,
+      "spec": "browser-track-auto-riff.spec.ts",
+      "now": [
+        "routes experimental AUTO RIFF through one private A–D chain with transport tempo and track isolation"
+      ]
+    },
+    {
+      "index": 56,
+      "spec": "browser-vocoder-ui.spec.ts",
+      "now": [
+        "exposes and persists VOCODER filterbank, carrier and mix on Browser Input and Track panels"
+      ]
+    },
+    {
+      "index": 57,
+      "spec": "browser-vocoder-ui.spec.ts",
+      "now": [
+        "exposes and persists OSC VOC (M) MIDI carrier controls on Browser Input and Track banks"
+      ]
+    },
+    {
+      "index": 58,
+      "spec": "classic-button-stress.spec.ts",
+      "now": [
+        "track FX A-D repeated presses, middle click, two-touch chord and cancelled hold"
+      ]
+    },
+    {
+      "index": 59,
+      "spec": "classic-fx-mouse-drag.spec.ts",
+      "now": [
+        "browser-wasm Classic input FX A preserves the DIST target and held mouse through processor ACKs",
+        "browser-js Classic input FX A preserves the DIST target and held mouse through processor ACKs"
+      ]
+    },
+    {
+      "index": 60,
+      "spec": "classic-fx-mouse-drag.spec.ts",
+      "now": [
+        "browser-wasm Classic track FX A preserves the DIST target and held mouse through processor ACKs",
+        "browser-js Classic track FX A preserves the DIST target and held mouse through processor ACKs"
+      ]
+    },
+    {
+      "index": 61,
+      "spec": "classic-fx-mouse-drag.spec.ts",
+      "now": [
+        "native Classic input FX A preserves the DIST target and held mouse through processor ACKs"
+      ]
+    },
+    {
+      "index": 62,
+      "spec": "classic-fx-mouse-drag.spec.ts",
+      "now": [
+        "native Classic track FX A preserves the DIST target and held mouse through processor ACKs"
+      ]
+    },
+    {
+      "index": 63,
+      "spec": "classic-fx-parameter-dials.spec.ts",
+      "now": [
+        "Classic input FX follows the guide and keeps settings to the left"
+      ]
+    },
+    {
+      "index": 64,
+      "spec": "classic-fx-parameter-dials.spec.ts",
+      "now": [
+        "Classic MENU root pages map each of at most four columns to its encoder"
+      ]
+    },
+    {
+      "index": 65,
+      "spec": "classic-fx-play-layout.spec.ts",
+      "now": [
+        "four confirmed FX columns persist across pages and resizing; ENTER opens MIXER"
+      ]
+    },
+    {
+      "index": 66,
+      "spec": "classic-legacy-flanger.spec.ts",
+      "now": [
+        "legacy FLANGER knob works without installing official defaults; Memory lock keeps material stable"
+      ]
+    },
+    {
+      "index": 67,
+      "spec": "live-pitch-ui.spec.ts",
+      "now": [
+        "Enhanced Tools persists independent Browser LIVE_MONO settings through the mock worklet adapter"
+      ]
+    },
+    {
+      "index": 68,
+      "spec": "live-pitch-ui.spec.ts",
+      "now": [
+        "Browser START AUDIO uses a trusted gesture and reaches real LIVE_MONO worklet readiness"
+      ]
+    },
+    {
+      "index": 69,
+      "spec": "native-audio-route.spec.ts",
+      "now": [
+        "Native uses one explicit four-field route for record and playback"
+      ]
+    },
+    {
+      "index": 70,
+      "spec": "native-classic-schema-parameters.spec.ts",
+      "now": [
+        "default Classic LCD exposes Native Input and shared Track named controls with live replacement and ACK status"
+      ]
+    },
+    {
+      "index": 71,
+      "spec": "native-rhythm-ui.spec.ts",
+      "now": [
+        "Native rhythm reads host settings, edits Classic genre and sends the complete configuration"
+      ]
+    },
+    {
+      "index": 72,
+      "spec": "native-rhythm-ui.spec.ts",
+      "now": [
+        "Native rhythm LCD fields fail closed for incomplete or unavailable bridge status"
+      ]
+    },
+    {
+      "index": 73,
+      "spec": "native-rhythm-ui.spec.ts",
+      "now": [
+        "Native rhythm START/STOP shows request failures and lights playback only after a successful retry"
+      ]
+    },
+    {
+      "index": 74,
+      "spec": "native-semantic-memory.spec.ts",
+      "now": [
+        "Native semantic Memory atomically publishes five PCM loops, seven FX banks and dual gates without UI replay"
+      ]
+    },
+    {
+      "index": 75,
+      "spec": "native-shared-bank-named-parameters.spec.ts",
+      "now": [
+        "Native Input and shared Track banks expose schema-backed controls and persist only after host ACK"
+      ]
+    },
+    {
+      "index": 76,
+      "spec": "native-simulated-hq-render.spec.ts",
+      "now": [
+        "Native browser bridge exports a stereo tone through R2 HQ_RENDER"
+      ]
+    },
+    {
+      "index": 77,
+      "spec": "native-simulated-hq-render.spec.ts",
+      "now": [
+        "Native browser bridge exports a stereo tone through R3 HQ_RENDER"
+      ]
+    },
+    {
+      "index": 78,
+      "spec": "native-track-pan.spec.ts",
+      "now": [
+        "Classic Native PAN confirms the selected track and Memory restores PAN without modifying recorded PCM"
+      ]
+    },
+    {
+      "index": 79,
+      "spec": "native-track-pan.spec.ts",
+      "now": [
+        "a lost PAN submission blocks Memory across reload and only an explicit new edit resolves it"
+      ]
+    },
+    {
+      "index": 80,
+      "spec": "rc505-manual-play-mixer-edges.spec.ts",
+      "now": [
+        "Mixer supported track and MAIN encoders update their own readback; unavailable inputs stay disabled"
+      ]
+    },
+    {
+      "index": 81,
+      "spec": "rc505-semantic-controls.spec.ts",
+      "now": [
+        "Classic WRITE chord, NAME and encoder recall preserve real stereo PCM and recovery"
+      ]
+    },
+    {
+      "index": 82,
+      "spec": "rc505-semantic-controls.spec.ts",
+      "now": [
+        "MOMENT pointer, keyboard, cancel, capture loss and blur all release the original FX"
+      ]
+    },
+    {
+      "index": 83,
+      "spec": "rc505-v2-confirmed.spec.ts",
+      "now": [
+        "LOOP K1 selects the track and plain Play EXIT locates it without navigating"
+      ]
+    },
+    {
+      "index": 84,
+      "spec": "rc505-v2-confirmed.spec.ts",
+      "now": [
+        "live Browser QUICK CLEAR removes one recorded buffer and preserves the other"
+      ]
+    },
+    {
+      "index": 85,
+      "spec": "replica-ui.spec.ts",
+      "now": [
+        "replica keeps the physical control inventory and warns below readable viewport size"
+      ]
+    },
+    {
+      "index": 86,
+      "spec": "replica-ui.spec.ts",
+      "now": [
+        "hardware MENU, LOOP and RHYTHM controls navigate in the physical LCD without floating editors"
+      ]
+    },
+    {
+      "index": 87,
+      "spec": "replica-ui.spec.ts",
+      "now": [
+        "LCD Input FX exposes slot, type, active and named parameters across PAGE subpages"
+      ]
+    },
+    {
+      "index": 88,
+      "spec": "replica-ui.spec.ts",
+      "now": [
+        "Native simulation bridge readiness is visible on the shared Classic faceplate"
+      ]
+    },
+    {
+      "index": 89,
+      "spec": "replica-ui.spec.ts",
+      "now": [
+        "real Browser UI starts on a gesture and records, plays, overdubs and stops virtual input"
+      ]
+    },
+    {
+      "index": 90,
+      "spec": "session-tools.spec.ts",
+      "now": [
+        "session Demo plays without opening a microphone or changing Classic preview"
+      ]
+    },
+    {
+      "index": 91,
+      "spec": "web-language-settings.spec.ts",
+      "now": [
+        "web settings switch languages in native while the Classic LCD keeps its labels and state"
+      ]
+    }
+  ]
+}

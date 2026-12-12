@@ -1,0 +1,864 @@
+{
+  "date": "2026-12-12",
+  "uiPort": 5192,
+  "nativePort": 18764,
+  "bundleSha256": "cee40c10e50be9cde01bf6c28f57a2d8197a5db1b5f4c1f91e69141d0ae69ce9",
+  "hostSha256": "ee7ce4b13a44fa1e2f22a070b320971aa22fa0a4a316f4a0ad95e92c6a26d0dd",
+  "ctest": {
+    "production": [
+      47,
+      3
+    ],
+    "simulation": 26
+  },
+  "device": "RC-505mk2",
+  "backend": "ASIO",
+  "input": [
+    3,
+    4
+  ],
+  "output": [
+    7,
+    8
+  ],
+  "sampleRate": 48000,
+  "bufferFrames": 48,
+  "restoration": {
+    "softwareTrackCount": 5,
+    "emptySoftwareTracks": 5,
+    "fxSlotsCompared": 28,
+    "originalSettingsMatched": true,
+    "undoNotExported": [
+      2
+    ]
+  },
+  "syncSource": "Software rhythm captured by two software tracks on real ASIO callbacks. Output muted. No hardware tracks changed.",
+  "sync": {
+    "source": "RTAUDIO_STREAM",
+    "sampleRate": 48000,
+    "startFrames": [
+      148656,
+      148656
+    ],
+    "stopFrames": [
+      244656,
+      244656
+    ],
+    "frames": 96000,
+    "playPendingFrames": [
+      340656,
+      340656
+    ],
+    "playbackProgress": [
+      0.06499999761581421,
+      0.06499999761581421
+    ],
+    "pcmSha256": "5c9a21fe5b9f926c956c6822690ab9fa8115225f8fdf22ddce2539c95419a75a",
+    "identical": true,
+    "peak": 0.13159213960170746,
+    "sampledOutputPeak": 0,
+    "callbackDelta": 7212,
+    "xrunDelta": 0,
+    "emptyTracks": 5,
+    "restored": true,
+    "midiOut": 0
+  },
+  "midi": {
+    "delta": {
+      "pulsesIn": 615,
+      "pulsesOut": 0,
+      "startsIn": 0,
+      "stopsIn": 0,
+      "startsOut": 0,
+      "stopsOut": 0,
+      "duplicatePulses": 0,
+      "missingPulses": 0,
+      "droppedInput": 0,
+      "transportRejected": 0
+    },
+    "lockedWithNewF8": true,
+    "holdAdvancedAtStableTempoWithoutFC": false,
+    "lockHoldRelockWithoutFC": false,
+    "quarterWentBackwards": false,
+    "transportChanged": false,
+    "softwareIssuedNoMidi": true,
+    "maxPollMs": 14.0,
+    "windows": [
+      {
+        "clock": "waiting",
+        "startSec": 0.00632,
+        "durationSec": 0.1084,
+        "deltaF8": 5,
+        "deltaQuarter": 0.204,
+        "audioContinuousAtPolls": true,
+        "inputRateBpm": null,
+        "softwareRateBpm": null,
+        "medianLiveMinusRxAbsBpm": null,
+        "rxBpmEnd": null,
+        "liveBpmEnd": 120.0
+      },
+      {
+        "clock": "locked",
+        "startSec": 0.17162,
+        "durationSec": 11.8413,
+        "deltaF8": 607,
+        "deltaQuarter": 25.26678,
+        "audioContinuousAtPolls": true,
+        "inputRateBpm": 128.153,
+        "softwareRateBpm": 128.027,
+        "medianLiveMinusRxAbsBpm": 0.0136,
+        "rxBpmEnd": 127.88379806220883,
+        "liveBpmEnd": 127.93666797886053
+      }
+    ],
+    "restored": true,
+    "durationSec": 12,
+    "direction": "receive only"
+  },
+  "macro": {
+    "mode": "--live",
+    "scriptStatus": "PASS",
+    "target": "INPUT A official_dist",
+    "monitoring": true,
+    "writeIntents": 18,
+    "blocked": 0,
+    "allSamplesAcked": true,
+    "rawAbove1eMinus6": true,
+    "stations": [
+      {
+        "phase": "initial",
+        "dist": 66,
+        "bypass": true,
+        "requested": 2,
+        "ack": 2,
+        "samples": 6,
+        "frame": 2438976,
+        "rawLR": [
+          0.0780772,
+          0.0780773
+        ],
+        "inputPeak": 0.0645463,
+        "outputPeak": 0.00645463,
+        "masterLR": [
+          0.00780772,
+          0.00780773
+        ]
+      },
+      {
+        "phase": "on",
+        "dist": 66,
+        "bypass": false,
+        "requested": 3,
+        "ack": 3,
+        "samples": 6,
+        "frame": 2468688,
+        "rawLR": [
+          0.0215108,
+          0.0215108
+        ],
+        "inputPeak": 0.322624,
+        "outputPeak": 0.0322624,
+        "masterLR": [
+          0.0407197,
+          0.0407201
+        ]
+      },
+      {
+        "phase": "held",
+        "dist": 64,
+        "bypass": false,
+        "requested": 5,
+        "ack": 5,
+        "samples": 6,
+        "frame": 2492544,
+        "rawLR": [
+          0.0671605,
+          0.0671603
+        ],
+        "inputPeak": 0.59421,
+        "outputPeak": 0.059421,
+        "masterLR": [
+          0.0594209,
+          0.059421
+        ]
+      },
+      {
+        "phase": "held",
+        "dist": 62,
+        "bypass": false,
+        "requested": 7,
+        "ack": 7,
+        "samples": 6,
+        "frame": 2510400,
+        "rawLR": [
+          0.0329448,
+          0.0329448
+        ],
+        "inputPeak": 0.594638,
+        "outputPeak": 0.0594638,
+        "masterLR": [
+          0.0620173,
+          0.0620174
+        ]
+      },
+      {
+        "phase": "held",
+        "dist": 60,
+        "bypass": false,
+        "requested": 9,
+        "ack": 9,
+        "samples": 6,
+        "frame": 2526576,
+        "rawLR": [
+          0.0734133,
+          0.0734133
+        ],
+        "inputPeak": 0.883595,
+        "outputPeak": 0.0883595,
+        "masterLR": [
+          0.0906395,
+          0.0906395
+        ]
+      },
+      {
+        "phase": "held",
+        "dist": 63,
+        "bypass": false,
+        "requested": 11,
+        "ack": 11,
+        "samples": 6,
+        "frame": 2544288,
+        "rawLR": [
+          0.0723044,
+          0.0723044
+        ],
+        "inputPeak": 0.851252,
+        "outputPeak": 0.0851252,
+        "masterLR": [
+          0.0932115,
+          0.0932115
+        ]
+      },
+      {
+        "phase": "held",
+        "dist": 65,
+        "bypass": false,
+        "requested": 13,
+        "ack": 13,
+        "samples": 6,
+        "frame": 2562288,
+        "rawLR": [
+          0.0697502,
+          0.0697503
+        ],
+        "inputPeak": 0.931921,
+        "outputPeak": 0.0931921,
+        "masterLR": [
+          0.0938634,
+          0.0938633
+        ]
+      },
+      {
+        "phase": "held",
+        "dist": 61,
+        "bypass": false,
+        "requested": 15,
+        "ack": 15,
+        "samples": 6,
+        "frame": 2577408,
+        "rawLR": [
+          0.0350689,
+          0.0350689
+        ],
+        "inputPeak": 0.61495,
+        "outputPeak": 0.061495,
+        "masterLR": [
+          0.0632295,
+          0.0632296
+        ]
+      },
+      {
+        "phase": "held",
+        "dist": 64,
+        "bypass": false,
+        "requested": 17,
+        "ack": 17,
+        "samples": 6,
+        "frame": 2598096,
+        "rawLR": [
+          0.0444964,
+          0.0444964
+        ],
+        "inputPeak": 0.627833,
+        "outputPeak": 0.0627833,
+        "masterLR": [
+          0.0689984,
+          0.0689981
+        ]
+      },
+      {
+        "phase": "released",
+        "dist": 65,
+        "bypass": false,
+        "requested": 18,
+        "ack": 18,
+        "samples": 1,
+        "frame": 2612832,
+        "rawLR": [
+          0.00649239,
+          0.00649239
+        ],
+        "inputPeak": 0.0780456,
+        "outputPeak": 0.00780456,
+        "masterLR": [
+          0.0128658,
+          0.0128658
+        ]
+      },
+      {
+        "phase": "observe",
+        "dist": 65,
+        "bypass": false,
+        "requested": 18,
+        "ack": 18,
+        "samples": 17,
+        "frame": 2628432,
+        "rawLR": [
+          0.0544,
+          0.0544
+        ],
+        "inputPeak": 0.855085,
+        "outputPeak": 0.0855085,
+        "masterLR": [
+          0.0855085,
+          0.0855081
+        ]
+      },
+      {
+        "phase": "after5s",
+        "dist": 65,
+        "bypass": false,
+        "requested": 18,
+        "ack": 18,
+        "samples": 1,
+        "frame": 2866896,
+        "rawLR": [
+          0.0520642,
+          0.0520642
+        ],
+        "inputPeak": 0.812155,
+        "outputPeak": 0.0812155,
+        "masterLR": [
+          0.0818369,
+          0.0818366
+        ]
+      },
+      {
+        "phase": "restoreValue",
+        "dist": 66,
+        "bypass": false,
+        "requested": 19,
+        "ack": 19,
+        "samples": 1,
+        "frame": 2872656,
+        "rawLR": [
+          0.0245355,
+          0.0245355
+        ],
+        "inputPeak": 0.416807,
+        "outputPeak": 0.0416807,
+        "masterLR": [
+          0.0503434,
+          0.0503434
+        ]
+      },
+      {
+        "phase": "restoreBypass",
+        "dist": 66,
+        "bypass": true,
+        "requested": 20,
+        "ack": 20,
+        "samples": 6,
+        "frame": 2878176,
+        "rawLR": [
+          0.0819482,
+          0.0819482
+        ],
+        "inputPeak": 0.0582764,
+        "outputPeak": 0.00582764,
+        "masterLR": [
+          0.0244801,
+          0.0244801
+        ]
+      },
+      {
+        "phase": "confirmedRestore",
+        "dist": 66,
+        "bypass": true,
+        "requested": 20,
+        "ack": 20,
+        "samples": 1,
+        "frame": 2890608,
+        "rawLR": [
+          0.044513,
+          0.044513
+        ],
+        "inputPeak": 0.0200167,
+        "outputPeak": 0.00200167,
+        "masterLR": [
+          0.00482603,
+          0.00482603
+        ]
+      }
+    ],
+    "hold5s": {
+      "after5sMarker": true,
+      "observations": 17,
+      "unchanged": true,
+      "elapsedMs": 5293.795,
+      "measuredAtLeast5s": true,
+      "frameDelta": 254064,
+      "audioSeconds": 5.293
+    },
+    "restore": {
+      "confirmed": true,
+      "sameDistAndBypass": true,
+      "neighborsUnchanged": true,
+      "directRestore": false
+    },
+    "sampleRate": 48000,
+    "callbackFrames": {
+      "start": 2385216,
+      "end": 2890608,
+      "delta": 505392,
+      "nondecreasing": true
+    },
+    "xrunsOrDropouts": {
+      "start": 0,
+      "end": 0,
+      "delta": 0,
+      "nondecreasing": true
+    },
+    "note": "Maxima from status polls only. Raw and master are decaying stereo meters. inputPeak is a track meter. No steady-state or sound quality inference. Null means unavailable. The 5 s marker alone is not a measured duration."
+  },
+  "encoders": {
+    "live": true,
+    "readings": [
+      {
+        "k": 4,
+        "expect": 66,
+        "display": [
+          "66",
+          "66"
+        ],
+        "held": false,
+        "enabled": true,
+        "requested": 21,
+        "applied": 21,
+        "frame": 12544128,
+        "outputPeak": 0.03882685303688049
+      },
+      {
+        "k": 1,
+        "expect": "dynamics",
+        "display": [
+          "24",
+          "DYNAMICS"
+        ],
+        "held": true,
+        "enabled": true,
+        "requested": 22,
+        "applied": 22,
+        "frame": 12550896,
+        "outputPeak": 0.0002255471918033436
+      },
+      {
+        "k": 1,
+        "expect": "eq",
+        "display": [
+          "25",
+          "EQ"
+        ],
+        "held": true,
+        "enabled": true,
+        "requested": 23,
+        "applied": 23,
+        "frame": 12552384,
+        "outputPeak": 1.6432899428764358e-05
+      },
+      {
+        "k": 1,
+        "expect": "dynamics",
+        "display": [
+          "24",
+          "DYNAMICS"
+        ],
+        "held": true,
+        "enabled": true,
+        "requested": 24,
+        "applied": 24,
+        "frame": 12554112,
+        "outputPeak": 0.0013449047692120075
+      },
+      {
+        "k": 1,
+        "expect": "dist",
+        "display": [
+          "23",
+          "DIST"
+        ],
+        "held": true,
+        "enabled": true,
+        "requested": 25,
+        "applied": 25,
+        "frame": 12559536,
+        "outputPeak": 0.011100945062935352
+      },
+      {
+        "k": 1,
+        "expect": "dist",
+        "display": [
+          "23",
+          "DIST"
+        ],
+        "held": false,
+        "enabled": true,
+        "requested": 25,
+        "applied": 25,
+        "frame": 12580848,
+        "outputPeak": 0.024522891268134117
+      },
+      {
+        "k": 2,
+        "expect": 4,
+        "display": [
+          "4",
+          "METAL"
+        ],
+        "held": true,
+        "enabled": true,
+        "requested": 26,
+        "applied": 26,
+        "frame": 12588960,
+        "outputPeak": 0.0005568022606894374
+      },
+      {
+        "k": 2,
+        "expect": 2,
+        "display": [
+          "2",
+          "OD"
+        ],
+        "held": true,
+        "enabled": true,
+        "requested": 28,
+        "applied": 28,
+        "frame": 12597024,
+        "outputPeak": 0.03822396695613861
+      },
+      {
+        "k": 2,
+        "expect": 3,
+        "display": [
+          "3",
+          "DS"
+        ],
+        "held": true,
+        "enabled": true,
+        "requested": 29,
+        "applied": 29,
+        "frame": 12603264,
+        "outputPeak": 0.009665537625551224
+      },
+      {
+        "k": 2,
+        "expect": 1,
+        "display": [
+          "1",
+          "BOOST"
+        ],
+        "held": true,
+        "enabled": true,
+        "requested": 31,
+        "applied": 31,
+        "frame": 12609840,
+        "outputPeak": 0.0007275978568941355
+      },
+      {
+        "k": 2,
+        "expect": 4,
+        "display": [
+          "4",
+          "METAL"
+        ],
+        "held": true,
+        "enabled": true,
+        "requested": 33,
+        "applied": 33,
+        "frame": 12621072,
+        "outputPeak": 0.024478871375322342
+      },
+      {
+        "k": 2,
+        "expect": 5,
+        "display": [
+          "5",
+          "FUZZ"
+        ],
+        "held": true,
+        "enabled": true,
+        "requested": 34,
+        "applied": 34,
+        "frame": 12628080,
+        "outputPeak": 0.002322208369150758
+      },
+      {
+        "k": 2,
+        "expect": 5,
+        "display": [
+          "5",
+          "FUZZ"
+        ],
+        "held": false,
+        "enabled": true,
+        "requested": 34,
+        "applied": 34,
+        "frame": 12649584,
+        "outputPeak": 0.005417919717729092
+      },
+      {
+        "k": 3,
+        "expect": -41,
+        "display": [
+          "-41",
+          "-41"
+        ],
+        "held": true,
+        "enabled": true,
+        "requested": 35,
+        "applied": 35,
+        "frame": 12660960,
+        "outputPeak": 0.039760056883096695
+      },
+      {
+        "k": 3,
+        "expect": -39,
+        "display": [
+          "-39",
+          "-39"
+        ],
+        "held": true,
+        "enabled": true,
+        "requested": 37,
+        "applied": 37,
+        "frame": 12668736,
+        "outputPeak": 0.019830850884318352
+      },
+      {
+        "k": 3,
+        "expect": -40,
+        "display": [
+          "-40",
+          "-40"
+        ],
+        "held": true,
+        "enabled": true,
+        "requested": 38,
+        "applied": 38,
+        "frame": 12674448,
+        "outputPeak": 0.005548024084419012
+      },
+      {
+        "k": 3,
+        "expect": -38,
+        "display": [
+          "-38",
+          "-38"
+        ],
+        "held": true,
+        "enabled": true,
+        "requested": 40,
+        "applied": 40,
+        "frame": 12680832,
+        "outputPeak": 0.001141264452598989
+      },
+      {
+        "k": 3,
+        "expect": -41,
+        "display": [
+          "-41",
+          "-41"
+        ],
+        "held": true,
+        "enabled": true,
+        "requested": 42,
+        "applied": 42,
+        "frame": 12689568,
+        "outputPeak": 0.03591346740722656
+      },
+      {
+        "k": 3,
+        "expect": -42,
+        "display": [
+          "-42",
+          "-42"
+        ],
+        "held": true,
+        "enabled": true,
+        "requested": 43,
+        "applied": 43,
+        "frame": 12694608,
+        "outputPeak": 0.004081218037754297
+      },
+      {
+        "k": 3,
+        "expect": -42,
+        "display": [
+          "-42",
+          "-42"
+        ],
+        "held": false,
+        "enabled": true,
+        "requested": 43,
+        "applied": 43,
+        "frame": 12715776,
+        "outputPeak": 0.022932756692171097
+      },
+      {
+        "k": 4,
+        "expect": 65,
+        "display": [
+          "65",
+          "65"
+        ],
+        "held": true,
+        "enabled": true,
+        "requested": 44,
+        "applied": 44,
+        "frame": 12722064,
+        "outputPeak": 0.0007442730711773038
+      },
+      {
+        "k": 4,
+        "expect": 63,
+        "display": [
+          "63",
+          "63"
+        ],
+        "held": true,
+        "enabled": true,
+        "requested": 46,
+        "applied": 46,
+        "frame": 12730320,
+        "outputPeak": 0.047421786934137344
+      },
+      {
+        "k": 4,
+        "expect": 64,
+        "display": [
+          "64",
+          "64"
+        ],
+        "held": true,
+        "enabled": true,
+        "requested": 47,
+        "applied": 47,
+        "frame": 12735888,
+        "outputPeak": 0.03359333425760269
+      },
+      {
+        "k": 4,
+        "expect": 62,
+        "display": [
+          "62",
+          "62"
+        ],
+        "held": true,
+        "enabled": true,
+        "requested": 49,
+        "applied": 49,
+        "frame": 12743664,
+        "outputPeak": 0.001983233727514744
+      },
+      {
+        "k": 4,
+        "expect": 65,
+        "display": [
+          "65",
+          "65"
+        ],
+        "held": true,
+        "enabled": true,
+        "requested": 51,
+        "applied": 51,
+        "frame": 12754416,
+        "outputPeak": 0.032383158802986145
+      },
+      {
+        "k": 4,
+        "expect": 66,
+        "display": [
+          "66",
+          "66"
+        ],
+        "held": true,
+        "enabled": true,
+        "requested": 52,
+        "applied": 52,
+        "frame": 12759888,
+        "outputPeak": 0.030098164454102516
+      },
+      {
+        "k": 4,
+        "expect": 66,
+        "display": [
+          "66",
+          "66"
+        ],
+        "held": false,
+        "enabled": true,
+        "requested": 52,
+        "applied": 52,
+        "frame": 12781056,
+        "outputPeak": 0.03248707950115204
+      },
+      {
+        "k": 4,
+        "expect": 66,
+        "display": [
+          "66",
+          "66"
+        ],
+        "held": false,
+        "enabled": true,
+        "requested": 52,
+        "applied": 52,
+        "frame": 13026624,
+        "outputPeak": 0.0355755053460598
+      },
+      {
+        "k": 4,
+        "expect": 66,
+        "display": [
+          "66",
+          "66"
+        ],
+        "held": false,
+        "enabled": false,
+        "requested": 53,
+        "applied": 53,
+        "frame": 13034688,
+        "outputPeak": 0.0001411571429343894
+      }
+    ],
+    "ledChanges": [
+      8,
+      true,
+      []
+    ],
+    "restored": true,
+    "xrunsOrDropouts": 0,
+    "frameDelta": 591552,
+    "result": "PASS"
+  }
+}

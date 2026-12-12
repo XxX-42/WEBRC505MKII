@@ -80,8 +80,10 @@ test('routes C++ AUTO RIFF through the BrowserAudioEngine Track A catalog slot',
 
   const result = await page.evaluate(async () => {
     const { BrowserAudioEngine } = await import('/src/audio/BrowserAudioEngine.ts');
-    const engine = new BrowserAudioEngine();
-    const context = engine.context;
+    // Match the direct worklet's silent clock while retaining the engine's
+    // normal 44.1 kHz rate and the actual Track A catalog routing.
+    const context = new AudioContext({ sampleRate: 44_100, latencyHint: 'interactive', sinkId: { type: 'none' } } as AudioContextOptions);
+    const engine = new BrowserAudioEngine({ context });
     await context.resume();
     engine.setFxType('track', 0, 'AUTO RIFF (EXPERIMENTAL)');
     engine.setFxNamedParameters('track', 0, {

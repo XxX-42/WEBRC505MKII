@@ -433,17 +433,19 @@ test('Classic LCD Bounce controls route another playing track into the destinati
   await button('exit').click(); await button('exit').click();
   await page.waitForTimeout(300);
   await track(1).click();
-  await page.waitForFunction(async () => {
-    const target = window.__rc505JsCapture.engine.tracks[0] as any;
-    return target.state === 'PLAYING' && !!target.audioBuffer && !target.historyBusy;
-  });
-  const result = await page.evaluate(async () => {
+  // Read the snapshot in the same turn as the finalization guard. A queued
+  // recording transition can run between two separate protocol messages.
+  const snapshot = await page.waitForFunction(() => {
     const audio = window.__rc505JsCapture.engine;
+    const target = audio.tracks[0] as any;
+    if (target.state !== 'PLAYING' || !target.audioBuffer || target.historyBusy) return null;
     const pcm = audio.tracks[0]!.getProjectPcmSnapshot()!;
     return { settings: audio.getBrowserBounceSettings(), channels: pcm.channelData.map((channel) => {
       let sum = 0; for (const sample of channel) sum += sample * sample; return Math.sqrt(sum / channel.length);
     }) };
   });
+  const result = (await snapshot.jsonValue())!;
+  await snapshot.dispose();
   expect(result.settings?.bounceIn[0]).toBe(true);
   expect(result.settings?.bounceTrack[1]).toBe(true);
   expect(result.channels).toHaveLength(2);

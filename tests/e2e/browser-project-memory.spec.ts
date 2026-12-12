@@ -390,7 +390,8 @@ test('Browser v2 archive round-trips verified track tempo while v1 imports stay 
 test('Browser project loads reject PCM, history, or transport edits completed during asynchronous reads', async ({ page }) => {
   await page.addInitScript(() => {
     navigator.mediaDevices.getUserMedia = async () => {
-      const context = new AudioContext();
+      const { AudioEngine } = await import('/src/audio/AudioEngine.ts');
+      const context = (AudioEngine.getInstance().tracks[0] as any).engine.context as AudioContext;
       const destination = context.createMediaStreamDestination();
       const oscillator = context.createOscillator();
       oscillator.frequency.value = 440;
@@ -506,13 +507,35 @@ test('Browser project loads reject PCM, history, or transport edits completed du
       const fileImport = memory.importFile(delayedFile);
       await fileRead.began;
       const recordingTrack = tracks[0] as any;
+      const source = recordingTrack.engine.currentInputStream as MediaStreamAudioSourceNode;
+      const meter = context.createAnalyser();
+      source.connect(meter);
+      const samples = new Float32Array(meter.fftSize);
+      const inputDeadline = Date.now() + 5_000;
+      try {
+        do {
+          meter.getFloatTimeDomainData(samples);
+          if (samples.some(value => Math.abs(value) > 0.1)) break;
+          if (Date.now() >= inputDeadline) throw new Error('The synthetic microphone has not delivered audio');
+          await new Promise(resolve => window.setTimeout(resolve, 10));
+        } while (true);
+      } finally {
+        source.disconnect(meter);
+      }
       recordingTrack.triggerRecord();
       const recordingDeadline = Date.now() + 5_000;
       while (Date.now() < recordingDeadline && recordingTrack.state !== 'RECORDING') {
         await new Promise((resolve) => window.setTimeout(resolve, 10));
       }
       if (recordingTrack.state !== 'RECORDING') throw new Error('Concurrent Browser recording did not become active');
-      await new Promise((resolve) => window.setTimeout(resolve, 150));
+      // Count frames actually submitted by the tap. Wall time also runs when
+      // the headless audio thread is descheduled.
+      while (recordingTrack.recordingFramesCaptured < context.sampleRate * 0.15) {
+        if (Date.now() >= recordingDeadline || recordingTrack.state !== 'RECORDING') {
+          throw new Error(`Concurrent recording stalled: ${recordingTrack.recordingDiagnostic || recordingTrack.recordingFramesCaptured}`);
+        }
+        await new Promise(resolve => window.setTimeout(resolve, 10));
+      }
       await recordingTrack.stopRecording();
       const finalizationDeadline = Date.now() + 5_000;
       while (Date.now() < finalizationDeadline && recordingTrack.historyBusy) {

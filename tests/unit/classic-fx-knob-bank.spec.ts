@@ -118,6 +118,25 @@ async function setup(mode: 'browser' | 'native', location: Path, id: 'A' | 'B' |
 
 afterEach(() => { vi.useRealTimers(); vi.restoreAllMocks(); vi.resetModules(); localStorage.clear(); });
 
+it.each([0, 1])('a deferred input EDIT follows the Play page identity after refresh to page %i', async pageIndex => {
+  const classicState = ref({ view: { kind: 'play', pageIndex: 0 } });
+  vi.doMock('../../src/composables/useDevicePanel', () => ({ useDevicePanel: () => ({ classicState }) }));
+  const { wrapper } = await setup('browser', 'input');
+  try {
+    const edit = wrapper.getComponent('[data-testid="input-fx-edit-button"]');
+    edit.vm.$emit('press');
+    edit.vm.$emit('release');
+    expect(wrapper.emitted('edit')).toBeUndefined();
+    classicState.value = { view: { kind: 'play', pageIndex } };
+    await nextTick();
+    await vi.advanceTimersByTimeAsync(320);
+    expect(wrapper.emitted('edit') ?? []).toHaveLength(pageIndex === 0 ? 1 : 0);
+  } finally {
+    wrapper.unmount();
+    vi.doUnmock('../../src/composables/useDevicePanel');
+  }
+});
+
 describe.each(['input', 'track'] as const)('%s with the actual bank confirmation watcher', path => {
   it.each(['native', 'browser'] as const)('keeps one %s drag across Bank ACKs, reversal and return from EQ', async mode => {
     const id = path === 'input' ? (mode === 'native' ? 'A' : 'B') : (mode === 'native' ? 'C' : 'D');

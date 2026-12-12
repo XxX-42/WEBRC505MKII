@@ -1,6 +1,6 @@
 import path from 'node:path';
 import { expect, test, type Locator } from '@playwright/test';
-import { startBrowserAudio } from './uiHelpers';
+import { openLegacyFx } from './legacyFxFixture';
 
 const initScriptPath = path.join(process.cwd(), 'tests', 'e2e', 'initMocks.js');
 
@@ -9,8 +9,7 @@ test.beforeEach(async ({ page }) => {
 });
 
 test('exposes and persists the two HRM MANUAL voices in Browser Input and Track panels', async ({ page }) => {
-  await page.goto('/?audio=browser&ui=tech');
-  await startBrowserAudio(page);
+  await openLegacyFx(page);
 
   const setRange = async (targetEditor: Locator, label: string, value: number) => {
     await targetEditor.getByLabel(label).evaluate((element, nextValue) => {
@@ -60,10 +59,9 @@ test('exposes and persists the two HRM MANUAL voices in Browser Input and Track 
       && saved.trackSlots[0].manualHarmonistParameters?.voice2Interval === -12;
   });
 
-  await page.reload();
-  await startBrowserAudio(page);
-  const restoredInput = page.locator('[data-panel="input-fx"] [data-hrm-manual-editor]');
-  const restoredTrack = page.locator('[data-panel="track-fx"] [data-hrm-manual-editor]');
+  await openLegacyFx(page, true);
+  const restoredInput = page.locator('.top-panel [data-panel="input-fx"] [data-hrm-manual-editor]');
+  const restoredTrack = page.locator('.top-panel [data-panel="track-fx"] [data-hrm-manual-editor]');
   await expect(restoredInput).toBeVisible();
   await expect(restoredInput.getByLabel('Harmony voice 1 interval in semitones')).toHaveValue('-7');
   await expect(restoredInput.getByLabel('Harmony voice 2 interval in semitones')).toHaveValue('5');

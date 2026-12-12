@@ -7,6 +7,15 @@ import { findLcdField, lcdScreen, openClassicFxEditor, selectLcdEnum, startBrows
 const encoder = (page: Page, index: number): Locator => page.locator(`[data-panel-control="screen-encoder-${index}"]`);
 const nextPage = (page: Page): Locator => page.getByRole('button', { name: 'Next display page', exact: true });
 const exit = (page: Page): Locator => page.getByRole('button', { name: 'Exit current page', exact: true });
+async function openPreview(page: Page) {
+  await page.goto('/?audio=browser&ui=classic');
+  await expect(page.getByTestId('rc505-physical-face')).toHaveAttribute('data-preview', 'true');
+  await page.bringToFront();
+  await page.evaluate(async () => {
+    await document.fonts.ready;
+    await new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve())));
+  });
+}
 const { effects: guideEffects } = JSON.parse(readFileSync(
   new URL('../../src/audio/fx/official/parameter-guide.json', import.meta.url), 'utf8',
 )) as { effects: Array<{ name: string; scope: string }> };
@@ -29,7 +38,7 @@ test('FX preview before START AUDIO edits the same LCD fields and discards the d
     };
   });
   await page.setViewportSize({ width: 1920, height: 1080 });
-  await page.goto('/?audio=browser&ui=classic');
+  await openPreview(page);
   const start = page.getByTestId('start-audio');
   await expect(start).toHaveText('START AUDIO');
   const localFx = () => page.evaluate(() => localStorage.getItem('webrc505_top_panel'));
@@ -80,7 +89,7 @@ test('a saved FILTER keeps its legacy processor but is absent from the new choic
       { id: 'D', type: 'SLICER', active: false, value: 0 },
     ],
   })));
-  await page.goto('/?audio=browser&ui=classic');
+  await openPreview(page);
   await page.getByTestId('input-fx-edit-button').click();
   const type = lcdScreen(page).getByTestId('lcd-field-type');
   await expect(type).toHaveAttribute('aria-valuetext', 'FILTER (LEGACY)');
@@ -94,7 +103,7 @@ test('a saved FILTER keeps its legacy processor but is absent from the new choic
 for (const location of ['input', 'track'] as const) {
   test(`Classic ${location} FX follows the guide and keeps settings to the left`, async ({ page }) => {
     await page.setViewportSize({ width: 1920, height: 1080 });
-    await page.goto('/?audio=browser&ui=classic');
+    await openPreview(page);
     const screen = lcdScreen(page);
     const previous = page.getByRole('button', { name: 'Previous display page', exact: true });
     const settingsKeys = ['fx-slot-sw', 'fx-switch-mode', 'fx-insert'];

@@ -32,10 +32,16 @@ test(`Native browser bridge exports a stereo tone through ${rendererName} HQ_REN
     }
     expect(ready, 'Native simulation host did not start on 127.0.0.1:18755').toBe(true);
 
-    await page.goto('/');
+    await page.goto('/?audio=native&ui=classic');
     const strip = page.locator('[data-track-id="1"]');
     await expect(page.locator('.top-status-strip')).toContainText('NATIVE AUDIO READY', { timeout: 20_000 });
-    await expect(page.locator('.top-status-strip')).toContainText('TRACK A–D AVAILABLE');
+    await expect.poll(() => page.evaluate(async () => {
+      const { AudioEngine } = await import('/src/audio/AudioEngine.ts');
+      return [0, 1, 2, 3].map(index => {
+        const slot = AudioEngine.getInstance().getNativeCatalogFxSlotStatus('track', index);
+        return !!slot?.acknowledged && !slot.pendingApply && !slot.pendingRestart && !slot.error;
+      });
+    })).toEqual([true, true, true, true]);
 
     // The explicit simulation host feeds a synthetic 440 Hz tone. This checks
     // the real browser-to-loopback HTTP and WAV export path, not device input,
@@ -70,6 +76,14 @@ test(`Native browser bridge exports a stereo tone through ${rendererName} HQ_REN
       return status.nativeTracks?.find((track) => track.trackId === 1)?.state;
     }).toBe('Stopped');
 
+    await page.evaluate(async () => {
+      const { AudioEngine } = await import('/src/audio/AudioEngine.ts');
+      await AudioEngine.getInstance().setMonitoring(false);
+    });
+    await expect.poll(() => page.evaluate(async () => {
+      const { AudioEngine } = await import('/src/audio/AudioEngine.ts');
+      return AudioEngine.getInstance().monitoringEnabled;
+    })).toBe(false);
     // The simulation input duplicates mono into both channels. Import a
     // separately authored stereo 440 Hz fixture through the real project path
     // so the export can prove channel separation as well as pitch conversion.

@@ -1,6 +1,6 @@
 import path from 'node:path';
 import { expect, test, type Locator } from '@playwright/test';
-import { startBrowserAudio } from './uiHelpers';
+import { openLegacyFx } from './legacyFxFixture';
 
 const initScriptPath = path.join(process.cwd(), 'tests', 'e2e', 'initMocks.js');
 
@@ -9,8 +9,7 @@ test.beforeEach(async ({ page }) => {
 });
 
 test('exposes and persists VOCODER filterbank, carrier and mix on Browser Input and Track panels', async ({ page }) => {
-  await page.goto('/?audio=browser&ui=tech');
-  await startBrowserAudio(page);
+  await openLegacyFx(page);
 
   const setRange = async (editor: Locator, label: string, value: number) => {
     await editor.getByLabel(label).evaluate((element, nextValue) => {
@@ -57,10 +56,9 @@ test('exposes and persists VOCODER filterbank, carrier and mix on Browser Input 
       && saved.trackSlots[0].vocoderParameters?.mixPercent === 65;
   });
 
-  await page.reload();
-  await startBrowserAudio(page);
-  const restoredInput = page.locator('[data-panel="input-fx"] [data-vocoder-editor]');
-  const restoredTrack = page.locator('[data-panel="track-fx"] [data-vocoder-editor]');
+  await openLegacyFx(page, true);
+  const restoredInput = page.locator('.top-panel [data-panel="input-fx"] [data-vocoder-editor]');
+  const restoredTrack = page.locator('.top-panel [data-panel="track-fx"] [data-vocoder-editor]');
   await expect(restoredInput).toBeVisible();
   await expect(restoredInput.getByLabel('VOCODER filterbank bands')).toHaveValue('12');
   await expect(restoredInput.getByLabel('VOCODER carrier')).toHaveValue('2');
@@ -72,8 +70,7 @@ test('exposes and persists VOCODER filterbank, carrier and mix on Browser Input 
 });
 
 test('exposes and persists OSC VOC (M) MIDI carrier controls on Browser Input and Track banks', async ({ page }) => {
-  await page.goto('/?audio=browser&ui=tech');
-  await startBrowserAudio(page);
+  await openLegacyFx(page);
 
   const setRange = async (editor: Locator, label: string, value: number) => {
     await editor.getByLabel(label).evaluate((element, nextValue) => {
@@ -124,10 +121,9 @@ test('exposes and persists OSC VOC (M) MIDI carrier controls on Browser Input an
       && saved.trackSlots[0].oscVocParameters?.mixPercent === 63;
   });
 
-  await page.reload();
-  await startBrowserAudio(page);
-  const restoredInput = page.locator('[data-panel="input-fx"] [data-osc-voc-editor]');
-  const restoredTrack = page.locator('[data-panel="track-fx"] [data-osc-voc-editor]');
+  await openLegacyFx(page, true);
+  const restoredInput = page.locator('.top-panel [data-panel="input-fx"] [data-osc-voc-editor]');
+  const restoredTrack = page.locator('.top-panel [data-panel="track-fx"] [data-osc-voc-editor]');
   await expect(restoredInput).toBeVisible();
   await expect(restoredInput.getByLabel('OSC VOC carrier waveform')).toHaveValue('2');
   await expect(restoredInput.getByLabel('OSC VOC MIDI channel')).toHaveValue('7');

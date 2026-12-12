@@ -1,9 +1,24 @@
 import fs from 'node:fs/promises';
+import { createServer } from 'node:net';
+import { once } from 'node:events';
 import { spawn, type ChildProcess } from 'node:child_process';
 import { expect, test, type Page } from '@playwright/test';
 import { findLcdField, lcdScreen, openClassicFxEditor, selectLcdEnum, setLcdBoolean, setLcdRange, startBrowserAudio } from './uiHelpers';
 
 const simulationHost = process.env.NATIVE_BRIDGE_SIMULATION_EXECUTABLE;
+
+async function checkFaceplate(page: Page) {
+  const face = page.getByTestId('rc505-physical-face');
+  await expect(face).toBeVisible();
+  const power = face.getByRole('switch', { name: 'POWER', exact: true });
+  await expect(power).toBeVisible();
+  await expect(power).toHaveAttribute('aria-checked', 'true');
+  await expect(face.locator('button:visible:not(.rear-power)')).toHaveCount(41);
+  await expect(face.locator('button:visible')).toHaveCount(42);
+  await expect(face.locator('.hardware-knob-wrapper:visible')).toHaveCount(7);
+  await expect(face.locator('.hardware-fader')).toHaveCount(5);
+  return face;
+}
 
 async function actualTrackState(page: Page): Promise<string> {
   return page.evaluate(async () => {
@@ -18,20 +33,18 @@ test('replica keeps the physical control inventory and warns below readable view
   for (const viewport of [{ width: 1920, height: 1080 }, { width: 1366, height: 768 }, { width: 390, height: 844 }]) {
     await page.setViewportSize(viewport);
     await page.goto('/?audio=browser&ui=classic');
-    const face = page.getByTestId('rc505-physical-face');
-    await expect(face).toBeVisible();
-    await expect(face.locator('button:visible')).toHaveCount(41);
-    await expect(face.locator('.hardware-knob-wrapper:visible')).toHaveCount(7);
-    await expect(face.locator('.hardware-fader')).toHaveCount(5);
-    await expect(face.getByRole('button', { name: 'Toggle Undo/Redo control layer', exact: true })).toBeDisabled();
-    await expect(face.getByRole('button', { name: 'Record or play track', exact: true }).first()).toBeDisabled();
-    const disabledRecord = face.locator('.track-strip[data-track-id="1"] [data-panel-control="record-play"]');
-    await expect(disabledRecord).toHaveCSS('opacity', '0.64');
-    await expect(disabledRecord.locator('.button-label')).toHaveCSS('color', 'rgb(241, 242, 245)');
-    await expect(face.locator('.track-strip[data-track-id="1"] .stop-disc')).toHaveCSS('opacity', '0.62');
+    const face = await checkFaceplate(page);
+    await expect(face).toHaveAttribute('data-preview', 'true');
+    await expect(face.getByRole('button', { name: 'Toggle Undo/Redo control layer', exact: true })).toBeEnabled();
+    const record = face.getByRole('button', { name: 'Record or play track', exact: true }).first();
+    await expect(record).toBeEnabled();
+    await expect(record).toHaveCSS('opacity', '1');
+    await expect(record.locator('.button-label')).toHaveCSS('color', 'rgb(211, 215, 223)');
+    await expect(face.locator('.track-strip[data-track-id="1"] .stop-disc')).toHaveCSS('opacity', '1');
+    await expect(page.getByTestId('start-audio')).toHaveText('START AUDIO');
     if (viewport.width === 1366) {
       const memoryCells = page.locator('.play-memory-large, .play-memory-name');
-      expect(await memoryCells.allTextContents()).toEqual(['--', '—EDITED · PARTIAL']);
+      await expect(memoryCells).toHaveText(['01', 'Memory01']);
       expect(await memoryCells.evaluateAll((elements) => elements.every((element) => {
         return element.scrollWidth <= element.clientWidth && element.scrollHeight <= element.clientHeight;
       }))).toBe(true);
@@ -60,11 +73,17 @@ test('hardware MENU, LOOP and RHYTHM controls navigate in the physical LCD witho
   await expect(screen).toBeVisible();
   await expect(screen).toContainText(/SYSTEM|MENU|SETTINGS/i);
   await expect(page.locator('.device-drawer-layer[data-open="true"]')).toHaveCount(0);
-  // INPUT is unavailable in Browser mode, so keyboard focus skips its
-  // disabled encoder and lands on OUTPUT, the first operable menu item.
+  // INPUT now has a SETUP page. Its unsupported hardware controls stay disabled.
   const inputEncoder = face.locator('[data-panel-control="screen-encoder-1"]');
   const outputEncoder = face.locator('[data-panel-control="screen-encoder-2"]');
-  await expect(inputEncoder).toHaveAttribute('tabindex', '-1');
+  await expect(inputEncoder).toHaveAttribute('tabindex', '0');
+  await expect(inputEncoder).toBeFocused();
+  await inputEncoder.press('Enter');
+  await expect(screen).toHaveAttribute('data-classic-screen', 'editor-input');
+  await expect(screen.locator('[data-field-key="input-eq"]')).toHaveClass(/is-disabled/);
+  await page.getByRole('button', { name: 'Exit current page', exact: true }).click();
+  await expect(inputEncoder).toBeFocused();
+  await page.keyboard.press('Tab');
   await expect(outputEncoder).toBeFocused();
   await outputEncoder.press('Enter');
   await expect(screen).toHaveAttribute('data-classic-screen', 'editor-output');
@@ -78,9 +97,9 @@ test('hardware MENU, LOOP and RHYTHM controls navigate in the physical LCD witho
   await rhythmEdit.click();
   await expect(screen).toContainText(/RHYTHM/i);
   await expect(screen.locator('.lcd-name')).toHaveCount(0);
-  const rhythmVolumeLabel = screen.locator('[data-field-key="volume"] .lcd-field-label');
-  await expect(rhythmVolumeLabel).toHaveText('VOLUME');
-  const labelWidths = await rhythmVolumeLabel.evaluate((element) => ({ scroll: element.scrollWidth, client: element.clientWidth }));
+  const genreLabel = screen.locator('[data-field-key="genre"] .lcd-field-label');
+  await expect(genreLabel).toHaveText('GENRE');
+  const labelWidths = await genreLabel.evaluate((element) => ({ scroll: element.scrollWidth, client: element.clientWidth }));
   expect(labelWidths.scroll).toBeLessThanOrEqual(labelWidths.client);
   await expect(screen.locator('[data-field-key="pattern"] .lcd-field-label')).toHaveText('PATTERN');
   await screen.screenshot({ path: testInfo.outputPath('lcd-editor-1920.png') });
@@ -89,7 +108,15 @@ test('hardware MENU, LOOP and RHYTHM controls navigate in the physical LCD witho
   const patternField = await findLcdField(page, 'pattern');
   const pattern = patternField.getByTestId('lcd-field-pattern');
   await expect(pattern).toBeEnabled();
-  await expect(JSON.parse((await pattern.getAttribute('data-option-labels')) ?? '[]')).toHaveLength(240);
+  const genres: string[] = JSON.parse((await screen.getByTestId('lcd-field-genre').getAttribute('data-option-labels'))!);
+  const patterns: number[] = [];
+  for (const genre of genres) {
+    await selectLcdEnum(page, 'genre', genre);
+    const labels: string[] = JSON.parse((await pattern.getAttribute('data-option-labels'))!);
+    expect(labels.every(label => label.includes(' · ' + genre + ' / '))).toBe(true);
+    patterns.push(...labels.map(label => parseInt(label, 10)));
+  }
+  expect(patterns).toEqual(Array.from({ length: 240 }, (_, i) => i + 1));
   await selectLcdEnum(page, 'pattern', '240');
   await expect(pattern).toHaveAttribute('aria-valuetext', /240 ·/);
   await selectLcdEnum(page, 'variation', 'D');
@@ -133,18 +160,23 @@ test('LCD Input FX exposes slot, type, active and named parameters across PAGE s
   await expect(page.locator('.device-drawer-layer[data-open="true"]')).toHaveCount(0);
 
   await selectLcdEnum(page, 'slot', 'B');
+  const previous = page.getByRole('button', { name: 'Previous display page', exact: true });
+  while (!await screen.getByTestId('lcd-field-type').count()) {
+    expect(await screen.getAttribute('data-page-counter')).not.toMatch(/^1\//);
+    await previous.click();
+  }
   await selectLcdEnum(page, 'type', 'PREAMP');
-  await setLcdBoolean(page, 'active', true);
-  const activeField = await findLcdField(page, 'active');
-  await expect(activeField.getByTestId('lcd-field-active')).toHaveAttribute('aria-pressed', 'true');
+  await previous.click();
+  await setLcdBoolean(page, 'fx-slot-sw', true);
+  await expect(screen.getByTestId('lcd-field-fx-slot-sw')).toHaveAttribute('aria-pressed', 'true');
 
   const gainField = await findLcdField(page, 'input-gainPercent');
-  await expect(screen.locator('.lcd-row.top')).toContainText('2/4');
+  await expect(screen).toHaveAttribute('data-page-counter', '7/8');
   await setLcdRange(page, 'input-gainPercent', 73);
   await expect(gainField.getByTestId('lcd-field-input-gainPercent')).toHaveValue('73');
 
   await page.getByRole('button', { name: 'Next display page', exact: true }).click();
-  await expect(screen.locator('.lcd-row.top')).toContainText('3/4');
+  await expect(screen).toHaveAttribute('data-page-counter', '8/8');
   await expect(screen.locator('.lcd-field-grid [data-field-key^="input-"]')).toHaveCount(2);
   await expect(page.locator('.device-drawer-layer[data-open="true"]')).toHaveCount(0);
 });
@@ -157,21 +189,27 @@ test('Native simulation bridge readiness is visible on the shared Classic facepl
   let host: ChildProcess | undefined;
   let hostStartError: Error | undefined;
   try {
-    let preexistingHealth = false;
-    try {
-      preexistingHealth = (await fetch('http://127.0.0.1:18755/health')).ok;
-    } catch {
-      // The simulation must own the port before readiness is checked.
-    }
-    expect(preexistingHealth, 'Port 18755 must be free before starting the Native simulation host.').toBe(false);
-    host = spawn(simulationHost, [], { env: { ...process.env, WEBRC_NATIVE_BRIDGE_PORT: '18755' }, stdio: 'ignore' });
+    // Keep this simulation independent of other suites' 18755 hosts.
+    const reservation = createServer().listen(0, '127.0.0.1');
+    await once(reservation, 'listening');
+    const address = reservation.address();
+    reservation.close();
+    await once(reservation, 'close');
+    if (!address || typeof address === 'string') throw new Error('No loopback simulation port available.');
+    const port = String(address.port);
+    await page.route('http://127.0.0.1:18755/**', route => {
+      const url = new URL(route.request().url());
+      url.port = port;
+      return route.continue({ url: url.href });
+    });
+    host = spawn(simulationHost, [], { env: { ...process.env, WEBRC_NATIVE_BRIDGE_PORT: port }, stdio: 'ignore', windowsHide: true });
     host.once('error', (error) => { hostStartError = error; });
     let ready = false;
     for (let attempt = 0; attempt < 100; attempt += 1) {
       if (hostStartError) throw hostStartError;
       if (host.exitCode !== null) throw new Error(`Native simulation host exited early with code ${host.exitCode}`);
       try {
-        const response = await fetch('http://127.0.0.1:18755/health');
+        const response = await fetch(`http://127.0.0.1:${port}/health`);
         ready = response.ok && (await response.json()).ok === true;
         if (ready) break;
       } catch {
@@ -179,22 +217,22 @@ test('Native simulation bridge readiness is visible on the shared Classic facepl
       }
       await new Promise((resolve) => setTimeout(resolve, 50));
     }
-    expect(ready, 'Native simulation host did not start on 127.0.0.1:18755').toBe(true);
+    expect(ready, `Native simulation host did not start on 127.0.0.1:${port}`).toBe(true);
     await page.goto('/?audio=native&ui=classic');
     await expect(page.locator('.status-pill')).toContainText('NATIVE AUDIO READY', { timeout: 15_000 });
-    const face = page.getByTestId('rc505-physical-face');
-    await expect(face.locator('button:visible')).toHaveCount(41);
-    await expect(face.locator('.hardware-knob-wrapper:visible')).toHaveCount(7);
-    await expect(face.locator('.hardware-fader')).toHaveCount(5);
+    await expect(page.getByRole('button', { name: 'AUDIO NATIVE', exact: true })).toBeVisible();
+    await expect(page.getByTestId('start-audio')).toHaveText('READY');
+    await checkFaceplate(page);
     await expect(page.locator('.device-drawer-layer[data-open="true"]')).toHaveCount(0);
     const result = {
       mode: 'Native simulation',
       simulation: true,
       physicalDeviceValidated: false,
       bridgeStatus: (await page.locator('.status-pill').innerText()).trim(),
-      capabilitySummary: (await page.locator('.mode-summary').innerText()).trim(),
+      capabilitySummary: await page.evaluate(async () =>
+        (await import('/src/audio/AudioEngine.ts')).AudioEngine.getInstance().getCapabilities().modeSummary),
       lcdStatus: (await page.locator('[data-testid="rc505-lcd-screen"]').innerText()).trim(),
-      controlCounts: { buttons: 41, knobs: 7, faders: 5 },
+      controlCounts: { buttons: 42, knobs: 7, faders: 5 },
       commandWritten: false,
     };
     await fs.writeFile(testInfo.outputPath('native-simulation-bridge.json'), JSON.stringify(result, null, 2));
@@ -216,8 +254,8 @@ test('real Browser UI starts on a gesture and records, plays, overdubs and stops
   // AudioContext, worklets and TrackAudio remain in use; this is not hardware RTL.
   await page.goto('/?audio=browser&ui=classic');
   await expect(page.getByTestId('start-audio')).toHaveText('START AUDIO');
-  await page.getByTestId('start-audio').click();
-  await expect(page.getByTestId('input-status')).toHaveText('INPUT READY · OUTPUT READY', { timeout: 25000 });
+  await startBrowserAudio(page);
+  await expect(page.getByTestId('rc505-physical-face')).not.toHaveAttribute('data-preview', 'true');
   const firstTrack = page.locator('.track-strip[data-track-id="1"]');
   const record = firstTrack.getByRole('button', { name: 'Record or play track', exact: true });
   const stop = firstTrack.getByRole('button', { name: 'Stop track (hold to clear)', exact: true });
@@ -242,11 +280,14 @@ test('real Browser UI starts on a gesture and records, plays, overdubs and stops
   const result = await page.evaluate(async () => {
     const { AudioEngine } = await import('/src/audio/AudioEngine.ts');
     const engine = AudioEngine.getInstance();
-    const track = engine.tracks[0] as any;
-    const samples: Float32Array = track.audioBuffer?.getChannelData(0) ?? new Float32Array();
+    // Read the stopped engine's PCM, including WASM-owned buffers.
+    const { decodeProjectArchive } = await import('/src/audio/projectArchive.ts');
+    const archive = await decodeProjectArchive(await engine.exportProjectArchive('virtual capture'));
+    const track = archive.tracks[0];
+    if (!track?.pcm) throw new Error('Missing recorded PCM.');
     let peak = 0;
-    for (const sample of samples) peak = Math.max(peak, Math.abs(sample));
-    return { frames: samples.length, sampleRate: track.audioBuffer?.sampleRate ?? 0, channels: track.audioBuffer?.numberOfChannels ?? 0, peak, ready: engine.getUiStatus().ready };
+    for (let i = 0; i < track.pcm.length; i += track.channels) peak = Math.max(peak, Math.abs(track.pcm[i]!));
+    return { frames: track.frameCount, sampleRate: track.sampleRate, channels: track.channels, peak, ready: engine.getUiStatus().ready };
   });
   expect(result.frames).toBeGreaterThan(0);
   // Chromium's virtual capture device exposes two input channels here, and the

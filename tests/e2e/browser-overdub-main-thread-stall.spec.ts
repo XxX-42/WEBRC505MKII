@@ -1,39 +1,42 @@
 import { expect, test } from '@playwright/test';
-import { startBrowserAudio } from './uiHelpers';
+import { startJsCapture } from './jsCaptureFixture';
 
 for (const blockedMs of [50, 100, 500]) {
   test(`Browser overdub survives or rolls back a ${blockedMs} ms main-thread block`, async ({ page }, testInfo) => {
     await page.addInitScript(() => {
       navigator.mediaDevices.getUserMedia = async () => {
-        const context = new AudioContext();
+        // Stress the main thread without introducing an unrelated second
+        // synthetic device clock into the capture continuity check.
+        const { AudioEngine } = await import('/src/audio/AudioEngine.ts');
+        const context = (AudioEngine.getInstance().tracks[0] as any).engine.context as AudioContext;
         const merger = context.createChannelMerger(2);
         const destination = context.createMediaStreamDestination();
+        const start = context.currentTime;
         [371, 887].forEach((frequency, channel) => {
           const oscillator = context.createOscillator();
           const gain = context.createGain();
-          oscillator.frequency.value = frequency;
+          // Both takes use this stream. A fixed tone can cancel for a whole
+          // 1024-frame block when two loops start half a cycle apart. Sweep
+          // continuously so successive takes contain different frequencies.
+          const hzPerSecond = channel === 0 ? 300 : 400;
+          oscillator.frequency.setValueAtTime(frequency, start);
+          oscillator.frequency.linearRampToValueAtTime(frequency + 30 * hzPerSecond, start + 30);
           gain.gain.value = channel === 0 ? 0.24 : 0.13;
           oscillator.connect(gain).connect(merger, 0, channel);
-          oscillator.start();
+          oscillator.start(start);
         });
         merger.connect(destination);
         await context.resume();
         return destination.stream;
       };
     });
-    await page.goto('/?audio=browser&ui=classic');
-    await startBrowserAudio(page);
+    await startJsCapture(page);
 
     const evidence = await page.evaluate(async (blockedMs) => {
-      const [{ AudioEngine }, { TrackState }] = await Promise.all([
-        import('../../src/audio/AudioEngine'), import('../../src/core/types'),
-      ]);
-      const engine = AudioEngine.getInstance();
-      const tracks = engine.tracks.slice(0, 2) as import('../../src/audio/TrackAudio').TrackAudio[];
-      // App and test code are served through Vite; use the mounted app's facade.
-      const root = document.querySelector('.app-root') as HTMLElement & { __vueParentComponent?: { setupState?: { engine?: typeof engine } } };
-      const appEngine = root?.__vueParentComponent?.setupState?.engine ?? engine;
-      const sessionTracks = appEngine.tracks.slice(0, tracks.length);
+      const { TrackState } = await import('../../src/core/types');
+      const { engine } = window.__rc505JsCapture;
+      // Inspect the active JS worklet ports and committed buffers on the same two tracks.
+      const sessionTracks = engine.tracks.slice(0, 2) as any[];
       const runtime = sessionTracks[0]!.engine as import('../../src/audio/BrowserAudioEngine').BrowserAudioEngine;
       const context = runtime.context;
       const assert = (ok: unknown, message: string) => { if (!ok) throw new Error(message); };
@@ -69,18 +72,6 @@ for (const blockedMs of [50, 100, 500]) {
       }
 
       await runtime.ensureTrackIoWorkletModule();
-      const frames = Math.ceil(context.sampleRate * 0.9);
-      const capture = new AudioWorkletNode(context, 'rc505-loopback-capture', {
-        numberOfInputs: 1, numberOfOutputs: 1,
-        processorOptions: { captureFrames: frames },
-      });
-      const sink = context.createGain();
-      sink.gain.value = 0;
-      const played = new Promise<Float32Array>(resolve => {
-        capture.port.onmessage = ({ data }) => resolve(data.samples);
-      });
-      capture.connect(sink).connect(context.destination);
-      runtime.masterGainNode.connect(capture);
       const observed = sessionTracks.map(() => ({
         edits: [] as Array<{ sequence: number; from: number; to: number; indices: Uint32Array; values: Float32Array; right: Float32Array; old: Float32Array; oldRight: Float32Array }>,
         ack: null as null | { overflowFrames: number; overflowEvents: number; patchesSent: number; requestedStopFrame: number },
@@ -105,8 +96,26 @@ for (const blockedMs of [50, 100, 500]) {
           original.call(node.port, event);
         };
       }
-      await until(() => observed.every(witness => witness.edits.length >= 3), 'overdub live patches');
+      // Exclude processor setup time from the fixed master-output window.
+      // The live patch lead-in places the stall after the first warmup block.
+      const frames = Math.ceil(context.sampleRate * 0.9);
+      const capture = new AudioWorkletNode(context, 'rc505-loopback-capture', {
+        numberOfInputs: 1, numberOfOutputs: 1,
+        processorOptions: { captureFrames: frames },
+      });
+      const sink = context.createGain();
+      sink.gain.value = 0;
+      const played = new Promise<Float32Array>(resolve => {
+        capture.port.onmessage = ({ data }) => resolve(data.samples);
+      });
+      const captureStart = context.currentTime;
+      runtime.masterGainNode.connect(capture);
+      capture.connect(sink).connect(context.destination);
+      await until(() => context.currentTime >= captureStart + 1024 / context.sampleRate
+        && observed.every(witness => witness.edits.length >= 3), 'overdub live patches');
+      const stallStartFrame = Math.round((context.currentTime - captureStart) * context.sampleRate);
       const elapsedMs = stall();
+      const stallEndFrame = Math.round((context.currentTime - captureStart) * context.sampleRate);
       await wait(140);
       for (const track of sessionTracks) track.triggerRecord();
       await until(() => sessionTracks.every(track => track.state === TrackState.PLAYING && track.overdubProcessor === null), 'overdub stop ACK');
@@ -160,11 +169,14 @@ for (const blockedMs of [50, 100, 500]) {
           diagnostic: track.overdubDiagnostic,
         };
       });
-      return { sampleRate: context.sampleRate, elapsedMs, minimumBlockRms, overdubs };
+      return { sampleRate: context.sampleRate, elapsedMs, minimumBlockRms, overdubs,
+        stallStartFrame, stallEndFrame, captureFrames: samples.length };
     }, blockedMs);
 
     await testInfo.attach('production-audio-receipt', { body: JSON.stringify(evidence, null, 2), contentType: 'application/json' });
     expect(evidence.elapsedMs).toBeGreaterThanOrEqual(blockedMs);
+    expect(evidence.stallStartFrame).toBeGreaterThanOrEqual(1024);
+    expect(evidence.stallEndFrame).toBeLessThanOrEqual(Math.floor(evidence.captureFrames / 1024) * 1024);
     expect(evidence.minimumBlockRms).toBeGreaterThan(0.01);
     expect(evidence.overdubs).toHaveLength(2);
     for (const take of evidence.overdubs) {

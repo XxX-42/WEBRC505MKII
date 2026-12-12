@@ -4,6 +4,7 @@ import { findEnhancedControl, openEnhancedTools, selectEnhancedEnum, selectEnhan
 
 declare global {
   interface Window {
+    __pitchEngine: import('../../src/audio/AudioEngine').AudioEngine;
     __rc505AudioResumeObservations?: {
       calls: Array<{ state: string; activated: boolean }>;
     };
@@ -11,6 +12,20 @@ declare global {
 }
 
 const initScriptPath = path.join(process.cwd(), 'tests', 'e2e', 'initMocks.js');
+// Preserve both test-specific query gates and the pre-start autoplay check.
+// A bare module import after Vite HMR can create an unrelated AudioEngine.
+async function openPitchPage(page: import('@playwright/test').Page, gate: 'pitchUiE2e' | 'pitchResumeE2e') {
+  await page.addInitScript(() => performance.setResourceTimingBufferSize(2000));
+  await page.goto(`/?audio=browser&ui=classic&transport=js&dsp=js&${gate}=1`);
+  await expect(page.getByTestId('start-audio')).toBeVisible();
+  await page.evaluate(async () => {
+    const resource = performance.getEntriesByType('resource')
+      .find(entry => new URL(entry.name).pathname === '/src/audio/AudioEngine.ts');
+    if (!resource) throw new Error('Mounted AudioEngine module missing');
+    const { AudioEngine } = await import(resource.name);
+    window.__pitchEngine = AudioEngine.getInstance();
+  });
+}
 const track = (page: import('@playwright/test').Page, trackId: number) => page.locator(
   `[data-panel="track-bay"] .track-strip[data-track-id="${trackId}"]`,
 );
@@ -20,7 +35,7 @@ test('Enhanced Tools persists independent Browser LIVE_MONO settings through the
   // This proves TrackStrip-to-adapter configuration and persistence only; it
   // makes no claim about real worklet execution or audio output.
   await page.addInitScript({ path: initScriptPath });
-  await page.goto('/?audio=browser&ui=classic&pitchUiE2e=1');
+  await openPitchPage(page, 'pitchUiE2e');
   await startBrowserAudio(page);
 
   const track2 = track(page, 2);
@@ -34,8 +49,7 @@ test('Enhanced Tools persists independent Browser LIVE_MONO settings through the
   await expect(tools.getByRole('status')).toHaveText('LIVE_MONO ENABLED; WAITING FOR LOOP PLAYBACK');
 
   const track1AdapterAck = await page.evaluate(async () => {
-    const { AudioEngine } = await import('/src/audio/AudioEngine.ts');
-    const audio = AudioEngine.getInstance();
+    const audio = window.__pitchEngine;
     const trackAudio = audio.tracks[0] as any;
     const node = trackAudio.liveMonoPitchNode;
     const status = await node.getStatus();
@@ -72,8 +86,7 @@ test('Enhanced Tools persists independent Browser LIVE_MONO settings through the
   await expect(tools.getByRole('status')).toHaveText('LIVE_MONO ENABLED; WAITING FOR LOOP PLAYBACK');
 
   const bothAdapterAcks = await page.evaluate(async () => {
-    const { AudioEngine } = await import('/src/audio/AudioEngine.ts');
-    const tracks = AudioEngine.getInstance().tracks as any[];
+    const tracks = window.__pitchEngine.tracks as any[];
     const first = await tracks[0].liveMonoPitchNode.getStatus();
     const second = await tracks[1].liveMonoPitchNode.getStatus();
     return { first: first.semitones, second: second.semitones };
@@ -166,7 +179,7 @@ test('Browser START AUDIO uses a trusted gesture and reaches real LIVE_MONO work
     };
   });
 
-  await page.goto('/?audio=browser&ui=classic&pitchResumeE2e=1');
+  await openPitchPage(page, 'pitchResumeE2e');
   await expect(page.locator('[data-panel="status"] .status-label')).toHaveText('BROWSER · CLICK START AUDIO');
   await expect.poll(async () => page.evaluate(() => window.__rc505AudioResumeObservations?.calls.length ?? 0)).toBe(0);
 
@@ -174,8 +187,7 @@ test('Browser START AUDIO uses a trusted gesture and reaches real LIVE_MONO work
   await expect(page.locator('[data-panel="status"] .status-label')).toHaveText('BROWSER AUDIO READY', { timeout: 15_000 });
 
   const audioRuntime = await page.evaluate(async () => {
-    const { AudioEngine } = await import('/src/audio/AudioEngine.ts');
-    const engine = AudioEngine.getInstance() as any;
+    const engine = window.__pitchEngine as any;
     const browser = engine.browser;
     return {
       contextState: browser.context.state,
@@ -197,8 +209,7 @@ test('Browser START AUDIO uses a trusted gesture and reaches real LIVE_MONO work
   await expect(tools.getByRole('status'))
     .toHaveText('LIVE_MONO ENABLED; WAITING FOR LOOP PLAYBACK', { timeout: 15_000 });
   const pitchWorklet = await page.evaluate(async () => {
-    const { AudioEngine } = await import('/src/audio/AudioEngine.ts');
-    const audio = AudioEngine.getInstance();
+    const audio = window.__pitchEngine;
     const trackAudio = audio.tracks[0] as any;
     const node = trackAudio.liveMonoPitchNode;
     const ready = await node.ready;

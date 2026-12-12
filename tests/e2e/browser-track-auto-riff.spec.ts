@@ -6,7 +6,7 @@ test('routes experimental AUTO RIFF through one private A–D chain with transpo
 
   const result = await page.evaluate(async () => {
     const sampleRate = 48_000;
-    const context = new AudioContext({ sampleRate, latencyHint: 'interactive' });
+    const context = new AudioContext({ sampleRate, latencyHint: 'interactive', sinkId: { type: 'none' } } as AudioContextOptions);
     await context.resume();
     const { BrowserTrackFxChain } = await import('/src/audio/BrowserTrackFxChain.ts');
     const ensureModule = () => context.audioWorklet.addModule('/worklets/fx-processor.js');
@@ -76,6 +76,39 @@ test('routes experimental AUTO RIFF through one private A–D chain with transpo
     while (context.currentTime < audioDeadline && performance.now() < wallDeadline) {
       await new Promise((resolve) => setTimeout(resolve, 20));
     }
+    // At 300 BPM each 1/4-beat step lasts 50 ms. A 32768-sample spectrum
+    // combines the pickup with two root steps. Inspect one note at a time
+    // across the captured PCM, comparing the two bands in the same window.
+    const pcm = new Float32Array(output.fftSize);
+    output.getFloatTimeDomainData(pcm);
+    const noteFrames = Math.round(sampleRate * 60 / 300 * 0.25);
+    const window = Float64Array.from({ length: noteFrames }, (_, i) =>
+      0.5 - 0.5 * Math.cos(2 * Math.PI * i / noteFrames));
+    const magnitude = (start: number, hz: number) => {
+      let real = 0;
+      let imaginary = 0;
+      const omega = 2 * Math.PI * hz / sampleRate;
+      for (let i = 0; i < noteFrames; i++) {
+        const value = pcm[start + i]! * window[i]!;
+        real += value * Math.cos(omega * i);
+        imaginary -= value * Math.sin(omega * i);
+      }
+      return 20 * Math.log10(Math.hypot(real, imaginary) / noteFrames);
+    };
+    let pickupStart = 0;
+    let strongest = -Infinity;
+    for (let start = 0; start + noteFrames <= pcm.length; start += noteFrames / 10) {
+      const db = magnitude(start, 185);
+      if (db > strongest) { strongest = db; pickupStart = start; }
+    }
+    const peakInPickup = (center: number) => {
+      let peak = { hz: center, db: -Infinity };
+      for (let hz = center - 10; hz <= center + 10; hz++) {
+        const db = magnitude(pickupStart, hz);
+        if (db > peak.db) peak = { hz, db };
+      }
+      return peak;
+    };
     const status = effected.getStatus(1).slots[0];
     const result = {
       state: context.state,
@@ -85,8 +118,8 @@ test('routes experimental AUTO RIFF through one private A–D chain with transpo
       active: status?.active,
       resourceNote: status?.resourceNote,
       source220: peakNear(inputOutput, 220),
-      processed220: peakNear(output, 220),
-      riff185: peakNear(output, 185),
+      processed220: peakInPickup(220),
+      riff185: peakInPickup(185),
       neighbor330: peakNear(neighborOutput, 330),
     };
     source.stop();
@@ -106,6 +139,7 @@ test('routes experimental AUTO RIFF through one private A–D chain with transpo
   expect(result.source220.db).toBeGreaterThan(-60);
   expect(result.riff185.hz).toBeGreaterThan(178);
   expect(result.riff185.hz).toBeLessThan(192);
+  expect(result.riff185.db).toBeGreaterThan(-55);
   expect(result.riff185.db).toBeGreaterThan(result.processed220.db + 6);
   expect(result.neighbor330.hz).toBeGreaterThan(320);
   expect(result.neighbor330.hz).toBeLessThan(340);

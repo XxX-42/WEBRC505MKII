@@ -7,9 +7,7 @@ test.beforeEach(async ({ page }) => {
     // The Classic-only entry no longer includes the legacy source editor.
     // Exercise its production component with the app's own Vue runtime.
     if (document.querySelector('.top-panel')) return;
-    const vue = performance.getEntriesByType('resource').find(entry => new URL(entry.name).pathname.endsWith('/vue.js'));
-    if (!vue) throw new Error('Could not locate the mounted Vue runtime');
-    const { createApp } = await import(vue.name);
+    const { createApp } = await import('/tests/e2e/vueFixture.ts');
     const { default: TopPanel } = await import('/src/components/TopPanel.vue');
     createApp(TopPanel).mount(document.body.appendChild(document.createElement('div')));
   });

@@ -24,7 +24,10 @@ test('records, plays and overdubs distinct stereo through all five Browser track
     mediaDevices.getUserMedia = async () => {
       let synthetic = (window as any).__stereoTestInput;
       if (!synthetic) {
-        const context = new AudioContext();
+        // Keep the synthetic microphone and the recorder on one render clock.
+        // A second headless AudioContext can stall while the recorder advances.
+        const { AudioEngine } = await import('/src/audio/AudioEngine.ts');
+        const context = (AudioEngine.getInstance().tracks[0] as any).engine.context as AudioContext;
         const merger = context.createChannelMerger(2);
         const destination = context.createMediaStreamDestination();
         const left = context.createOscillator();
@@ -106,6 +109,24 @@ test('records, plays and overdubs distinct stereo through all five Browser track
     const originalPortPostMessage = MessagePort.prototype.postMessage;
     let restoreTrackIoModuleLoader: (() => void) | null = null;
     try {
+      // An attached MediaStream can still be delivering the initial silent
+      // blocks. Check the actual capture source before testing delayed START.
+      const input = browser.currentInputStream as MediaStreamAudioSourceNode;
+      const split = context.createChannelSplitter(2);
+      const meters = [context.createAnalyser(), context.createAnalyser()];
+      const samples = meters.map(meter => new Float32Array(meter.fftSize));
+      input.connect(split);
+      meters.forEach((meter, channel) => split.connect(meter, channel));
+      try {
+        await waitFor(() => {
+          meters.forEach((meter, channel) => meter.getFloatTimeDomainData(samples[channel]!));
+          const signal = analyze(samples[0]!, samples[1]!);
+          return signal.leftRms > .15 && signal.rightRms > .10 && Math.abs(signal.correlation) < .25;
+        }, 'independent stereo signal at the actual recorder input');
+      } finally {
+        input.disconnect(split);
+        split.disconnect();
+      }
       const recordResults: Array<{ track: number; channels: number; length: number; leftRms: number; rightRms: number; correlation: number }> = [];
       for (let index = 0; index < tracks.length; index += 1) {
         const track = tracks[index];
@@ -163,7 +184,8 @@ test('records, plays and overdubs distinct stereo through all five Browser track
         }
 
         if (!track.isRecording) await track.startRecording();
-        await sleep(220);
+        await waitFor(() => track.recordingFramesCaptured >= context.sampleRate * .22,
+          `Track ${index + 1} captured at least 220 ms of PCM`);
         await track.stopRecording();
         await waitForRecordingComplete(track, index + 1);
 

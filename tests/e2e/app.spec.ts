@@ -1,14 +1,62 @@
 import path from 'node:path';
-import { expect, test } from '@playwright/test';
-import { closeDeviceDrawer, findLcdField, lcdField, lcdScreen, openAppSettingsMenu, openClassicFxEditor, openEnhancedTools, openFxEditor, openLcdPage, startBrowserAudio } from './uiHelpers';
+import { expect, type Locator, type Page, test } from '@playwright/test';
+import { closeDeviceDrawer, findLcdField, lcdField, openAppSettingsMenu, openClassicFxEditor, openEnhancedTools, openLcdPage, startBrowserAudio } from './uiHelpers';
 
 const initScriptPath = path.join(process.cwd(), 'tests', 'e2e', 'initMocks.js');
 
 test.beforeEach(async ({ page }) => {
+  await page.addInitScript(() => performance.setResourceTimingBufferSize(2_000));
   await page.addInitScript({ path: initScriptPath });
 });
 
-test('defaults to classic shell and persists UI style toggling', async ({ page }) => {
+async function fxPanel(page: Page, bank: 'input' | 'track') {
+  const tools = await openEnhancedTools(page, bank === 'input' ? 'INPUT FX' : 'PRIVATE / SHARED FX');
+  const panel = tools.locator(`[data-panel="${bank}-fx"]`);
+  await expect(panel).toBeVisible();
+  if (bank === 'track') await expect(panel.getByLabel('Track FX target')).toHaveValue('shared');
+  return panel;
+}
+
+async function setInputMacro(panel: Locator, value: number) {
+  const knob = panel.getByRole('slider', { name: 'INPUT FX', exact: true });
+  const delta = value - Number(await knob.getAttribute('aria-valuenow'));
+  for (let i = 0; i < Math.floor(Math.abs(delta) / 10); i++) await knob.press(delta > 0 ? 'PageUp' : 'PageDown');
+  for (let i = 0; i < Math.abs(delta) % 10; i++) await knob.press(delta > 0 ? 'ArrowUp' : 'ArrowDown');
+  await expect(knob).toHaveAttribute('aria-valuenow', String(value));
+}
+
+// The Classic footer no longer prints a mode summary. Read the mounted
+// engine's capabilities and verify the corresponding controls separately.
+async function engineState(page: Page) {
+  return page.evaluate(async () => {
+    const audio = performance.getEntriesByType('resource').find(entry => new URL(entry.name).pathname === '/src/audio/AudioEngine.ts');
+    if (!audio) throw new Error('Missing mounted AudioEngine');
+    const { AudioEngine } = await import(audio.name);
+    const engine = AudioEngine.getInstance();
+    return {
+      modeSummary: engine.getCapabilities().modeSummary,
+      rhythm: engine.getMode() === 'browser' ? engine.rhythmEngine.getRecoverySnapshot() : null,
+    };
+  });
+}
+
+// Only these standalone controls lack a direct equivalent in Enhanced Tools.
+// Share the running app's Vue and audio services without switching shells.
+async function mountControl(page: Page, name: 'TrackUnit' | 'RhythmControls') {
+  await page.evaluate(async (component) => {
+    const { createApp } = await import('/tests/e2e/vueFixture.ts');
+    const { default: control } = await import(`/src/components/${component}.vue`);
+    const host = document.body.appendChild(document.createElement('div'));
+    host.style.cssText = 'position:fixed;top:100px;left:100px;z-index:100;background:#222';
+    const app = createApp(control, component === 'TrackUnit' ? { trackId: 1 } : {});
+    app.mount(host);
+    host.addEventListener('remove-control', () => { app.unmount(); host.remove(); }, { once: true });
+    host.dataset.testid = 'standalone-control';
+  }, name);
+  return page.getByTestId('standalone-control');
+}
+
+test('defaults to Classic and keeps it after reloading with a retired Tech preference', async ({ page }) => {
   await page.goto('/?audio=browser');
   await startBrowserAudio(page);
 
@@ -25,21 +73,27 @@ test('defaults to classic shell and persists UI style toggling', async ({ page }
   await expect(page.locator('.device-drawer-layer[data-open="true"]')).toHaveCount(0);
 
   await openAppSettingsMenu(page);
-  await page.getByTestId('ui-style-toggle').click();
-  await expect(page.locator('#app > [data-ui-style="tech"]')).toBeVisible();
+  const style = page.getByTestId('ui-style-toggle');
+  await expect(style).toBeDisabled();
+  await expect(style).toHaveText('UI CLASSIC');
+  await page.evaluate(() => localStorage.setItem('webrc505_ui_style', 'tech'));
 
   await page.reload();
   await startBrowserAudio(page);
-  await expect(page.locator('#app > [data-ui-style="tech"]')).toBeVisible();
+  await expect(page.locator('#app > [data-ui-style="classic"]')).toBeVisible();
+  await expect(page.getByTestId('rc505-physical-face')).toBeVisible();
+  await expect(page.locator('.tech-shell')).toHaveCount(0);
 });
 
-test('keeps original tech-shell interactions available after switching UI style', async ({ page }) => {
+test('keeps the standalone track filter and fader working with a retired Tech link', async ({ page }) => {
   await page.goto('/?audio=browser&ui=tech');
   await startBrowserAudio(page);
 
-  await expect(page.locator('.mode-summary')).toHaveText('BROWSER: 5 TRACKS; LIMITED EFFECTS/RHYTHM; DSP PARITY INCOMPLETE');
+  await expect(page.locator('#app > [data-ui-style="classic"]')).toBeVisible();
+  await expect(page.locator('.track-strip')).toHaveCount(5);
+  await expect.poll(async () => (await engineState(page)).modeSummary).toBe('BROWSER: 5 TRACKS; LIMITED EFFECTS/RHYTHM; DSP PARITY INCOMPLETE');
 
-  const firstTrack = page.locator('.track-unit').first();
+  const firstTrack = (await mountControl(page, 'TrackUnit')).locator('.track-unit');
   const filterButton = firstTrack.locator('button[aria-label="Toggle track filter"]');
   await expect(filterButton).toBeVisible();
   await filterButton.click();
@@ -52,13 +106,14 @@ test('keeps original tech-shell interactions available after switching UI style'
     input.dispatchEvent(new Event('input', { bubbles: true }));
   });
   await expect(firstTrack.locator('.fader-value').first()).toContainText('72');
+  await expect(page.locator('.track-strip[data-track-id="1"] .fader-input')).toHaveValue('72');
 });
 
 test('selects the explicitly experimental REVERSE REVERB from the Browser FX panel', async ({ page }) => {
-  await page.goto('/?audio=browser&ui=tech');
+  await page.goto('/?audio=browser');
   await startBrowserAudio(page);
 
-  const panel = page.locator('[data-panel="input-fx"]');
+  const panel = await fxPanel(page, 'input');
   const selector = panel.locator('select.fx-select').first();
   await expect(selector.locator('option')).toContainText(['REVERSE REVERB (EXPERIMENTAL)']);
   await selector.selectOption('REVERSE REVERB (EXPERIMENTAL)');
@@ -88,31 +143,33 @@ test('selects the explicitly experimental REVERSE REVERB from the Browser FX pan
   expect(routed.bpm).toBeLessThanOrEqual(300);
 });
 
-test('shows Native capability reasons in the Tech compatibility shell', async ({ page }) => {
+test('shows Native capability reasons in Classic, Enhanced Tools and rhythm controls', async ({ page }) => {
   await page.goto('/?audio=native&ui=tech');
 
-  await expect(page.locator('.mode-summary')).toHaveText(
+  await expect.poll(async () => (await engineState(page)).modeSummary).toBe(
     'NATIVE: 1 LOOP TRACK; INPUT A–D UNAVAILABLE; TRACK A–D UNAVAILABLE',
   );
-  const inputPanel = await openFxEditor(page, 'input');
-  await expect(inputPanel.locator('.section-note').first())
+  const inputPanel = await fxPanel(page, 'input');
+  await expect(inputPanel.locator('.detail-note').first())
     .toContainText('Native catalog FX is unavailable');
+  await page.getByTestId('enhanced-tools').getByRole('button', { name: 'CLOSE', exact: true }).click();
   await closeDeviceDrawer(page);
+  await mountControl(page, 'RhythmControls');
   await expect(page.getByTestId('rhythm-status'))
     .toContainText('Native rhythm is unavailable in the current bridge status.');
 
-  const secondTrack = page.locator('.tech-track-list .track-unit[data-track-id="2"]');
+  const secondTrack = page.locator('[data-panel="track-bay"] .track-strip[data-track-id="2"]');
   await expect(secondTrack.locator('.track-note').first())
-    .toHaveText('NATIVE HOST DOES NOT EXPOSE THIS LOOP TRACK');
+    .toHaveText('TRACK 2 IS NOT EXPOSED BY THE NATIVE HOST');
   await expect(secondTrack.getByRole('slider', { name: /Track 2 level unavailable:/ }))
     .toBeDisabled();
 });
 
 test('edits and restores all six PREAMP controls from the live Browser FX panel', async ({ page }) => {
-  await page.goto('/?audio=browser&ui=tech');
+  await page.goto('/?audio=browser');
   await startBrowserAudio(page);
 
-  const panel = page.locator('.top-panel [data-panel="input-fx"]');
+  const panel = await fxPanel(page, 'input');
   await panel.locator('select.fx-select').first().selectOption('PREAMP');
   const editor = panel.locator('[data-preamp-editor]');
   await expect(editor).toBeVisible();
@@ -178,18 +235,13 @@ test('edits and restores all six PREAMP controls from the live Browser FX panel'
     preampLevelDb: -3,
   });
 
-  const macroFader = panel.locator('.fx-slot-shell').first().getByRole('slider');
-  await macroFader.evaluate((element) => {
-    const input = element as HTMLInputElement;
-    input.value = '81';
-    input.dispatchEvent(new Event('input', { bubbles: true }));
-  });
+  await setInputMacro(panel, 81);
   await expect(editor.getByLabel('Preamp gain percent')).toHaveValue('81');
   await setRange('Preamp gain percent', '72');
 
   await page.reload();
   await startBrowserAudio(page);
-  const restored = page.locator('[data-panel="input-fx"] [data-preamp-editor]');
+  const restored = (await fxPanel(page, 'input')).locator('[data-preamp-editor]');
   await expect(restored).toBeVisible();
   await expect(restored.getByLabel('Preamp model')).toHaveValue('3');
   await expect(restored.getByLabel('Preamp gain percent')).toHaveValue('72');
@@ -200,10 +252,10 @@ test('edits and restores all six PREAMP controls from the live Browser FX panel'
 });
 
 test('sends all six PREAMP controls from the Browser Track A editor to its FX worklet', async ({ page }) => {
-  await page.goto('/?audio=browser&ui=tech');
+  await page.goto('/?audio=browser');
   await startBrowserAudio(page);
 
-  const panel = page.locator('[data-panel="track-fx"]');
+  const panel = await fxPanel(page, 'track');
   await panel.locator('select.fx-select').first().selectOption('PREAMP');
   const editor = panel.locator('[data-preamp-editor]');
   await expect(editor).toBeVisible();
@@ -242,7 +294,7 @@ test('sends all six PREAMP controls from the Browser Track A editor to its FX wo
 
   await page.reload();
   await startBrowserAudio(page);
-  const restored = page.locator('[data-panel="track-fx"] [data-preamp-editor]');
+  const restored = (await fxPanel(page, 'track')).locator('[data-preamp-editor]');
   await expect(restored).toBeVisible();
   await expect(restored.getByLabel('Preamp model')).toHaveValue('2');
   await expect(restored.getByLabel('Preamp gain percent')).toHaveValue('61');
@@ -253,10 +305,10 @@ test('sends all six PREAMP controls from the Browser Track A editor to its FX wo
 });
 
 test('edits, routes and restores the Browser ROLL controls through the live FX worklet', async ({ page }) => {
-  await page.goto('/?audio=browser&ui=tech');
+  await page.goto('/?audio=browser');
   await startBrowserAudio(page);
 
-  const panel = page.locator('[data-panel="input-fx"]');
+  const panel = await fxPanel(page, 'input');
   await panel.locator('select.fx-select').first().selectOption('ROLL');
   const editor = panel.locator('[data-roll-editor]');
   await expect(editor).toBeVisible();
@@ -277,7 +329,7 @@ test('edits, routes and restores the Browser ROLL controls through the live FX w
   await setRange('ROLL decay percent', '35');
   await setRange('ROLL pitch semitones', '-12');
   await editor.getByLabel('ROLL playback direction').selectOption('2');
-  await panel.locator('.fx-slot-shell').first().getByRole('button', { name: 'A', exact: true }).click();
+  await panel.getByRole('button', { name: 'Toggle input FX slot A', exact: true }).click();
 
   await page.waitForFunction(() => {
     const records = (window as unknown as {
@@ -300,12 +352,7 @@ test('edits, routes and restores the Browser ROLL controls through the live FX w
   await expect(editor.getByLabel('ROLL pitch semitones')).toHaveValue('-12');
   await expect(editor.getByLabel('ROLL playback direction')).toHaveValue('2');
 
-  const macroFader = panel.locator('.fx-slot-shell').first().locator('input[type="range"]');
-  await macroFader.evaluate((element) => {
-    const input = element as HTMLInputElement;
-    input.value = '65';
-    input.dispatchEvent(new Event('input', { bubbles: true }));
-  });
+  await setInputMacro(panel, 65);
   await page.waitForFunction(() => {
     const records = (window as unknown as {
       __rc505AudioWorkletMessages?: Array<{
@@ -321,7 +368,7 @@ test('edits, routes and restores the Browser ROLL controls through the live FX w
 
   await page.reload();
   await startBrowserAudio(page);
-  const restored = page.locator('[data-panel="input-fx"] [data-roll-editor]');
+  const restored = (await fxPanel(page, 'input')).locator('[data-roll-editor]');
   await expect(restored).toBeVisible();
   await expect(restored.getByLabel('ROLL slice length in beats')).toHaveValue('1');
   await expect(restored.getByLabel('ROLL decay percent')).toHaveValue('35');
@@ -330,10 +377,10 @@ test('edits, routes and restores the Browser ROLL controls through the live FX w
 });
 
 test('routes and restores the Browser FREEZE micro-loop controls through the FX worklet', async ({ page }) => {
-  await page.goto('/?audio=browser&ui=tech');
+  await page.goto('/?audio=browser');
   await startBrowserAudio(page);
 
-  const panel = page.locator('[data-panel="input-fx"]');
+  const panel = await fxPanel(page, 'input');
   await panel.locator('select.fx-select').first().selectOption('FREEZE');
   const editor = panel.locator('[data-freeze-editor]');
   await expect(editor).toBeVisible();
@@ -351,7 +398,7 @@ test('routes and restores the Browser FREEZE micro-loop controls through the FX 
   await setRange('FREEZE capture length milliseconds', '420');
   await setRange('FREEZE pitch semitones', '-9');
   await editor.getByLabel('Capture or release FREEZE loop').click();
-  await panel.locator('.fx-slot-shell').first().getByRole('button', { name: 'A', exact: true }).click();
+  await panel.getByRole('button', { name: 'Toggle input FX slot A', exact: true }).click();
 
   await page.waitForFunction(() => {
     const records = (window as unknown as {
@@ -370,7 +417,7 @@ test('routes and restores the Browser FREEZE micro-loop controls through the FX 
 
   await page.reload();
   await startBrowserAudio(page);
-  const restored = page.locator('[data-panel="input-fx"] [data-freeze-editor]');
+  const restored = (await fxPanel(page, 'input')).locator('[data-freeze-editor]');
   await expect(restored).toBeVisible();
   await expect(restored.getByLabel('FREEZE capture length milliseconds')).toHaveValue('420');
   await expect(restored.getByLabel('FREEZE pitch semitones')).toHaveValue('-9');
@@ -378,7 +425,7 @@ test('routes and restores the Browser FREEZE micro-loop controls through the FX 
 });
 
 test('sends and restores Browser SYNTH controls on Input and Track A worklet routes', async ({ page }) => {
-  await page.goto('/?audio=browser&ui=tech');
+  await page.goto('/?audio=browser');
   await startBrowserAudio(page);
 
   const setRange = async (editor: ReturnType<typeof page.locator>, label: string, value: string) => {
@@ -404,7 +451,7 @@ test('sends and restores Browser SYNTH controls on Input and Track A worklet rou
     }, expected);
   };
 
-  const inputPanel = page.locator('[data-panel="input-fx"]');
+  const inputPanel = await fxPanel(page, 'input');
   await inputPanel.locator('select.fx-select').first().selectOption('SYNTH');
   const inputEditor = inputPanel.locator('[data-synth-editor]');
   await expect(inputEditor).toBeVisible();
@@ -422,15 +469,10 @@ test('sends and restores Browser SYNTH controls on Input and Track A worklet rou
   };
   await expectDelivered(inputParameters);
 
-  const inputMacroFader = inputPanel.locator('.fx-slot-shell').first().getByRole('slider');
-  await inputMacroFader.evaluate((element) => {
-    const input = element as HTMLInputElement;
-    input.value = '67';
-    input.dispatchEvent(new Event('input', { bubbles: true }));
-  });
+  await setInputMacro(inputPanel, 67);
   await expect(inputEditor.getByLabel('Synth effect mix percent')).toHaveValue('67');
 
-  const trackPanel = page.locator('[data-panel="track-fx"]');
+  const trackPanel = await fxPanel(page, 'track');
   await trackPanel.locator('select.fx-select').first().selectOption('SYNTH');
   const trackEditor = trackPanel.locator('[data-synth-editor]');
   await expect(trackEditor).toBeVisible();
@@ -450,23 +492,21 @@ test('sends and restores Browser SYNTH controls on Input and Track A worklet rou
 
   await page.reload();
   await startBrowserAudio(page);
-  const restoredInput = page.locator('[data-panel="input-fx"] [data-synth-editor]');
-  const restoredTrack = page.locator('[data-panel="track-fx"] [data-synth-editor]');
+  const restoredInput = (await fxPanel(page, 'input')).locator('[data-synth-editor]');
   await expect(restoredInput).toBeVisible();
-  await expect(restoredTrack).toBeVisible();
   await expect(restoredInput.getByLabel('Synth tracking sensitivity')).toHaveValue('73');
   await expect(restoredInput.getByLabel('Synth oscillator waveform')).toHaveValue('2');
   await expect(restoredInput.getByLabel('Synth oscillator octave')).toHaveValue('-12');
   await expect(restoredInput.getByLabel('Synth tone cutoff hertz')).toHaveValue('6400');
   await expect(restoredInput.getByLabel('Synth effect mix percent')).toHaveValue('67');
+  const restoredTrack = (await fxPanel(page, 'track')).locator('[data-synth-editor]');
+  await expect(restoredTrack).toBeVisible();
   await expect(restoredTrack.getByLabel('Synth tracking sensitivity')).toHaveValue('31');
   await expect(restoredTrack.getByLabel('Synth oscillator waveform')).toHaveValue('1');
   await expect(restoredTrack.getByLabel('Synth oscillator octave')).toHaveValue('7');
   await expect(restoredTrack.getByLabel('Synth tone cutoff hertz')).toHaveValue('900');
   await expect(restoredTrack.getByLabel('Synth effect mix percent')).toHaveValue('22');
 
-  await openAppSettingsMenu(page);
-  await page.getByTestId('ui-style-toggle').click();
   await expect(page.locator('#app > [data-ui-style="classic"]')).toBeVisible();
   const tools = await openEnhancedTools(page, 'INPUT FX');
   await expect(tools.locator('[data-panel="input-fx"] [data-synth-editor]')).toBeVisible();
@@ -475,7 +515,7 @@ test('sends and restores Browser SYNTH controls on Input and Track A worklet rou
 });
 
 test('sends and restores Browser G2B tracking, octave blend, and body controls on Input and Track A', async ({ page }) => {
-  await page.goto('/?audio=browser&ui=tech');
+  await page.goto('/?audio=browser');
   await startBrowserAudio(page);
   const setRange = async (editor: ReturnType<typeof page.locator>, label: string, value: string) => {
     await editor.getByLabel(label).evaluate((element, nextValue) => {
@@ -500,7 +540,7 @@ test('sends and restores Browser G2B tracking, octave blend, and body controls o
     }, expected);
   };
 
-  const inputPanel = page.locator('[data-panel="input-fx"]');
+  const inputPanel = await fxPanel(page, 'input');
   await inputPanel.locator('select.fx-select').first().selectOption('G2B');
   const inputEditor = inputPanel.locator('[data-g2b-editor]');
   await expect(inputEditor).toBeVisible();
@@ -509,15 +549,10 @@ test('sends and restores Browser G2B tracking, octave blend, and body controls o
   await setRange(inputEditor, 'G2B body cutoff hertz', '65');
   await expectDelivered({ g2bTrackingPercent: 77, g2bBlendPercent: 46, g2bBodyHz: 60 * (20 ** 0.65) });
 
-  const inputMacroFader = inputPanel.locator('.fx-slot-shell').first().getByRole('slider');
-  await inputMacroFader.evaluate((element) => {
-    const input = element as HTMLInputElement;
-    input.value = '68';
-    input.dispatchEvent(new Event('input', { bubbles: true }));
-  });
+  await setInputMacro(inputPanel, 68);
   await expect(inputEditor.getByLabel('G2B sub octave blend')).toHaveValue('68');
 
-  const trackPanel = page.locator('[data-panel="track-fx"]');
+  const trackPanel = await fxPanel(page, 'track');
   await trackPanel.locator('select.fx-select').first().selectOption('G2B');
   const trackEditor = trackPanel.locator('[data-g2b-editor]');
   await expect(trackEditor).toBeVisible();
@@ -528,17 +563,17 @@ test('sends and restores Browser G2B tracking, octave blend, and body controls o
 
   await page.reload();
   await startBrowserAudio(page);
-  const restoredInput = page.locator('[data-panel="input-fx"] [data-g2b-editor]');
-  const restoredTrack = page.locator('[data-panel="track-fx"] [data-g2b-editor]');
+  const restoredInput = (await fxPanel(page, 'input')).locator('[data-g2b-editor]');
+  await expect(restoredInput).toBeVisible();
   await expect(restoredInput.getByLabel('G2B tracking sensitivity')).toHaveValue('77');
   await expect(restoredInput.getByLabel('G2B sub octave blend')).toHaveValue('68');
   await expect(restoredInput.getByLabel('G2B body cutoff hertz')).toHaveValue('65');
+  const restoredTrack = (await fxPanel(page, 'track')).locator('[data-g2b-editor]');
+  await expect(restoredTrack).toBeVisible();
   await expect(restoredTrack.getByLabel('G2B tracking sensitivity')).toHaveValue('33');
   await expect(restoredTrack.getByLabel('G2B sub octave blend')).toHaveValue('81');
   await expect(restoredTrack.getByLabel('G2B body cutoff hertz')).toHaveValue('79');
 
-  await openAppSettingsMenu(page);
-  await page.getByTestId('ui-style-toggle').click();
   await expect(page.locator('#app > [data-ui-style="classic"]')).toBeVisible();
   const tools = await openEnhancedTools(page, 'INPUT FX');
   await expect(tools.locator('[data-panel="input-fx"] [data-g2b-editor]')).toBeVisible();
@@ -547,9 +582,10 @@ test('sends and restores Browser G2B tracking, octave blend, and body controls o
 });
 
 test('exposes the full clean-room rhythm catalog and shared kit, variation, section, and timing controls', async ({ page }) => {
-  await page.goto('/?audio=browser&ui=tech');
+  await page.goto('/?audio=browser');
   await startBrowserAudio(page);
 
+  const controls = await mountControl(page, 'RhythmControls');
   const topPattern = page.getByTestId('rhythm-pattern-select');
   await expect(topPattern.locator('option')).toHaveCount(240);
   await expect(topPattern).toHaveValue('106');
@@ -577,22 +613,21 @@ test('exposes the full clean-room rhythm catalog and shared kit, variation, sect
   await expect(variation).toHaveValue('D');
   await expect(section).toHaveValue('fill');
   await expect(quantize).toHaveValue('1/8');
+  await expect(page.getByTestId('rhythm-swing')).toHaveValue('67');
   await expect(page.getByTestId('rhythm-provenance')).toContainText('not factory MIDI or samples');
 
-  await openAppSettingsMenu(page);
-  await page.getByTestId('ui-style-toggle').click();
   await expect(page.locator('#app > [data-ui-style="classic"]')).toBeVisible();
+  await controls.dispatchEvent('remove-control');
   const lcd = await openLcdPage(page, 'rhythm-edit-button');
   await expect(lcd).toContainText(/RHYTHM/i);
   await expect(lcdField(page, 'pattern')).toHaveAttribute('aria-valuetext', /^240 ·/);
   await expect(lcdField(page, 'kit')).toHaveAttribute('aria-valuetext', '16 · 808+909');
   await findLcdField(page, 'variation');
   await expect(lcdField(page, 'variation')).toHaveAttribute('aria-valuetext', 'D');
-  await findLcdField(page, 'section');
-  await expect(lcdField(page, 'section')).toHaveAttribute('aria-valuetext', 'FILL');
-  await findLcdField(page, 'quantize');
-  await expect(lcdField(page, 'quantize')).toHaveAttribute('aria-valuetext', '1/8');
-  await findLcdField(page, 'swing');
-  await expect(lcdField(page, 'swing')).toHaveValue('67');
+  // Classic displays genre/pattern/variation/kit. Verify the software-only
+  // section, grid and swing at the playback engine after closing the editor.
+  expect((await engineState(page)).rhythm).toMatchObject({
+    patternIndex: 240, kitIndex: 16, variation: 'D', section: 'fill', quantizeGrid: '1/8', swingPercent: 67,
+  });
   await expect(page.locator('.device-drawer-layer[data-open="true"]')).toHaveCount(0);
 });

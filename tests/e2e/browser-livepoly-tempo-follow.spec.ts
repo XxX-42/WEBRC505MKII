@@ -294,9 +294,7 @@ test('opt-in follows one known-BPM LIVE_POLY loop and resets safely when F8 beco
   await page.evaluate(async () => {
     // The legacy MIDI follow control is no longer rendered by Classic.
     if (!document.querySelector('[data-testid="midi-livepoly-tempo-follow"]')) {
-      const vue = performance.getEntriesByType('resource').find(entry => new URL(entry.name).pathname.endsWith('/vue.js'));
-      if (!vue) throw new Error('Could not locate the mounted Vue runtime');
-      const { createApp } = await import(vue.name);
+      const { createApp } = await import('/tests/e2e/vueFixture.ts');
       const { default: TransportControls } = await import('/src/components/TransportControls.vue');
       createApp(TransportControls).mount(document.body.appendChild(document.createElement('div')));
     }

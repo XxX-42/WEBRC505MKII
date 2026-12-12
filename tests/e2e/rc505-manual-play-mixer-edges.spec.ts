@@ -73,7 +73,18 @@ test('Mixer physical PAGE edges traverse four manual references and software TRA
 test('Mixer supported track and MAIN encoders update their own readback; unavailable inputs stay disabled', async ({ page }) => {
   await startBrowserAudio(page);
   await click(page, 'enter');
-  for (let i = 1; i <= 4; i++) await expect(control(page, `screen-encoder-${i}`)).toHaveAttribute('aria-disabled', 'true');
+  const capture = control(page, 'screen-encoder-1');
+  const input = screen(page).locator('[data-mixer-channel="AUDIO"]');
+  await expect(capture).toHaveAttribute('aria-disabled', 'false');
+  await expect(capture).toHaveAttribute('aria-label', 'AUDIO screen control');
+  await expect(input).toHaveAttribute('data-input-muted', 'false');
+  await capture.press('Enter');
+  await expect(input).toHaveAttribute('data-input-muted', 'true');
+  await expect(capture).toHaveAttribute('aria-valuenow', '1');
+  await capture.press('Enter');
+  await expect(input).toHaveAttribute('data-input-muted', 'false');
+  await expect(capture).toHaveAttribute('aria-valuenow', '0');
+  for (let i = 2; i <= 4; i++) await expect(control(page, `screen-encoder-${i}`)).toHaveAttribute('aria-disabled', 'true');
   await click(page, 'page-next');
   async function changeEncoder(index: number) {
     const knob = control(page, `screen-encoder-${index}`);
@@ -89,6 +100,12 @@ test('Mixer supported track and MAIN encoders update their own readback; unavail
   await changeEncoder(1);
   await click(page, 'page-next'); // manual outputs
   await changeEncoder(1);
+  await click(page, 'page-next'); // Rhythm volume now lives on the Master mixer page.
+  await expectScreen(page, 'mixer-master', '5/5');
+  const rhythm = screen(page).locator('[data-mixer-channel="RHYTHM"]');
+  await expect(rhythm.locator('.lcd-mixer-label')).toContainText('RHYTHM');
+  await changeEncoder(1);
+  await expect(rhythm.locator('.lcd-mixer-gain')).toHaveText((await control(page, 'screen-encoder-1').getAttribute('aria-valuenow'))!);
   await click(page, 'exit');
   await expectScreen(page, play[0]!, '1/7');
 });

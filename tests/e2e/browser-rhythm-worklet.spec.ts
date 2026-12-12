@@ -1,5 +1,5 @@
 import { expect, test } from '@playwright/test';
-import { startBrowserAudio } from './uiHelpers';
+import { startJsCapture } from './jsCaptureFixture';
 
 test('the production Browser rhythm worklet renders audible hits on a live AudioContext', async ({ page }) => {
   await page.addInitScript(() => {
@@ -29,10 +29,13 @@ test('the production Browser rhythm worklet renders audible hits on a live Audio
     };
   });
 
-  await page.goto('/?audio=browser&ui=tech');
-  await startBrowserAudio(page);
-  await page.getByRole('button', { name: 'Start rhythm' }).click();
-  await expect(page.getByRole('button', { name: 'Stop rhythm' })).toBeVisible();
+  await startJsCapture(page);
+  const rhythm = page.getByRole('button', { name: 'Toggle rhythm playback' });
+  await expect(rhythm).toHaveAttribute('data-rhythm-state', 'off');
+  await rhythm.click();
+  await expect(rhythm).toHaveAttribute('data-rhythm-state', 'standby');
+  await rhythm.click();
+  await expect(rhythm).toHaveAttribute('data-rhythm-state', 'playing');
 
   await page.waitForFunction(() => {
     const analyser = (window as unknown as { __rc505RhythmProbe?: { analyser: AnalyserNode | null } })
@@ -61,7 +64,7 @@ test('the production Browser rhythm worklet renders audible hits on a live Audio
       rms: Math.sqrt(sumSquares / samples.length),
       peak,
       contextState: state.analyser.context.state,
-      rhythmStatus: document.querySelector('[data-testid="rhythm-status"]')?.textContent ?? '',
+      rhythmStatus: window.__rc505JsCapture.engine.rhythmEngine.error,
     };
   });
   expect(probe.processorNames).toEqual(['rc505-rhythm-processor']);
@@ -70,6 +73,6 @@ test('the production Browser rhythm worklet renders audible hits on a live Audio
   expect(probe.peak).toBeGreaterThan(5e-4);
   expect(probe.rhythmStatus).toBe('');
 
-  await page.getByRole('button', { name: 'Stop rhythm' }).click();
-  await expect(page.getByRole('button', { name: 'Start rhythm' })).toBeVisible();
+  await rhythm.click();
+  await expect(rhythm).toHaveAttribute('data-rhythm-state', 'off');
 });
