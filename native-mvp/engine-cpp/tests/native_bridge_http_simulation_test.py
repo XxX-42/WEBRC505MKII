@@ -159,6 +159,20 @@ def require(condition, message):
         raise AssertionError(message)
 
 
+def wait_track_state(track_id, expected):
+    deadline = time.monotonic() + 2.0
+    while True:
+        code, status = request("/v1/status")
+        require(code == 200, f"Track {track_id} status failed: HTTP {code}")
+        track = next((t for t in status["nativeTracks"] if t["trackId"] == track_id), None)
+        require(track is not None, f"Missing Track {track_id} in Native status")
+        if track["state"] == expected:
+            return status
+        if time.monotonic() >= deadline:
+            raise AssertionError(f"Track {track_id} did not reach {expected}: {track}")
+        time.sleep(0.005)
+
+
 def test_live_shared_catalog_switch(started):
     """Swap active A in each shared bank and verify the audio callback, not just the HTTP write."""
     require(started["nativeFx"].get("liveSharedCatalogReplacement"), "missing shared live FX capability")
@@ -391,13 +405,23 @@ def main():
         })
         require(status == 403 and not headers.get("Access-Control-Allow-Origin"),
                 "Native per-track loop transport approved a foreign-origin preflight")
-        status, before_foreign_transport, _ = request_raw("/v1/status")
+        status, before_foreign_transport = request("/v1/status")
         require(status == 200, "Native loop-transport pre-mutation status request failed")
         foreign_headers = {"Origin": "https://attacker.invalid", "Content-Type": "application/json"}
-        status, foreign_reject = request(loop_transport_path, "POST", loop_transport_config, foreign_headers)
+        # The Origin check rejects before consuming the request body. Keep
+        # HTTP/1.1 open until the 403 body is read to avoid a Windows TCP
+        # reset from urllib's forced Connection: close on this early rejection.
+        address = urllib.parse.urlsplit(HOST_URL)
+        connection = http.client.HTTPConnection(address.hostname, address.port, timeout=2)
+        try:
+            connection.request("POST", loop_transport_path, json.dumps(loop_transport_config).encode(), foreign_headers)
+            response = connection.getresponse()
+            status, foreign_reject = response.status, json.loads(response.read())
+        finally:
+            connection.close()
         require(status == 403 and "Origin" in foreign_reject.get("error", ""),
                 "Native per-track loop transport accepted a foreign-origin mutation")
-        status, after_foreign_transport, _ = request_raw("/v1/status")
+        status, after_foreign_transport = request("/v1/status")
         require(status == 200 and after_foreign_transport.get("engineRunning") == before_foreign_transport.get("engineRunning") and
                 [track.get("loopTransportStatus") for track in after_foreign_transport.get("nativeTracks", [])] ==
                 [track.get("loopTransportStatus") for track in before_foreign_transport.get("nativeTracks", [])],
@@ -1236,10 +1260,11 @@ def main():
         for track_id, selector, record_seconds in ((1, "", 0.30), (2, "?trackId=2", 0.03)):
             status, recording = request(f"/v1/transport/record{selector}", "POST", {})
             require(status == 200, f"simulation recording command for Track {track_id} was rejected: {recording}")
+            wait_track_state(track_id, "Recording")
             time.sleep(record_seconds)
             status, stopped = request(f"/v1/transport/stop{selector}", "POST", {})
             require(status == 200, f"simulation recording stop for Track {track_id} was rejected: {stopped}")
-            time.sleep(0.10 if track_id == 1 else 0.01)
+            wait_track_state(track_id, "Stopped")
             status, headers, snapshot = request_raw(
                 f"/v1/export/loop-snapshot{selector}",
                 {"Origin": "http://localhost:5173"},
@@ -1314,57 +1339,35 @@ def main():
             if track_id == 2:
                 status, playing = request("/v1/transport/play?trackId=2", "POST", {})
                 require(status == 200, f"Track 2 play command was rejected: {playing}")
-                time.sleep(0.01)
-                status, track_status = request("/v1/status")
-                reported_tracks = track_status.get("nativeTracks", [])
-                selected_state = next((track.get("state") for track in reported_tracks
-                                       if track.get("trackId") == 2), None)
-                require(status == 200 and selected_state == "Playing",
-                        f"Track 2 play state did not persist: {selected_state}")
+                wait_track_state(2, "Playing")
 
                 status, overdubbing = request("/v1/transport/overdub-toggle?trackId=2", "POST", {})
                 require(status == 200, f"Track 2 overdub command was rejected: {overdubbing}")
-                time.sleep(0.01)
-                status, track_status = request("/v1/status")
-                reported_tracks = track_status.get("nativeTracks", [])
-                selected_state = next((track.get("state") for track in reported_tracks
-                                       if track.get("trackId") == 2), None)
-                require(status == 200 and selected_state == "Overdubbing",
-                        f"Track 2 overdub state did not persist: {selected_state}")
+                wait_track_state(2, "Overdubbing")
 
                 status, stopped = request("/v1/transport/stop?trackId=2", "POST", {})
                 require(status == 200, f"Track 2 overdub stop was rejected: {stopped}")
-                time.sleep(0.01)
+                wait_track_state(2, "Stopped")
                 status, cleared = request("/v1/transport/clear?trackId=2", "POST", {})
                 require(status == 200, f"Track 2 clear command was rejected: {cleared}")
-                time.sleep(0.01)
-                status, track_status = request("/v1/status")
-                reported_tracks = track_status.get("nativeTracks", [])
-                selected_state = next((track.get("state") for track in reported_tracks
-                                       if track.get("trackId") == 2), None)
-                require(status == 200 and selected_state == "Empty",
-                        f"Track 2 clear state did not persist: {selected_state}")
+                wait_track_state(2, "Empty")
 
         # Track 3's applied 1SHOT setting was acknowledged before engine start.
         # A live HTTP overdub request must be rejected before it reserves PCM history.
         selector = "?trackId=3"
         status, recording = request(f"/v1/transport/record{selector}", "POST", {})
         require(status == 200, f"1SHOT Track 3 recording was rejected: {recording}")
+        wait_track_state(3, "Recording")
         # Leave enough playback time for the HTTP status/admission checks below;
         # ONE SHOT correctly reaches Stopped as soon as its finite loop ends.
         time.sleep(0.5)
         status, stopped = request(f"/v1/transport/stop{selector}", "POST", {})
         require(status == 200, f"1SHOT Track 3 recording stop was rejected: {stopped}")
-        time.sleep(0.01)
+        wait_track_state(3, "Stopped")
         status, playing = request(f"/v1/transport/play{selector}", "POST", {})
         require(status == 200, f"1SHOT Track 3 play was rejected: {playing}")
-        deadline = time.monotonic() + 2.0
-        while time.monotonic() < deadline:
-            before_rejected_overdub = request("/v1/status")[1]
-            track_three_before = before_rejected_overdub["nativeTracks"][2]
-            if track_three_before["state"] == "Playing":
-                break
-            time.sleep(0.005)
+        before_rejected_overdub = wait_track_state(3, "Playing")
+        track_three_before = before_rejected_overdub["nativeTracks"][2]
         require(track_three_before["state"] == "Playing" and
                 track_three_before["loopTransportAppliedOneShot"] is True,
                 f"Track 3 was not playing with callback-applied 1SHOT: {track_three_before}")
@@ -1380,15 +1383,10 @@ def main():
                 "Rejected 1SHOT overdub changed playback or PCM history")
         status, stopped = request(f"/v1/transport/stop{selector}", "POST", {})
         require(status == 200, f"1SHOT Track 3 playback stop was rejected: {stopped}")
+        wait_track_state(3, "Stopped")
         status, cleared = request(f"/v1/transport/clear{selector}", "POST", {})
         require(status == 200, f"1SHOT Track 3 clear was rejected: {cleared}")
-        deadline = time.monotonic() + 2.0
-        while time.monotonic() < deadline:
-            cleared_status = request("/v1/status")[1]
-            if cleared_status["nativeTracks"][2]["state"] == "Empty":
-                break
-            time.sleep(0.005)
-        require(cleared_status["nativeTracks"][2]["state"] == "Empty", "Track 3 clear was not callback-applied")
+        wait_track_state(3, "Empty")
 
         # With global REC->DUB but per-track 1SHOT, finishing a take is treated
         # as REC->PLAY. It must not reserve or commit an overdub shadow.
@@ -1397,6 +1395,7 @@ def main():
         history_before_rec_dub = request("/v1/status")[1]["nativeHistory"]["retainedBytes"]
         status, recording = request(f"/v1/transport/record{selector}", "POST", {})
         require(status == 200, f"1SHOT REC->DUB test recording was rejected: {recording}")
+        wait_track_state(3, "Recording")
         time.sleep(0.25)
         status, finished = request("/v1/transport/finish-record", "POST", {"trackId": 3})
         require(status == 200, f"1SHOT REC->DUB take could not finish as REC->PLAY: {finished}")
@@ -1421,15 +1420,10 @@ def main():
                 "1SHOT REC->DUB fallback retained an unnecessary overdub snapshot or lost recording history")
         status, stopped = request(f"/v1/transport/stop{selector}", "POST", {})
         require(status == 200, f"1SHOT REC->DUB playback could not be stopped: {stopped}")
+        wait_track_state(3, "Stopped")
         status, cleared = request(f"/v1/transport/clear{selector}", "POST", {})
         require(status == 200, f"1SHOT REC->DUB test track could not be cleared: {cleared}")
-        deadline = time.monotonic() + 2.0
-        while time.monotonic() < deadline:
-            cleared_status = request("/v1/status")[1]
-            if cleared_status["nativeTracks"][2]["state"] == "Empty":
-                break
-            time.sleep(0.005)
-        require(cleared_status["nativeTracks"][2]["state"] == "Empty", "Track 3 REC->DUB clear was not callback-applied")
+        wait_track_state(3, "Empty")
         status, restored_action = request("/v1/record/settings", "POST", {"recAction": "REC->PLAY"})
         require(status == 200, f"REC ACTION restore failed: {restored_action}")
 

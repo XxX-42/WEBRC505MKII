@@ -8,8 +8,10 @@
 
 #include "native_audio_core.hpp"
 #include "native_audio_routes.hpp"
+#include "native_midi_host.hpp"
 #include "native_official_domains.hpp"
 #include "project_archive_codec.hpp"
+#include "rc505_settings.hpp"
 #if defined(NATIVE_RUBBERBAND_HQ_AVAILABLE)
 #include "native_rubberband_renderer.hpp"
 #endif
@@ -314,6 +316,55 @@ bool boundedMemoryInteger(const json& value, std::int64_t minimum, std::int64_t 
     return number >= minimum && number <= maximum;
 }
 
+bool readRc505Settings(const json& values, Rc505Settings& settings) {
+    Rc505Wire packed{};
+    if (!values.is_array() || values.size() != packed.size()) return false;
+    for (std::size_t index = 0U; index < packed.size(); ++index) {
+        const auto& value = values[index];
+        if (!value.is_number_integer()) return false;
+        // Reject unsigned overflow before narrowing, including values that would wrap to a valid setting.
+        if (value.is_number_unsigned() && value.get<std::uint64_t>() > std::numeric_limits<int>::max()) return false;
+        const auto number = value.get<std::int64_t>();
+        if (number < std::numeric_limits<int>::min() || number > std::numeric_limits<int>::max()) return false;
+        packed[index] = static_cast<int>(number);
+    }
+    return rc505Unpack(packed, settings);
+}
+
+// Keep these projections aligned with memoryPlaybackFields in Rc505MemorySettings.ts.
+json rc505MemoryFields(const Rc505Settings& settings) {
+    json fields{
+        {"play.fadeIn", settings.fadeIn}, {"play.fadeOut", settings.fadeOut},
+        {"play.loopLength", settings.loopLength}, {"play.singleChange", settings.singleChange},
+        {"play.speedChange", settings.speedChange}, {"play.syncAdjust", settings.syncAdjust},
+        {"play.allStart", settings.allStart}, {"play.allStop", settings.allStop}
+    };
+    constexpr std::array<const char*, 3> stops{"IMMEDIATE", "FADE", "LOOP"};
+    constexpr std::array<const char*, 3> modes{"IMMEDIATE", "MEASURE", "LOOP LENGTH"};
+    constexpr std::array<const char*, 3> speeds{"HALF", "NORMAL", "DOUBLE"};
+    for (std::size_t i = 0; i < settings.tracks.size(); ++i) {
+        const auto& t = settings.tracks[i];
+        const auto prefix = "track." + std::to_string(i + 1U) + ".";
+        fields[prefix + "startMode"] = t.startMode ? "FADE" : "IMMEDIATE";
+        fields[prefix + "stopMode"] = stops.at(t.stopMode);
+        fields[prefix + "playMode"] = t.playMode ? "SINGLE" : "MULTI";
+        auto& measure = fields[prefix + "measure"];
+        if (t.measure == -1 || t.measure == 0) {
+            measure = {{"type", t.measure == -1 ? "FREE" : "AUTO"}};
+        } else {
+            measure = {{"type", "NOTE"}, {"value", t.measure < 0
+                ? "1/" + std::to_string(1U << (-t.measure - 1)) : std::to_string(t.measure)}};
+        }
+        fields[prefix + "loopSyncSw"] = t.loopSync ? "ON" : "OFF";
+        fields[prefix + "loopSyncMode"] = modes.at(t.loopMode);
+        fields[prefix + "tempoSyncSw"] = t.tempoSync ? "ON" : "OFF";
+        fields[prefix + "tempoSyncMode"] = t.tempoMode ? "XFADE" : "PITCH";
+        fields[prefix + "tempoSyncSpeed"] = speeds.at(t.speed);
+        fields[prefix + "inputMask"] = t.inputMask;
+    }
+    return fields;
+}
+
 void validateNativeMemoryMetadata(const json& metadata) {
     if (!exactMemoryKeys(metadata, {"version", "memoryNumber", "name", "semantics", "extensions"}) ||
         !boundedMemoryInteger(metadata.at("version"), 1, 1) ||
@@ -375,15 +426,33 @@ bool unwrapNativeMemory(std::vector<std::uint8_t>& bytes,
     if (bytes.size() < magic.size() || !std::equal(magic.begin(), magic.end(), bytes.begin())) return true;
     try {
         if (bytes.size() < 12U) throw std::runtime_error("Truncated Memory header.");
-        const auto length = static_cast<std::uint32_t>(bytes[8U]) |
-            (static_cast<std::uint32_t>(bytes[9U]) << 8U) |
-            (static_cast<std::uint32_t>(bytes[10U]) << 16U) |
-            (static_cast<std::uint32_t>(bytes[11U]) << 24U);
+        const auto jsonLength = [](const std::uint8_t* header) {
+            return static_cast<std::uint32_t>(header[8U]) |
+                (static_cast<std::uint32_t>(header[9U]) << 8U) |
+                (static_cast<std::uint32_t>(header[10U]) << 16U) |
+                (static_cast<std::uint32_t>(header[11U]) << 24U);
+        };
+        const auto length = jsonLength(bytes.data());
         if (length == 0U || length > 256U * 1024U || 12U + length >= bytes.size()) throw std::runtime_error("Invalid Memory metadata length.");
         const auto metadata = json::parse(bytes.begin() + 12U, bytes.begin() + 12U + length);
         validateNativeMemoryMetadata(metadata);
         semanticMeter = {{metadata.at("semantics").at("meter")[0U].get<unsigned int>(), metadata.at("semantics").at("meter")[1U].get<unsigned int>()}};
-        const auto& settings = metadata.at("extensions").at("WEBRC").at("nativeMemory");
+        const auto& extension = metadata.at("extensions").at("WEBRC");
+        if (extension.contains("pcmManifestSha256")) {
+            const auto& digest = extension.at("pcmManifestSha256");
+            const auto offset = 12U + length;
+            if (bytes.size() - offset < kProjectArchiveHeaderBytes)
+                throw std::runtime_error("Truncated Memory PCM archive header.");
+            const auto* archive = bytes.data() + offset;
+            const auto manifestLength = jsonLength(archive);
+            if (!digest.is_string() || digest.get_ref<const std::string&>().size() != 64U ||
+                manifestLength == 0U || manifestLength > kProjectArchiveMaxManifestBytes ||
+                manifestLength > bytes.size() - offset - kProjectArchiveHeaderBytes ||
+                digest != projectArchiveSha256(archive + kProjectArchiveHeaderBytes, manifestLength)) {
+                throw std::runtime_error("Native Memory PCM manifest hash mismatch.");
+            }
+        }
+        const auto& settings = extension.at("nativeMemory");
         auto candidate = std::make_unique<NativeMemorySettings>();
         if (settings.contains("autoRec")) {
             const auto& autoRec = settings.at("autoRec");
@@ -413,10 +482,17 @@ bool unwrapNativeMemory(std::vector<std::uint8_t>& bytes,
             }
             candidate->loopSyncIncluded = true;
         }
-        if (candidate->loopSyncIncluded && candidate->recordQuantizeIncluded &&
-            !candidate->recordQuantizeMeasure &&
-            std::any_of(candidate->loopSync.begin(), candidate->loopSync.end(), [](bool enabled) { return enabled; })) {
-            throw std::runtime_error("Native Memory cannot combine REC QUANTIZE OFF with LOOP SYNC; the OFF stop-length behavior is unsupported.");
+        if (settings.contains("rc505Settings")) {
+            if (!readRc505Settings(settings.at("rc505Settings"), candidate->rc505Settings)) {
+                throw std::runtime_error("Invalid Native Memory RC-505 settings.");
+            }
+            if (candidate->loopSyncIncluded) {
+                for (std::size_t track = 0U; track < kNativeTrackCount; ++track) {
+                    if (candidate->loopSync[track] != (candidate->rc505Settings.tracks[track].loopSync != 0))
+                        throw std::runtime_error("Native Memory LOOP SYNC conflicts with RC-505 settings.");
+                }
+            }
+            candidate->rc505SettingsIncluded = true;
         }
         const auto& banks = settings.at("banks");
         if (!banks.is_array() || banks.size() != 7U) throw std::runtime_error("Memory requires seven FX banks.");
@@ -607,6 +683,13 @@ bool unwrapNativeMemory(std::vector<std::uint8_t>& bytes,
                 throw std::runtime_error("Native Memory semantic field is missing or inconsistent: " + address);
             }
         };
+        if (candidate->rc505SettingsIncluded) {
+            const auto fields = rc505MemoryFields(candidate->rc505Settings);
+            for (auto field = fields.begin(); field != fields.end(); ++field) {
+                requireSemanticField(field.key(), field.value());
+            }
+            expectedFields.update(fields);
+        }
         if (candidate->recordQuantizeIncluded) requireSemanticField("record.quantize", settings.at("recQuantize"));
         if (candidate->autoRecIncluded) {
             requireSemanticField("record.autoRecSw", candidate->autoRecEnabled);
@@ -855,7 +938,8 @@ json statusToJson(const EngineStatus& status) {
             {"brakePercent", config.brakePercent}, {"vinylMixPercent", config.vinylMixPercent}});
     }
     for (const auto mode : status.nativeMemoryDubModes) memoryDubModes.push_back(nativeDubModeToString(mode));
-    for (const bool enabled : status.nativeLoopSync) loopSync.push_back(enabled);
+    // Keep the legacy Memory switches and packed settings on the same applied revision.
+    for (const auto& track : status.rc505Settings.tracks) loopSync.push_back(track.loopSync != 0);
     json autoRecTracks = json::array();
     for (std::size_t track = 0U; track < kNativeTrackCount; ++track) {
         autoRecTracks.push_back({{"trackId", track + 1U},
@@ -1142,7 +1226,13 @@ json statusToJson(const EngineStatus& status) {
     return json{
         {"ok", true},
         {"mixerLevels", status.mixerLevels},
-        {"nativeRecordPlay", {{"version", 1}, {"recActionAvailable", true}, {"quantizeAvailable", status.nativeRhythmFrameSchedulingAvailable},
+        {"rc505Settings", rc505Pack(status.rc505Settings)},
+        {"rc505SettingsRequestedRevision", status.rc505SettingsRequestedRevision},
+        {"rc505SettingsAppliedRevision", status.rc505SettingsAppliedRevision},
+        {"rc505PendingFrame", status.rc505PendingFrame},
+        {"rc505NextStartFrame", status.rc505NextStartFrame},
+        {"rc505PendingStopMode", status.rc505PendingStopMode},
+        {"nativeRecordPlay", {{"version", 1}, {"recActionAvailable", true}, {"quantizeAvailable", true},
             {"recAction", status.nativeRecordActionDub ? "REC->DUB" : "REC->PLAY"},
             {"quantize", status.nativeRecordQuantizeMeasure ? "MEASURE" : "OFF"},
             {"requestedRevision", status.nativeRecordActionRequestedRevision}, {"appliedRevision", status.nativeRecordActionAppliedRevision},
@@ -1336,7 +1426,7 @@ json statusToJson(const EngineStatus& status) {
                 {"meterNumerator", status.nativeRhythmPhase.meterNumerator},
                 {"meterDenominator", status.nativeRhythmPhase.meterDenominator},
                 {"frameSchedulingAvailable", status.nativeRhythmFrameSchedulingAvailable},
-                {"frameSchedulingReason", status.nativeRhythmFrameSchedulingAvailable ? "Callback-frame REC/STOP is available for eligible Native Rhythm LOOP SYNC tracks; synchronized PLAY, MIDI Sync and other track phase sources are unsupported." : "Enable Native Rhythm and LOOP SYNC, then wait for a stable measure phase before synchronized REC/STOP; synchronized PLAY is unsupported."},
+                {"frameSchedulingReason", status.nativeRhythmFrameSchedulingAvailable ? "Callback-frame REC/STOP is available for eligible Native Rhythm LOOP SYNC tracks." : "Enable Native Rhythm and LOOP SYNC, then wait for a stable measure phase for rhythm-scheduled REC/STOP."},
             }},
             {"kitIndex", status.nativeRhythmKitIndex},
             {"variation", nativeRhythmVariationToString(status.nativeRhythmVariation)},
@@ -1388,6 +1478,7 @@ json statusToJson(const EngineStatus& status) {
         {"nativeLooperStorageBudgetBytes", status.nativeLooperStorageBudgetBytes},
         {"nativeTracks", nativeTracks},
         {"nativeMemory", {{"version", 1U}, {"loopTransports", memoryTransports}, {"dubModes", memoryDubModes}, {"trackPans", status.nativeMemoryTrackPans}, {"loopSync", loopSync},
+            {"rc505Settings", rc505Pack(status.rc505Settings)},
             {"autoRec", {{"enabled", status.nativeAutoRecEnabled}, {"sensitivity", status.nativeAutoRecSensitivity}}},
             {"recQuantize", status.nativeRecordQuantizeMeasure ? "MEASURE" : "OFF"},
             {"bounce", {{"bounceSw", status.nativeBounce.bounceSw}, {"bounceIn", bounceIn}, {"bounceTrack", bounceTrack}}}}},
@@ -1813,6 +1904,8 @@ int main() {
     // ordinary control POSTs at 1 MiB without blocking legitimate archives.
     server.set_payload_max_length(static_cast<std::size_t>(kProjectArchiveMaxBytes));
     enableLoopbackCors(server);
+    NativeMidiHost midiHost(engine);
+    midiHost.registerRoutes(server, hostIncarnationId());
 
 #if defined(NATIVE_BRIDGE_SIMULATION_ONLY)
     server.Get("/v1/test/simulation/callback-gate", [](const httplib::Request&, httplib::Response& response) {
@@ -2946,6 +3039,30 @@ int main() {
             writeJson(response, statusToJson(engine.getStatus()));
         } catch (const std::exception& error) { response.status = 400; writeError(response, error.what()); }
     });
+    server.Post("/v1/rc505-settings", [&engine](const httplib::Request& request, httplib::Response& response) {
+        if (request.has_header("X-Native-Host-Incarnation") && !requestMatchesHostIncarnation(request)) {
+            response.status = 409;
+            writeError(response, "Native host incarnation mismatch.");
+            return;
+        }
+        const auto body = json::parse(request.body, nullptr, false);
+        Rc505Settings settings{};
+        if (!exactMemoryKeys(body, {"values"}) || !readRc505Settings(body.at("values"), settings)) {
+            response.status = 400;
+            writeError(response, "RC-505 settings require a complete array of valid integer values.");
+            return;
+        }
+        std::uint64_t acceptedRevision = 0U;
+        std::string error;
+        if (!engine.setRc505Settings(settings, error, &acceptedRevision)) {
+            response.status = 409;
+            writeError(response, error);
+            return;
+        }
+        auto status = statusToJson(engine.getStatus());
+        status["rc505SettingsAcceptedRevision"] = acceptedRevision;
+        writeJson(response, status);
+    });
     server.Post("/v1/native-bounce/settings", [&engine](const httplib::Request& request, httplib::Response& response) {
         try {
             const auto body = json::parse(request.body);
@@ -2974,20 +3091,25 @@ int main() {
     server.Post("/v1/transport/finish-record", [&engine](const httplib::Request& request, httplib::Response& response) {
         try {
             const auto body = json::parse(request.body);
-            if (!body.is_object() || !body.contains("trackId") || !body.at("trackId").is_number_unsigned() ||
+            std::uint64_t trackId = 0U;
+            if (!body.is_object() || !body.contains("trackId") ||
+                !readUnsignedJsonInteger(body.at("trackId"), kNativeTrackCount, trackId) || trackId == 0U ||
                 (body.size() != 1U && body.size() != 3U)) {
                 response.status = 400; writeError(response, "REC completion requires trackId 1..5."); return;
             }
-            const auto trackId = body.at("trackId").get<unsigned int>();
-            if (trackId < 1U || trackId > 5U) { response.status = 400; writeError(response, "Invalid REC completion track."); return; }
             std::optional<double> tempoBpm;
             std::uint64_t tempoRevision = 0U;
             if (!readRecordTempoToken(body, tempoBpm, tempoRevision)) {
                 response.status = 400; writeError(response, "REC completion tempo token requires tempoBpm 40..300 and a nonnegative safe tempoRevision."); return;
             }
             std::string error;
-            if (!engine.finishRecordingTrack(trackId - 1U, error, tempoBpm, tempoRevision)) { response.status = 409; writeError(response, error); return; }
-            writeJson(response, statusToJson(engine.getStatus()));
+            std::uint64_t acceptedRevision = 0U;
+            if (!engine.finishRecordingTrack(trackId - 1U, error, tempoBpm, tempoRevision, &acceptedRevision)) {
+                response.status = 409; writeError(response, error); return;
+            }
+            auto status = statusToJson(engine.getStatus());
+            status["nativeRecordPlay"]["acceptedFinishRequestRevision"] = acceptedRevision;
+            writeJson(response, status);
         } catch (const std::exception& error) { response.status = 400; writeError(response, error.what()); }
     });
     server.Post("/v1/transport/record-tempo/confirm", [&engine](const httplib::Request& request, httplib::Response& response) {

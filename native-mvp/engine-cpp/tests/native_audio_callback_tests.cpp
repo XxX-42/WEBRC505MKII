@@ -123,6 +123,9 @@ struct NativeAudioCoreTestAccess {
     static void reserveGraphReader(NativeAudioCore& core, bool reserve) {
         core.projectGraphReaders_.store(reserve ? 1U : 0U, std::memory_order_seq_cst);
     }
+    static void prepareLongFirstTake(NativeAudioCore& core) {
+        assert(core.looper_.prepare(48000U, 4U, 2U));
+    }
     static void prepareWithoutDevice(NativeAudioCore& core) {
         EngineConfig config;
         config.sampleRate = 48000;
@@ -4645,21 +4648,215 @@ void testNativeRhythmPhaseStatusIsReadOnlyAndSchedulingUnavailable() {
     NativeAudioCoreTestAccess::setRunningForQueueTest(core, false);
 }
 
-void testNativeLoopSyncRejectsRecDubCombination() {
+void testRc505CallbackTransportAndRecordAction() {
     using namespace webrc::native;
-    NativeAudioCore core;
+    auto owned = std::make_unique<NativeAudioCore>();
+    NativeAudioCore& core = *owned;
     NativeAudioCoreTestAccess::prepareWithoutDevice(core);
+    NativeAudioCoreTestAccess::setInputChannels(core, 2U);
     std::string error;
-    assert(core.setRecordQuantizeMeasure(true, error));
     assert(core.setRecordAction(true, error));
-    assert(!core.setTrackLoopSync(0U, true, error));
-    assert(error.find("REC->PLAY") != std::string::npos);
-    assert(core.setRecordAction(false, error));
     assert(core.setTrackLoopSync(0U, true, error));
-    assert(!core.setRecordAction(true, error));
-    assert(error.find("LOOP SYNC") != std::string::npos);
-    assert(core.getStatus().nativeLoopSync[0U]);
-    assert(!core.getStatus().nativeRecordActionDub);
+    assert(core.setRecordQuantizeMeasure(false, error));
+    assert(core.setRecordAction(false, error));
+    assert(core.setRecordAction(true, error));
+    NativeAudioCoreTestAccess::setRunningForQueueTest(core, true);
+    constexpr unsigned int frames = 127U;
+    std::array<float, 2U * frames> input{}, output{};
+    input.fill(0.25f);
+    auto render = [&] {
+        const auto before = trackedAllocations;
+        trackAllocations = true;
+        assert(NativeAudioCoreTestAccess::callback(core, input.data(), output.data(), frames) == 0);
+        trackAllocations = false;
+        assert(trackedAllocations == before);
+    };
+
+    auto settings = core.getStatus().rc505Settings;
+    assert(settings.tracks[0].loopSync == 1);
+    settings.tracks[0].stopMode = 1;
+    settings.tracks[1].loopSync = 1;
+    settings.tracks[1].loopMode = 1;
+    settings.tracks[1].measure = -5;
+    settings.tracks[1].inputMask = 0;
+    settings.fadeOut = -5;
+    std::uint64_t revision = 0U;
+    assert(core.setRc505Settings(settings, error, &revision));
+    assert(core.getStatus().rc505SettingsAppliedRevision < revision);
+    assert(core.recordTrack(0U, error, 120.0, 3U));
+    render();
+    assert(core.getStatus().rc505SettingsAppliedRevision == revision);
+    assert(core.finishRecordingTrack(0U, error, 120.0, 3U, &revision));
+    render();
+    auto status = core.getStatus();
+    assert(status.nativeRecordFinishApplied[0] == revision);
+    assert(status.nativeTrackStates[0] == LooperState::Overdubbing);
+    assert(core.confirmTrackTempoProvenance(0U, status.nativeTrackContentRevision[0], 120.0, 3U, error));
+    render();
+    assert(core.getStatus().nativeRecordTempoConfirmAccepted[0] != 0U);
+    assert(core.stopTrack(0U, error));
+    render();
+    assert(core.getStatus().rc505PendingStopMode[0] == 1);
+    assert(!core.toggleTrackOverdub(0U, error));
+    assert(core.stopTrack(0U, error));
+    render();
+    assert(core.getStatus().nativeTrackStates[0] == LooperState::Stopped);
+    assert(core.getStatus().nativeTrackLoopLengthSamples[0] == frames);
+    assert(core.setRecordAction(false, error));
+    render();
+    assert(core.playTrack(0U, error));
+    assert(core.recordTrack(1U, error));
+    for (unsigned int i = 0; i < 48U; ++i) render();
+    status = core.getStatus();
+    assert(status.nativeTrackStates[0] == LooperState::Playing);
+    assert(status.nativeTrackStates[1] == LooperState::Playing);
+    assert(status.nativeTrackLoopLengthSamples[1] == 6000U);
+    std::vector<float> recorded(12000U);
+    std::size_t copied = 0U;
+    assert(NativeAudioCoreTestAccess::copyStereoTrack(core, 1U, recorded.data(), 6000U, copied));
+    assert(copied == 6000U && std::all_of(recorded.begin(), recorded.end(), [](float x) { return x == 0.0f; }));
+    assert(core.stopTrack(1U, error));
+    render();
+    const auto planned = core.getStatus().rc505NextStartFrame[1];
+    assert(core.playTrack(1U, error));
+    render();
+    const auto pending = core.getStatus().rc505PendingFrame[1];
+    assert(planned == pending);
+    assert(pending > core.getStatus().nativeSampleFrame);
+    assert(core.clearTrack(1U, error));
+    render();
+    assert(core.getStatus().rc505PendingFrame[1] == 0U);
+    assert(core.setTrackLoopSync(1U, false, error));
+    assert(core.recordTrack(1U, error));
+    render();
+    assert(core.stopTrack(1U, error));
+    render();
+    assert(core.setTrackLoopSync(1U, true, error));
+    while (core.getStatus().nativeSampleFrame <= pending) render();
+    assert(core.getStatus().nativeTrackStates[1] == LooperState::Stopped);
+    assert(core.getStatus().nativeTrackLoopLengthSamples[1] == frames);
+    assert(core.getStatus().nativeTrackStates[0] == LooperState::Playing);
+    NativeAudioCoreTestAccess::setRunningForQueueTest(core, false);
+}
+
+void testRc505FirstTakeBpmConfirmation() {
+    using namespace webrc::native;
+    for (const bool clockOnly : {false, true}) {
+        auto owner = std::make_unique<NativeAudioCore>();
+        auto& core = *owner;
+        NativeAudioCoreTestAccess::prepareWithoutDevice(core);
+        NativeAudioCoreTestAccess::prepareLongFirstTake(core);
+        NativeAudioCoreTestAccess::setRunningForQueueTest(core, true);
+        std::string error;
+        Rc505Settings settings{};
+        settings.tracks[0].loopSync = 1;
+        settings.tracks[0].tempoSync = 1;
+        settings.tracks[0].loopMode = 1;
+        assert(core.setRc505Settings(settings, error));
+        assert(core.setRecordQuantizeMeasure(true, error));
+        if (clockOnly) assert(core.setMidiTempo(120.0));
+        std::array<float, 512U> input{}, output{};
+        input.fill(0.125f);
+        const auto render = [&](unsigned total) {
+            const auto before = trackedAllocations;
+            trackAllocations = true;
+            while (total) {
+                const auto frames = std::min(256U, total);
+                assert(NativeAudioCoreTestAccess::callback(core, input.data(), output.data(), frames) == 0);
+                total -= frames;
+            }
+            trackAllocations = false;
+            assert(trackedAllocations == before);
+        };
+        render(17U);
+        const auto before = core.getStatus();
+        constexpr unsigned frames = 120001U;
+        // F8 without FA specifies rate only, never a downbeat to wait for.
+        assert(core.recordTrack(0U, error, 120.0, 8U));
+        render(frames);
+        assert(NativeAudioCoreTestAccess::trackMetadata(core, 0U).recordedFrames == frames);
+        assert(core.finishRecordingTrack(0U, error, 120.0, 8U));
+        render(127U);
+        const auto staged = core.getStatus();
+        assert(staged.nativeTrackStates[0] == LooperState::Playing);
+        assert(staged.nativeTrackLoopLengthSamples[0] == frames);
+        assert(staged.nativeRhythmBpm == 120.0 && !NativeAudioCoreTestAccess::originalTempo(core, 0U));
+        std::uint64_t revision = 0U;
+        assert(core.confirmTrackTempoProvenance(0U, staged.nativeTrackContentRevision[0], 120.0, 8U, error, &revision));
+        render(127U);
+        const auto confirmed = core.getStatus();
+        assert(confirmed.nativeRecordTempoConfirmAccepted[0] == revision);
+        const double expected = clockOnly ? 120.0 : 240.0 * 48000.0 / frames;
+        assert(std::abs(confirmed.nativeRhythmBpm - expected) < 1e-8);
+        assert(std::abs(NativeAudioCoreTestAccess::originalTempo(core, 0U).value_or(0.0) - expected) < 1e-8);
+        assert(confirmed.nativeTempoAppliedRevision == before.nativeTempoAppliedRevision + (clockOnly ? 0U : 1U));
+        assert(confirmed.nativeTempoRequestedRevision == confirmed.nativeTempoAppliedRevision);
+        assert(confirmed.nativeTempoIntentHigh == 0U && confirmed.nativeTempoIntentLow == 0U);
+        assert(confirmed.nativeTrackLoopLengthSamples[0] == frames);
+        render(256U);
+        assert(NativeAudioCoreTestAccess::trackMetadata(core, 0U).playhead == 510U);
+        assert(core.getStatus().nativeTempoAppliedRevision == confirmed.nativeTempoAppliedRevision);
+        NativeAudioCoreTestAccess::setRunningForQueueTest(core, false);
+    }
+}
+
+void testRc505SingleMemberBatchAndMidi() {
+    using namespace webrc::native;
+    auto holder = std::make_unique<NativeAudioCore>();
+    auto& core = *holder;
+    NativeAudioCoreTestAccess::prepareWithoutDevice(core);
+    std::array<float, 128> output{};
+    NativeAudioCoreTestAccess::recordLoop(core, 0U, std::vector<float>(128U, 0.1f), 64U, output.data());
+    NativeAudioCoreTestAccess::recordLoop(core, 1U, std::vector<float>(128U, 0.2f), 64U, output.data());
+    NativeAudioCoreTestAccess::setRunningForQueueTest(core, true);
+    auto render = [&] {
+        assert(NativeAudioCoreTestAccess::callback(core, nullptr, output.data(), 64U) == 0);
+    };
+    std::string error;
+    Rc505Settings settings{};
+    settings.allStart = 2;
+    settings.allStop = 2;
+    settings.tracks[1].loopSync = 1;
+    assert(core.setRc505Settings(settings, error));
+    render();
+    const auto baseline = core.getStatus();
+    std::uint64_t batchId = 0U;
+    std::array<std::uint64_t, kNativeTrackCount> revisions{};
+    const auto submit = [&](std::uint8_t mask) {
+        return core.scheduleNativeTrackTransportBatch(mask, NativeScheduledLoopAction::Play,
+            baseline.nativeSampleFrame, baseline.nativeSampleFrame + 32U, baseline.nativeTrackStates,
+            {}, {}, {}, {}, 0U, 41U, 42U, error, &batchId, &revisions);
+    };
+    assert(!submit(0U));
+    assert(!submit(3U));
+    assert(submit(2U));
+    render();
+    NativeScheduledLoopBatchReceipt receipt{};
+    assert(core.getNativeScheduledTrackTransportBatchReceipt(batchId, 2U, 41U, 42U, revisions, receipt));
+    assert(receipt.state == NativeScheduledLoopBatchState::Applied);
+    assert(core.getStatus().nativeTrackStates[0] == LooperState::Stopped);
+    assert(core.getStatus().nativeTrackStates[1] == LooperState::Playing);
+    assert(core.getStatus().nativeScheduledLoop[1].appliedAbsoluteFrame == baseline.nativeSampleFrame + 32U);
+    const auto clock = core.midiSnapshot();
+    assert(clock.audioRunning && clock.transportRunning);
+    assert(!core.setMidiTempo(301.0));
+    assert(core.setMidiTempo(123.45));
+    assert(core.applyMidiTransport(false, true));
+    render();
+    assert(!core.midiSnapshot().transportRunning && core.midiSnapshot().quarterNotes > clock.quarterNotes);
+    assert(core.midiSnapshot().bpm == 123.45);
+    assert(core.applyMidiTransport(true, false));
+    render();
+    assert(core.getStatus().nativeRhythmEnabled && core.getStatus().nativeTrackStates[1] == LooperState::Stopped);
+    assert(core.applyMidiTransport(true, true));
+    render();
+    assert(core.getStatus().nativeTrackStates[1] == LooperState::Playing);
+    assert(core.getStatus().nativeTrackStates[0] == LooperState::Stopped);
+    assert(core.setMidiTempo(0.0));
+    assert(core.applyMidiTransport(false, true));
+    render();
+    assert(core.midiSnapshot().bpm == 120.0 && !core.midiSnapshot().transportRunning);
+    NativeAudioCoreTestAccess::setRunningForQueueTest(core, false);
 }
 
 void testNativeRhythmPhaseIsProtectedAndEmergencyStopRetainsPcm() {
@@ -5297,7 +5494,9 @@ int main() {
     testNativeTrackPanPcmAndAck();
     testNativeTrackPanStereoAndMonitor();
     testNativeRhythmPhaseStatusIsReadOnlyAndSchedulingUnavailable();
-    testNativeLoopSyncRejectsRecDubCombination();
+    testRc505CallbackTransportAndRecordAction();
+    testRc505FirstTakeBpmConfirmation();
+    testRc505SingleMemberBatchAndMidi();
     testNativeRhythmPhaseIsProtectedAndEmergencyStopRetainsPcm();
     testNativeScheduledRequestIsSettledAfterStreamStop();
 #if defined(NATIVE_CALLBACK_NO_HARDWARE)

@@ -9,6 +9,21 @@
 
 namespace webrc::native {
 
+// Same candidates and tie order as Transport.setMasterTrack. When no
+// candidate fits, retain the performer's clock instead of guessing a tempo.
+inline double rc505EstimateFirstBpm(std::uint64_t frames, double sampleRate, double beatsPerBar) noexcept {
+    if (!frames || !(sampleRate > 0 && beatsPerBar > 0) ||
+        !std::isfinite(sampleRate) || !std::isfinite(beatsPerBar)) return 0;
+    const double seconds = double(frames) / sampleRate;
+    double best = 0;
+    for (unsigned bars : {1U, 2U, 4U, 8U}) {
+        const double candidate = bars * beatsPerBar * 60.0 / seconds;
+        if (candidate >= 60.0 && candidate <= 160.0 &&
+            (!best || std::abs(candidate - 120.0) < std::abs(best - 120.0))) best = candidate;
+    }
+    return best;
+}
+
 struct Rc505TransportEvent {
     unsigned mask = 0;
     std::uint32_t action = 0; // Opaque adapter command.
@@ -171,6 +186,17 @@ public:
             take.duration = musicalBeat(now) - take.startBeat;
         take.recording = false;
         take.capacityEnd = 0;
+    }
+    // A free first phrase establishes both tempo and downbeat. Preserve its
+    // capture order, AUTO eligibility, and the command receipt being applied.
+    void adoptFirstBpm(std::size_t track, Frame frames, double bpm, Frame now) noexcept {
+        if (track >= takes_.size() || !frames || !positive(bpm)) return;
+        auto& take = takes_[track];
+        if (take.recording || !take.order || take.start > now || now - take.start != frames) return;
+        setTempo(bpm, bar_, now);
+        anchor(take.start);
+        take.startBeat = gridOrigin_;
+        take.duration = double(frames) * bpm / (60.0 * rate_);
     }
     void clear(std::size_t track) noexcept {
         if (track >= takes_.size()) return;

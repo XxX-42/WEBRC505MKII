@@ -48,7 +48,14 @@ void BrowserPcmHistory::discard(unsigned int index) {
     track.markGeneration = generation;
 }
 
-void BrowserPcmHistory::startRecording(unsigned int track) { discard(track); }
+BrowserPcmHistory::Result BrowserPcmHistory::reserveAutoFinish(unsigned int track, std::size_t frames) {
+    return reserve(autoFinish_[track], frames);
+}
+
+void BrowserPcmHistory::startRecording(unsigned int track) {
+    discard(track);
+    tracks_[track].previous = std::exchange(autoFinish_[track], Pcm{});
+}
 
 BrowserPcmHistory::Result BrowserPcmHistory::reserveOverdub(unsigned int track, std::size_t frames) {
     return reserve(tracks_[track].previous, frames);
@@ -180,6 +187,8 @@ BrowserPcmHistory::Result BrowserPcmHistory::begin(unsigned int index, LooperCor
             if (!frames || !track.snapshotFrames || track.snapshotFrames > frames) return Result::Rejected;
             const auto wasPlaying = loop.state() == LooperState::Playing;
             loop.applyCommand({CommandType::StopRecordOrPlayback});
+            // PCM exchange requires a quiescent reader even in FADE/LOOP.
+            if (loop.stopPending()) loop.applyCommand({CommandType::StopRecordOrPlayback});
             beginJob(track, Job::ExchangeOverdub, track.snapshotFrames);
             track.resumePlayback = wasPlaying;
             return Result::Accepted;

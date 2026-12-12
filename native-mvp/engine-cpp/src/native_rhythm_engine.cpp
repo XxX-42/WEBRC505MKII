@@ -124,6 +124,7 @@ bool NativeRhythmEngine::setConfig(const NativeRhythmConfig& config, std::uint64
     stepsPerBeat_ = 16U / meterDenominator_;
     stepsPerBar_ = meterNumerator_ * stepsPerBeat_;
     timelineOriginFrame_ = startFrame;
+    tempoOffsetFrames_ = 0.0;
     stepOrdinal_ = 0;
     nextStepFrame_ = startFrame;
     const bool guideClick = config.patternIndex == 210U && meterNumerator_ == 4U && meterDenominator_ == 4U;
@@ -136,6 +137,35 @@ bool NativeRhythmEngine::setConfig(const NativeRhythmConfig& config, std::uint64
     for (auto& voice : voices_) {
         voice.active = false;
     }
+    return true;
+}
+
+bool NativeRhythmEngine::setTempoPreservingPhase(double bpm, std::uint64_t frame) noexcept {
+    if (!sampleRate_ || !std::isfinite(bpm) || bpm < 40.0 || bpm > 300.0) return false;
+    if (config_.bpm == bpm) return true;
+    if (!config_.enabled) {
+        config_.bpm = bpm;
+        return true;
+    }
+    if (frame < timelineOriginFrame_) return false;
+    const double ratio = config_.bpm / bpm;
+    const double elapsed = static_cast<double>(frame - timelineOriginFrame_);
+    tempoOffsetFrames_ = elapsed - (elapsed - tempoOffsetFrames_) * ratio;
+    // The quantize lookahead may already have scheduled offbeats. Move only
+    // pending attacks, leaving all sounding envelopes and oscillator phases intact.
+    for (auto& voice : voices_) {
+        if (!voice.active || voice.startFrame <= frame) continue;
+        const auto duration = voice.endFrame - voice.startFrame;
+        const auto remaining = static_cast<double>(voice.startFrame - frame) * ratio;
+        if (remaining >= static_cast<double>(std::numeric_limits<std::uint64_t>::max() - frame - duration)) {
+            voice.active = false;
+            continue;
+        }
+        voice.startFrame = frame + static_cast<std::uint64_t>(std::round(remaining));
+        voice.endFrame = voice.startFrame + duration;
+    }
+    config_.bpm = bpm;
+    updateNextStepFrame();
     return true;
 }
 
@@ -196,6 +226,7 @@ void NativeRhythmEngine::reset() noexcept {
         voice.active = false;
     }
     timelineOriginFrame_ = 0;
+    tempoOffsetFrames_ = 0.0;
     stepOrdinal_ = 0;
     nextStepFrame_ = 0;
 }
@@ -223,7 +254,7 @@ NativeRhythmPhaseSnapshot NativeRhythmEngine::phaseSnapshotAt(std::uint64_t samp
     };
 
     const auto elapsedFrames = sampleFrame - timelineOriginFrame_;
-    const double estimate = std::floor(static_cast<double>(elapsedFrames) / framesPerMeasure);
+    const double estimate = std::floor((static_cast<double>(elapsedFrames) - tempoOffsetFrames_) / framesPerMeasure);
     if (!std::isfinite(estimate) || estimate < 0.0 ||
         estimate >= static_cast<double>(std::numeric_limits<std::uint64_t>::max())) return snapshot;
     auto measure = static_cast<std::uint64_t>(estimate);
@@ -251,6 +282,7 @@ NativeRhythmPhaseSnapshot NativeRhythmEngine::phaseSnapshotAt(std::uint64_t samp
     snapshot.available = true;
     snapshot.measureOrdinal = measure;
     snapshot.measureStartFrame = measureStart;
+    if (tempoOffsetFrames_ != 0.0) snapshot.originFrame = measureStart;
     snapshot.nextMeasureFrame = nextMeasure;
     return snapshot;
 }
@@ -341,7 +373,8 @@ void NativeRhythmEngine::scheduleStep(
             static_cast<double>(config_.swingPercent - 50U) / 100.0;
         eventOffset = beatPosition * static_cast<double>(sampleRate_) * 60.0 / config_.bpm;
     }
-    if (!std::isfinite(eventOffset) || eventOffset < 0.0 || eventOffset >= maximumOffset) {
+    eventOffset += tempoOffsetFrames_;
+    if (!std::isfinite(eventOffset) || eventOffset < -0.5 || eventOffset >= maximumOffset) {
         return;
     }
     const auto roundedOffset = static_cast<std::uint64_t>(std::floor(eventOffset + 0.5));
@@ -669,7 +702,13 @@ bool NativeRhythmEngine::scheduledFrameForStepOrdinal(std::uint64_t stepOrdinal,
         std::uint64_t& absoluteFrame) const noexcept {
     if (sampleRate_ == 0U || !std::isfinite(config_.bpm) || config_.bpm <= 0.0) return false;
     const double stepOffset = static_cast<double>(stepOrdinal) *
-        static_cast<double>(sampleRate_) * 15.0 / config_.bpm;
+        static_cast<double>(sampleRate_) * 15.0 / config_.bpm + tempoOffsetFrames_;
+    if (stepOffset < 0.0) {
+        const auto before = -std::floor(stepOffset + 0.5);
+        absoluteFrame = before >= static_cast<double>(timelineOriginFrame_) ? 0U :
+            timelineOriginFrame_ - static_cast<std::uint64_t>(before);
+        return true;
+    }
     const auto remainingFrames = std::numeric_limits<std::uint64_t>::max() - timelineOriginFrame_;
     if (!std::isfinite(stepOffset) || stepOffset < 0.0 || stepOffset >= static_cast<double>(remainingFrames)) return false;
     const auto roundedOffset = static_cast<std::uint64_t>(std::floor(stepOffset + 0.5));

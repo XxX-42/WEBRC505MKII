@@ -9,6 +9,7 @@ const transport = {
 };
 const history = { clear: 0, undo: 1, redo: 2, markSet: 3, markClear: 4 };
 const historyBusy = 4;
+const operationStatus = ['idle', 'scheduled', 'applied', 'cancelled', 'rejected'];
 const historyError = result => result === 2 ? 'The shared 512 MiB PCM history budget cannot retain this loop.'
     : result === 3 ? 'Browser WASM could not allocate the PCM history snapshot.' : undefined;
 
@@ -53,6 +54,7 @@ class Rc505CppWasmRack extends AudioWorkletProcessor {
         this.clockReady = false;
         if (this.split) {
             this.processedPtr = this.api.rc505_processed_input(this.rack);
+            this.rhythmPtr = this.api.rc505_rhythm_input(this.rack);
             this.trackPtrs = Array.from({ length: trackCount }, (_, track) => this.api.rc505_track_output(this.rack, track));
         }
         this.controlPtr = this.api.rc505_control(this.rack);
@@ -72,7 +74,7 @@ class Rc505CppWasmRack extends AudioWorkletProcessor {
             }
         };
         const pointer = this.api.rc505_recovery_pcm(this.rack);
-        this.port.postMessage({ type: 'ready', tracks: this.trackState(), backend: 'cpp-wasm',
+        this.port.postMessage({ type: 'ready', ...this.clockState(), tracks: this.trackState(), backend: 'cpp-wasm',
             recovery: { memory, pointer, fence: this.recoveryFence.buffer } });
     }
 
@@ -131,6 +133,7 @@ class Rc505CppWasmRack extends AudioWorkletProcessor {
         this.snapshot = new Float32Array(buffer, this.snapshotPtr, snapshotFrames * 2);
         if (this.split) {
             this.processed = new Float32Array(buffer, this.processedPtr, maxFrames * 2);
+            this.rhythmInput = new Float32Array(buffer, this.rhythmPtr, maxFrames * 2);
             this.playback = this.trackPtrs.map(ptr => new Float32Array(buffer, ptr, maxFrames * 2));
         }
         this.text = new Uint8Array(buffer, this.controlPtr, 128);
@@ -153,6 +156,26 @@ class Rc505CppWasmRack extends AudioWorkletProcessor {
             speed, mix, motorReturn, brake);
     }
 
+    configureRc505({ values, bpm, beatsPerBar = 4, rhythmOrigin = -1, externalClock = false, originalBpms,
+        quantize = false, recToDub = false }) {
+        const { api, rack } = this;
+        if (!Array.isArray(values) || values.length !== api.rc505_settings_size() ||
+            !values.every(value => Number.isInteger(value) && (value | 0) === value) ||
+            !Number.isFinite(bpm) || !Number.isFinite(beatsPerBar) || !Number.isSafeInteger(rhythmOrigin) ||
+            (originalBpms !== undefined && (!Array.isArray(originalBpms) || originalBpms.length !== trackCount ||
+                !originalBpms.every(Number.isFinite)))) return;
+        const staged = new Int32Array(api.memory.buffer, api.rc505_settings_buffer(rack), values.length);
+        staged.set(values);
+        if (!api.rc505_apply_settings(rack, bpm, beatsPerBar, rhythmOrigin, externalClock === true,
+            quantize === true, recToDub === true, originalBpms !== undefined, ...(originalBpms ?? [0, 0, 0, 0, 0]))) return;
+        return Array.from(staged);
+    }
+
+    clockState() {
+        const { api, rack } = this;
+        return { frame: api.rc505_frame(rack), beat: api.rc505_beat(rack), bpm: api.rc505_bpm(rack) };
+    }
+
     trackState() {
         const { api, rack } = this;
         const totalHistoryBytes = api.rc505_history_total(rack);
@@ -165,6 +188,15 @@ class Rc505CppWasmRack extends AudioWorkletProcessor {
                 playhead: api.rc505_playhead(rack, track),
                 pending: api.rc505_pending(rack, track),
                 pendingFrame: api.rc505_pending_frame(rack, track),
+                stopPending: api.rc505_stop_pending(rack, track),
+                originalBpm: api.rc505_original_bpm(rack, track),
+                estimatedBpm: api.rc505_estimated_bpm(rack, track),
+                tempoRatio: api.rc505_tempo_ratio(rack, track),
+                tempoPending: !!api.rc505_tempo_pending(rack, track),
+                operationId: api.rc505_operation_id(rack, track),
+                operationStatus: operationStatus[api.rc505_operation_status(rack, track)],
+                appliedFrame: api.rc505_applied_frame(rack, track),
+                autoFinishFrame: api.rc505_auto_finish_frame(rack, track),
                 autoRecArmed: !!api.rc505_auto_record_armed(rack, track),
                 recordingStart: api.rc505_recording_start(rack, track),
                 recordingEnd: api.rc505_recording_end(rack, track),
@@ -215,18 +247,25 @@ class Rc505CppWasmRack extends AudioWorkletProcessor {
         let ok = false;
         let error;
         let pcm;
+        let rc505Settings;
         try {
             switch (message.type) {
                 case 'dispose':
                     api.rc505_destroy(rack);
                     this.rack = 0;
                     return;
+                case 'rc505Settings':
+                    rc505Settings = this.configureRc505(message);
+                    ok = !!rc505Settings;
+                    if (!ok) error = 'C++ rejected the track sync or playback settings.';
+                    break;
                 case 'transport':
-                    if (Object.hasOwn(transport, message.action)) {
+                    if (Object.hasOwn(transport, message.action) && Number.isInteger(message.track) &&
+                        message.track >= 0 && message.track < trackCount) {
+                        this.syncGridEpochs();
                         ok = message.sampleFrame === undefined
-                            ? message.action === 'finish'
-                                ? api.rc505_finish(rack, message.track, message.overdub === true)
-                                : api.rc505_command(rack, message.track, transport[message.action], message.bounceMask ?? 0)
+                            ? api.rc505_transport(rack, message.track, transport[message.action], message.bounceMask ?? 0,
+                                message.overdub === true, message.forceImmediate === true, message.id)
                             : api.rc505_schedule(rack, message.track, transport[message.action], message.sampleFrame);
                         if (!ok && (message.action === 'overdub' || message.action === 'finish')) {
                             error = historyError(api.rc505_history_result(rack, message.track));
@@ -241,7 +280,7 @@ class Rc505CppWasmRack extends AudioWorkletProcessor {
                     error = historyError(result);
                     if (ok && (api.rc505_history_flags(rack, track) & historyBusy)) {
                         this.historyRequests[track] = message.id;
-                        this.port.postMessage({ type: 'state', frame: api.rc505_frame(rack), tracks: this.trackState() });
+                        this.port.postMessage({ type: 'state', ...this.clockState(), tracks: this.trackState() });
                         return;
                     }
                     break;
@@ -250,7 +289,7 @@ class Rc505CppWasmRack extends AudioWorkletProcessor {
                     const { track, threshold, trackEpoch } = message;
                     if (!this.clockReady || !this.gridEpochs || !Number.isInteger(track) || track < 0 || track >= trackCount) break;
                     this.syncGridEpochs();
-                    ok = api.rc505_arm_auto_record(rack, track, threshold, trackEpoch, message.bounceMask ?? 0);
+                    ok = api.rc505_arm_auto_record(rack, track, threshold, trackEpoch, message.bounceMask ?? 0, message.id);
                     break;
                 }
                 case 'transportBatch':
@@ -258,16 +297,11 @@ class Rc505CppWasmRack extends AudioWorkletProcessor {
                         Array.isArray(message.tracks) && message.tracks.length > 0 &&
                         message.tracks.every(track => Number.isInteger(track) && track >= 0 && track < trackCount) &&
                         new Set(message.tracks).size === message.tracks.length) {
-                        if (!message.tracks.every(track => {
-                            const state = api.rc505_state(rack, track);
-                            return message.action === 'play' ? state === 2 && !(api.rc505_history_flags(rack, track) & historyBusy)
-                                : state === 1 || state === 3 || state === 4 || state === 0 && api.rc505_pending(rack, track) === transport.record;
-                        })) {
-                            error = 'Track state changed before the ALL command could be applied.';
-                            break;
-                        }
-                        for (const track of message.tracks) api.rc505_command(rack, track, transport[message.action]);
-                        ok = true;
+                        this.syncGridEpochs();
+                        const mask = message.tracks.reduce((bits, track) => bits | (1 << track), 0);
+                        ok = api.rc505_batch(rack, mask, message.action === 'play', message.all !== false,
+                            message.forceImmediate === true, message.id);
+                        if (!ok) error = 'Track state changed before the ALL command could be applied.';
                     }
                     break;
                 case 'quantized': {
@@ -384,7 +418,8 @@ class Rc505CppWasmRack extends AudioWorkletProcessor {
         } catch (failure) {
             error = failure.message;
         }
-        const receipt = { type: 'ack', id: message.id, ok: !!ok, error, frame: api.rc505_frame(rack), tracks: this.trackState(), pcm };
+        const receipt = { type: 'ack', id: message.id, ok: !!ok, error, ...this.clockState(),
+            tracks: this.trackState(), pcm, rc505Settings };
         if (pcm) this.port.postMessage(receipt, [pcm]);
         else this.port.postMessage(receipt);
     }
@@ -402,6 +437,7 @@ class Rc505CppWasmRack extends AudioWorkletProcessor {
         }
         const input = inputs[0];
         const processed = this.split ? inputs[1] : null;
+        const rhythm = this.split ? inputs[2] : null;
         const left = output[0];
         const right = output[1];
         this.refreshViews();
@@ -413,6 +449,8 @@ class Rc505CppWasmRack extends AudioWorkletProcessor {
                 if (this.split) {
                     this.processed[2 * i] = processed?.[0]?.[offset + i] ?? 0;
                     this.processed[2 * i + 1] = (processed?.[1] ?? processed?.[0])?.[offset + i] ?? 0;
+                    this.rhythmInput[2 * i] = rhythm?.[0]?.[offset + i] ?? 0;
+                    this.rhythmInput[2 * i + 1] = (rhythm?.[1] ?? rhythm?.[0])?.[offset + i] ?? 0;
                 }
             }
             if (this.split) {
@@ -444,17 +482,17 @@ class Rc505CppWasmRack extends AudioWorkletProcessor {
                 const ok = appliedFrame === gate.sampleFrame;
                 this.port.postMessage({ type: 'ack', id: gate.id, ok, appliedFrame,
                     error: ok ? undefined : 'The C++ input route missed its requested sample frame.',
-                    frame: this.api.rc505_frame(this.rack), tracks: this.trackState() });
+                    ...this.clockState(), tracks: this.trackState() });
             }
             const id = this.historyRequests[track];
             if (!id || (this.api.rc505_history_flags(this.rack, track) & historyBusy)) continue;
             this.historyRequests[track] = 0;
             const ok = !!this.api.rc505_history_succeeded(this.rack, track);
             this.port.postMessage({ type: 'ack', id, ok, error: ok ? undefined : 'PCM history copy could not finish.',
-                frame: this.api.rc505_frame(this.rack), tracks: this.trackState() });
+                ...this.clockState(), tracks: this.trackState() });
         }
         if (++this.block === stateEveryBlocks) {
-            this.port.postMessage({ type: 'state', frame: this.api.rc505_frame(this.rack), tracks: this.trackState() });
+            this.port.postMessage({ type: 'state', ...this.clockState(), tracks: this.trackState() });
             this.block = 0;
         }
         return true;

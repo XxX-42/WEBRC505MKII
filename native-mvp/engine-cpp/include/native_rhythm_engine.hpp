@@ -74,6 +74,8 @@ public:
 
     [[nodiscard]] bool prepare(unsigned int sampleRate) noexcept;
     [[nodiscard]] bool setConfig(const NativeRhythmConfig& config, std::uint64_t startFrame) noexcept;
+    [[nodiscard]] bool setTempoPreservingPhase(double bpm, std::uint64_t frame) noexcept;
+    [[nodiscard]] const NativeRhythmConfig& config() const noexcept { return config_; }
     void setEventTraceCallbackForTesting(EventTraceCallback callback, void* context) noexcept {
         eventTraceCallback_ = callback;
         eventTraceContext_ = context;
@@ -175,6 +177,9 @@ private:
     unsigned int stepsPerBeat_ = 4U;
     unsigned int stepsPerBar_ = 16U;
     std::uint64_t timelineOriginFrame_ = 0;
+    // Signed correction to the virtual frame of step zero. Slowing a rhythm
+    // early in a session can move this projection before audio frame zero.
+    double tempoOffsetFrames_ = 0.0;
     std::uint64_t stepOrdinal_ = 0;
     std::uint64_t nextStepFrame_ = 0;
     std::uint64_t phaseEpoch_ = 0U;

@@ -8,26 +8,49 @@
 #include <atomic>
 #include <chrono>
 #include <cmath>
+#include <condition_variable>
 #include <cstddef>
 #include <cstdint>
+#include <mutex>
 #include <string>
 #include <thread>
 #include <vector>
 
 namespace webrc::native::test_support {
-inline std::atomic<bool> simulationCallbackGateRequested{false};
-inline std::atomic<bool> simulationCallbackGateParked{false};
+// WASAPI can run separate capture and playback pumps. A pause is complete
+// only once every pump is between callbacks, including the phase publisher.
+inline std::mutex simulationGateMutex;
+inline std::condition_variable simulationGateChanged;
+inline bool simulationGateRequested = false;
+inline unsigned simulationWorkers = 0U;
+inline unsigned simulationParked = 0U;
 
 inline void setSimulationCallbackGate(bool paused) noexcept {
-    simulationCallbackGateRequested.store(paused, std::memory_order_release);
+    {
+        std::lock_guard<std::mutex> lock(simulationGateMutex);
+        simulationGateRequested = paused;
+    }
+    if (!paused) simulationGateChanged.notify_all();
 }
 
 [[nodiscard]] inline bool isSimulationCallbackGateParked() noexcept {
-    return simulationCallbackGateParked.load(std::memory_order_acquire);
+    std::lock_guard<std::mutex> lock(simulationGateMutex);
+    return simulationGateRequested && simulationWorkers > 0U && simulationParked == simulationWorkers;
 }
 
 [[nodiscard]] inline bool isSimulationCallbackGateRequested() noexcept {
-    return simulationCallbackGateRequested.load(std::memory_order_acquire);
+    std::lock_guard<std::mutex> lock(simulationGateMutex);
+    return simulationGateRequested;
+}
+
+inline void waitForSimulationGate(const std::atomic<bool>& running) {
+    std::unique_lock<std::mutex> lock(simulationGateMutex);
+    if (!simulationGateRequested) return;
+    ++simulationParked;
+    simulationGateChanged.wait(lock, [&running] {
+        return !simulationGateRequested || !running.load(std::memory_order_acquire);
+    });
+    --simulationParked;
 }
 } // namespace webrc::native::test_support
 
@@ -108,17 +131,12 @@ public:
         try {
             outputScratch_.assign(static_cast<std::size_t>(frames_) * outputChannels_, 0.0f);
             inputScratch_.assign(static_cast<std::size_t>(frames_) * inputChannels_, 0.0f);
+            using namespace webrc::native::test_support;
+            std::lock_guard<std::mutex> gateLock(simulationGateMutex);
             callbackThread_ = std::thread([this] {
                 while (streamRunning_.load(std::memory_order_acquire)) {
-                    if (webrc::native::test_support::simulationCallbackGateRequested.load(std::memory_order_acquire)) {
-                        webrc::native::test_support::simulationCallbackGateParked.store(true, std::memory_order_release);
-                        while (streamRunning_.load(std::memory_order_acquire) &&
-                            webrc::native::test_support::simulationCallbackGateRequested.load(std::memory_order_acquire)) {
-                            std::this_thread::sleep_for(std::chrono::milliseconds(1));
-                        }
-                        webrc::native::test_support::simulationCallbackGateParked.store(false, std::memory_order_release);
-                        continue;
-                    }
+                    waitForSimulationGate(streamRunning_);
+                    if (!streamRunning_.load(std::memory_order_acquire)) break;
                     for (unsigned int frame = 0U; frame < frames_; ++frame) {
                         const float sample = sampleRate_ > 0U
                             ? static_cast<float>(0.1 * std::sin(
@@ -148,7 +166,10 @@ public:
                     // never use this shim to measure callback deadlines.
                     std::this_thread::sleep_for(std::chrono::milliseconds(1));
                 }
+                std::lock_guard<std::mutex> lock(simulationGateMutex);
+                --simulationWorkers;
             });
+            ++simulationWorkers;
         } catch (...) {
             streamRunning_.store(false, std::memory_order_release);
             if (callbackThread_.joinable()) callbackThread_.join();
@@ -158,9 +179,10 @@ public:
     }
     int stopStream() noexcept {
         streamRunning_.store(false, std::memory_order_release);
-        webrc::native::test_support::setSimulationCallbackGate(false);
-        if (callbackThread_.joinable()) callbackThread_.join();
-        webrc::native::test_support::simulationCallbackGateParked.store(false, std::memory_order_release);
+        if (callbackThread_.joinable()) {
+            webrc::native::test_support::setSimulationCallbackGate(false);
+            callbackThread_.join();
+        }
         return RTAUDIO_NO_ERROR;
     }
     void closeStream() noexcept {

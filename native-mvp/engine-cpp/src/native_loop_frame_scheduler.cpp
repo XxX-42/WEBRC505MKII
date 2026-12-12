@@ -97,7 +97,7 @@ bool NativeLoopFrameScheduler::requestBatch(
     const std::array<NativeScheduledLoopRequest, kNativeScheduledLoopTrackCount>& requests,
     std::size_t count
 ) noexcept {
-    if (count < 2U || count > kNativeScheduledLoopTrackCount) return false;
+    if (count == 0U || count > kNativeScheduledLoopTrackCount) return false;
     const auto& first = requests[0U];
     if (first.batchId == 0U || first.batchMask == 0U || first.absoluteFrame == std::numeric_limits<std::uint64_t>::max()) return false;
     std::uint8_t seenMask = 0U;
