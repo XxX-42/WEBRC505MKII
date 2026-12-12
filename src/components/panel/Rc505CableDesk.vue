@@ -1,22 +1,26 @@
 <template>
   <div ref="scene" class="cable-scene" data-testid="wiring-scene"
     @pointermove="movePointer" @pointerup="releasePointer" @pointercancel="cancelPointer" @lostpointercapture="cancelPointer">
-    <section class="cable-table" :style="{ height: deskHeight + 'px', '--desk': 'url(' + assetRoot + 'graphite-desk.png)' }" :aria-label="words.table">
-      <div class="table-toolbar" :class="{ collapsed }">
-        <div v-show="!collapsed">
+    <section id="rc505-cable-table" class="cable-table" :style="{ '--strip-height': stripHeight + 'px', height: deskHeight + 'px', '--desk': 'url(' + assetRoot + 'graphite-desk.png)' }" :aria-label="words.table">
+      <button data-testid="wiring-toggle" class="desk-reveal" type="button"
+        aria-controls="rc505-cable-table" :aria-expanded="!collapsed" @click="toggleDesk">
+        <span>{{ collapsed ? words.expand : words.collapse }}
+          <svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true">
+            <path d="m3 6 5 5 5-5" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" />
+          </svg>
+        </span>
+      </button>
+      <div v-show="!collapsed" class="table-toolbar">
+        <div>
           <h2>{{ words.table }}</h2>
           <p class="wiring-status" role="status" aria-live="polite">{{ message || words.instructions }}</p>
         </div>
-        <form v-show="!collapsed" class="cable-stock" @submit.prevent="addCable">
+        <form class="cable-stock" @submit.prevent="addCable">
           <select v-model="selectedType" :aria-label="words.type">
             <option v-for="type in typeIds" :key="type" :value="type">{{ cableLabel(type) }}</option>
           </select>
           <button type="submit">{{ words.add }}</button>
         </form>
-        <button class="desk-toggle" data-testid="wiring-toggle" type="button"
-          :aria-expanded="!collapsed" @click="toggleDesk">
-          {{ collapsed ? words.expand : words.collapse }}
-        </button>
       </div>
       <span v-for="(cable,index) in cables" :key="cable.id" v-show="!collapsed && !cable.ends.some(tip => tip.portId)" class="stock-label"
         :style="{left: (index % 4 * 375 + 205) + 'px', top: labelTop(index) + 'px', lineHeight: labelHeight + 'px'}">
@@ -57,7 +61,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, nextTick, onMounted, onUnmounted, ref, watchEffect } from 'vue';
+import { computed, nextTick, onMounted, onUnmounted, ref, watch, watchEffect } from 'vue';
 import { useUiLanguage } from '../../composables/useUiLanguage';
 import seatedArtwork from './rc505SeatedArtwork.json';
 import { cableRowHeight, cableType, cableTypes, connectionIssue, createCable, paintCable, panelWidth, plugDimensions, rearPorts,
@@ -66,15 +70,13 @@ import { cableRowHeight, cableType, cableTypes, connectionIssue, createCable, pa
 const { language } = useUiLanguage();
 const copy = {
   zh: {
-    collapse: '收起桌面', expand: '展开桌面',
-    table: '桌面接线', instructions: '拖动线头接线。键盘用空格拾取、方向键选接口、Enter 插入、Delete 拔出、Esc 取消。',
+    expand: '展开接线', collapse: '收起接线', table: '桌面接线', instructions: '拖动线头接线。键盘用空格拾取、方向键选接口、Enter 插入、Delete 拔出、Esc 取消。',
     type: '线材类型', add: '添加线材', wrong: '插头与接口不匹配', occupied: '接口已占用',
     direction: '请选择另一方向的接口', ready: '松手插入', unplugged: '已拔出', cancelled: '已取消接线', picked: '选择插口或放回桌面',
     end: '端', seated: '已插入', onDesk: '桌面',
   },
   en: {
-    collapse: 'Collapse desk', expand: 'Expand desk',
-    table: 'Wiring desk', instructions: 'Drag a plug to connect. Space picks up, arrows select a jack, Enter connects, Delete unplugs, and Esc cancels.',
+    expand: 'Expand wiring desk', collapse: 'Collapse wiring desk', table: 'Wiring desk', instructions: 'Drag a plug to connect. Space picks up, arrows select a jack, Enter connects, Delete unplugs, and Esc cancels.',
     type: 'Cable type', add: 'Add cable', wrong: 'Plug does not fit', occupied: 'Jack is occupied',
     direction: 'Use a jack with the opposite direction', ready: 'Ready to connect', unplugged: 'Disconnected', cancelled: 'Wiring cancelled', picked: 'Choose a jack or return to the desk',
     end: 'end', seated: 'Connected', onDesk: 'On desk',
@@ -96,12 +98,15 @@ const density = Math.min(2, Math.ceil(window.devicePixelRatio));
 const cables = ref(typeIds.map((type,index) => createCable(type,index+1,index)));
 const dcConnected = computed(() => cables.value.some(cable => cable.type === 'dc' && cable.ends[0].portId === 'dc-in'));
 const selectedType = ref<CableTypeId>('ts');
-const collapsed = ref(false);
+const emit = defineEmits<{ toggle: [] }>();
+const props = defineProps<{ collapsed: boolean }>();
+const collapsed = computed(() => props.collapsed);
 const labelTop = (index: number) => Math.floor(index / 4) * cableRowHeight + 229;
 const labelHeight = 17;
+const stripHeight = 52 / 3;
 const deskBottomGap = 24.5;
 const fullHeight = computed(() => labelTop(cables.value.length - 1) + labelHeight + deskBottomGap);
-const deskHeight = computed(() => collapsed.value ? 52 : fullHeight.value);
+const deskHeight = computed(() => collapsed.value ? stripHeight : fullHeight.value);
 const lastMessage = ref('');
 const keyboardPort = ref<string | null>(null);
 const textures = new Map<string,HTMLImageElement>();
@@ -313,10 +318,18 @@ function onBlur():void {
   finish();
 }
 
-function toggleDesk():void {
-  if (drag.value) onBlur();
-  collapsed.value = !collapsed.value;
+async function toggleDesk(event: MouseEvent): Promise<void> {
+  const opening = collapsed.value;
+  emit('toggle');
+  if (opening && event.detail === 0) {
+    await nextTick();
+    scene.value?.querySelector<HTMLSelectElement>('.cable-stock select')?.focus();
+  }
 }
+
+watch(collapsed, hidden => {
+  if (hidden) onBlur();
+});
 
 async function addCable():Promise<void> {
   if(drag.value) return;
@@ -374,6 +387,41 @@ onUnmounted(()=>{
   background: radial-gradient(ellipse at 28% 8%, #b7c7de1a, #0c101926 75%), var(--desk) center / cover #292a2e;
   box-shadow: inset 0 1px 1px #787f8f55, inset 0 -12px 24px #11141a90;
 }
+.desk-reveal {
+  position: absolute;
+  inset: 0 0 auto;
+  border-radius: inherit;
+  height: var(--strip-height);
+  z-index: 6;
+  display: grid;
+  place-items: center;
+  width: 100%;
+  padding: 0;
+  border: 0;
+  background: linear-gradient(180deg, #83c9ff18, #83c9ff06);
+  box-shadow: inset 0 1px #a4d5ff66;
+  color: #e4f2ff;
+  font: 600 13px/1 var(--font-hardware);
+  cursor: pointer;
+  opacity: 0;
+}
+.desk-reveal[aria-expanded="true"] svg { transform: rotate(180deg); }
+.desk-reveal span {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding-inline: 20px;
+  background: linear-gradient(90deg, transparent, #101820ed 18% 82%, transparent);
+  text-shadow: 0 1px 2px #000;
+}
+.desk-reveal:is(:hover, :focus-visible, :active) { opacity: 1; }
+.desk-reveal:focus-visible { outline: 2px solid #79caff; outline-offset: -2px; }
+@media (prefers-reduced-motion: no-preference) {
+  .desk-reveal { transition: opacity 130ms ease-out; }
+}
+@media (hover: none) {
+  .desk-reveal { opacity: 1; }
+}
 .table-toolbar {
   position: relative;
   z-index: 5;
@@ -384,11 +432,10 @@ onUnmounted(()=>{
   gap: 9px;
 }
 .table-toolbar > div { margin-right: auto; }
-.table-toolbar.collapsed { padding-top: 9px; }
 .table-toolbar h2 { font-size: 21px; margin: 0 0 5px; }
 .table-toolbar p { margin: 0; color: #bdc6d8; font-size: 13px; }
 .cable-stock { display:flex; align-items:center; gap: 9px; }
-.cable-stock :is(button,select), .desk-toggle {
+.cable-stock :is(button,select) {
   display: inline-block;
   border: 1px solid #6f7889;
   border-radius: 5px;
@@ -399,7 +446,7 @@ onUnmounted(()=>{
   font-size: 13px;
   text-decoration: none;
 }
-.cable-stock button, .desk-toggle { cursor:pointer; }
+.cable-stock button { cursor:pointer; }
 .stock-label {
   position: absolute;
   z-index: 5;

@@ -1,34 +1,36 @@
 <template>
   <section class="classic-shell" :aria-label="t('RC-505mkII replica view')">
-    <div class="viewport-toolbar" role="toolbar" :aria-label="t('Faceplate zoom and pan')">
-      <div class="lcd-scale-tools" role="group" :aria-label="t('LCD resolution')">
-        <span>{{ t('LCD resolution') }}</span>
-        <button v-for="resolution in RC505_LCD_RESOLUTIONS" :key="resolution" type="button" :aria-pressed="lcdResolution === resolution"
-          :data-testid="'lcd-scale-' + resolution" @click="lcdResolution = resolution">
-          {{ RC505_LCD_WIDTH * resolution }} × {{ RC505_LCD_HEIGHT * resolution }}
-        </button>
+    <Teleport defer to="#rc505-view-controls">
+      <div class="viewport-toolbar" role="toolbar" :aria-label="t('Faceplate zoom and pan')">
+        <div class="lcd-scale-tools" role="group" :aria-label="t('LCD resolution')">
+          <span>{{ t('LCD resolution') }}</span>
+          <button v-for="resolution in RC505_LCD_RESOLUTIONS" :key="resolution" type="button" :aria-pressed="lcdResolution === resolution"
+            :data-testid="'lcd-scale-' + resolution" @click="lcdResolution = resolution">
+            {{ RC505_LCD_WIDTH * resolution }} × {{ RC505_LCD_HEIGHT * resolution }}
+          </button>
+        </div>
+        <div class="viewport-actions">
+          <button type="button" :aria-label="t('Zoom out')" :title="t('Zoom out')" @click="adjustZoom(-0.1)">−</button>
+          <label class="zoom-slider-label">
+            <span>{{ t('ZOOM') }}</span>
+            <input v-model.number="zoom" type="range" min="0.8" max="1.2" step="0.05" :aria-label="t('Faceplate zoom')" @input="markUserZoomed">
+            <output>{{ Math.round(zoom * 100) }}%</output>
+          </label>
+          <button type="button" :aria-label="t('Zoom in')" :title="t('Zoom in')" @click="adjustZoom(0.1)">+</button>
+          <button type="button" class="fit-button" @click="fitFace">{{ t('FIT') }}</button>
+          <span class="pan-separator" aria-hidden="true"></span>
+          <button type="button" :aria-label="t('Pan left')" :title="t('Pan left')" @click="pan(-260, 0)">←</button>
+          <button type="button" :aria-label="t('Pan right')" :title="t('Pan right')" @click="pan(260, 0)">→</button>
+          <button type="button" :aria-label="t('Pan up')" :title="t('Pan up')" @click="pan(0, -180)">↑</button>
+          <button type="button" :aria-label="t('Pan down')" :title="t('Pan down')" @click="pan(0, 180)">↓</button>
+        </div>
       </div>
-      <div class="viewport-actions">
-        <button type="button" :aria-label="t('Zoom out')" :title="t('Zoom out')" @click="adjustZoom(-0.1)">−</button>
-        <label class="zoom-slider-label">
-          <span>{{ t('ZOOM') }}</span>
-          <input v-model.number="zoom" type="range" min="0.8" max="1.2" step="0.05" :aria-label="t('Faceplate zoom')" @input="markUserZoomed">
-          <output>{{ Math.round(zoom * 100) }}%</output>
-        </label>
-        <button type="button" :aria-label="t('Zoom in')" :title="t('Zoom in')" @click="adjustZoom(0.1)">+</button>
-        <button type="button" class="fit-button" @click="fitFace">{{ t('FIT') }}</button>
-        <span class="pan-separator" aria-hidden="true"></span>
-        <button type="button" :aria-label="t('Pan left')" :title="t('Pan left')" @click="pan(-260, 0)">←</button>
-        <button type="button" :aria-label="t('Pan right')" :title="t('Pan right')" @click="pan(260, 0)">→</button>
-        <button type="button" :aria-label="t('Pan up')" :title="t('Pan up')" @click="pan(0, -180)">↑</button>
-        <button type="button" :aria-label="t('Pan down')" :title="t('Pan down')" @click="pan(0, 180)">↓</button>
-      </div>
-    </div>
+    </Teleport>
 
-    <div ref="viewportRef" class="classic-viewport" tabindex="0" :aria-label="t('Scrollable RC-505mkII faceplate')">
+    <div ref="viewportRef" class="classic-viewport" :class="{ 'wiring-viewport': wiringPreview }" tabindex="0" :aria-label="t('Scrollable RC-505mkII faceplate')">
       <div class="classic-fit" :style="fitStyle">
         <div ref="stageRef" class="classic-stage" :style="stageStyle">
-          <Rc505CableDesk v-if="wiringPreview" v-slot="{ dcConnected }">
+          <Rc505CableDesk v-if="wiringPreview" :collapsed="deskCollapsed" @toggle="toggleDesk" v-slot="{ dcConnected }">
             <Rc505Face wiring :dc-connected="dcConnected" />
           </Rc505CableDesk>
           <Rc505Face v-else />
@@ -55,6 +57,13 @@ const Rc505CableDesk = defineAsyncComponent(() => import('../panel/Rc505CableDes
 const viewportRef = ref<HTMLElement | null>(null);
 const stageRef = ref<HTMLElement | null>(null);
 const wiringStageHeight = ref(984);
+const wiringFitHeight = ref(984);
+const deskCollapsed = ref(false);
+
+function toggleDesk(): void {
+  deskCollapsed.value = !deskCollapsed.value;
+}
+
 const lcdResolution = ref<Rc505LcdResolution>(1);
 const zoom = ref(0.8);
 provide('rc505-panel-feedback', true);
@@ -65,7 +74,7 @@ let resizeObserver: ResizeObserver | null = null;
 let userZoomed = false;
 const tooNarrow = computed(() => {
   const { width, height } = availableSize.value;
-  return width < 1520 * 0.8 + faceplateInset.value || height < (stageRef.value?.scrollHeight ?? 984) * 0.8 + faceplateInset.value;
+  return width < 1520 * 0.8 + faceplateInset.value || height < (wiringPreview ? wiringFitHeight.value : (stageRef.value?.scrollHeight ?? 984)) * 0.8 + faceplateInset.value;
 });
 
 function markUserZoomed(): void {
@@ -77,10 +86,16 @@ function measureFit(): number | null {
   const stage = stageRef.value;
   if (!viewport || !stage) return null;
   availableSize.value = { width: viewport.clientWidth, height: viewport.clientHeight };
-  if (wiringPreview) wiringStageHeight.value = stage.scrollHeight;
+  // Extra cable rows extend the scroll area, never the instrument's fit bounds.
+  if (wiringPreview) {
+    wiringStageHeight.value = stage.scrollHeight;
+    const face = stage.querySelector<HTMLElement>('.rc505-face');
+    const strip = stage.querySelector<HTMLElement>('.desk-reveal');
+    if (face && strip) wiringFitHeight.value = face.offsetHeight + strip.offsetHeight;
+  }
   faceplateInset.value = 2 * Number.parseFloat(getComputedStyle(viewport).getPropertyValue('--faceplate-gutter'));
-  const widthRatio = (viewport.clientWidth - faceplateInset.value) / stage.scrollWidth;
-  const heightRatio = (viewport.clientHeight - faceplateInset.value) / stage.scrollHeight;
+  const widthRatio = (viewport.clientWidth - faceplateInset.value) / (wiringPreview ? 1520 : stage.scrollWidth);
+  const heightRatio = (viewport.clientHeight - faceplateInset.value) / (wiringPreview ? wiringFitHeight.value : stage.scrollHeight);
   return Math.max(0.8, Math.min(widthRatio, heightRatio, 1));
 }
 
@@ -104,10 +119,11 @@ function pan(left: number, top: number): void {
 const fitStyle = computed(() => {
   const width = 1520 * zoom.value;
   const height = (wiringPreview ? wiringStageHeight.value : (stageRef.value?.scrollHeight ?? 984)) * zoom.value;
+  const centeredHeight = wiringPreview ? wiringFitHeight.value * zoom.value : height;
   return {
     width: `${width}px`, height: `${height}px`,
     marginLeft: `${Math.max(0, (availableSize.value.width - width) / 2)}px`,
-    marginTop: `${Math.max(0, (availableSize.value.height - height) / 2)}px`,
+    marginTop: `${Math.max(0, (availableSize.value.height - centeredHeight) / 2)}px`,
   };
 });
 
@@ -152,14 +168,15 @@ onBeforeUnmount(() => {
 
 .viewport-toolbar {
   display: flex;
-  flex: 0 0 auto;
+  flex: 1;
+  min-width: 0;
   align-items: center;
   gap: clamp(6px, 1vw, 16px);
-  min-height: 36px;
+  min-height: 32px;
   overflow-x: auto;
   scrollbar-width: thin;
   white-space: nowrap;
-  padding: 0 4px 7px;
+  padding: 3px;
   color: #afb5bf;
   font: 700 12px/1.2 var(--font-hardware);
   letter-spacing: 0.15em;
@@ -209,13 +226,14 @@ onBeforeUnmount(() => {
   touch-action: pan-x pan-y;
 }
 
+.wiring-viewport { scrollbar-gutter: stable; overflow-anchor: none; }
 .classic-viewport:focus-visible { outline: 2px solid #6ec7ff; outline-offset: -3px; }
 .lcd-scale-tools {
   display: flex;
   flex: 0 0 auto;
   align-items: center;
   gap: 6px;
-  margin-inline-start: auto;
+  margin-inline-end: auto;
   color: #e1e5ee;
   font-size: 12px;
 }
@@ -236,13 +254,23 @@ onBeforeUnmount(() => {
 
 @media (max-height: 800px) {
   .classic-shell { padding-block: 3px; }
-  .viewport-toolbar { min-height: 29px; padding-bottom: 3px; }
   .classic-viewport { --faceplate-gutter: 4px; }
 }
 
+@media (max-width: 1550px) {
+  .viewport-toolbar { gap: 8px; letter-spacing: normal; }
+  .viewport-actions, .lcd-scale-tools { gap: 4px; }
+  .viewport-actions button { min-width: 27px; padding-inline: 5px; }
+  .lcd-scale-tools button { padding-inline: 4px; }
+  .zoom-slider-label { gap: 4px; padding-inline: 2px; }
+  .zoom-slider-label input { width: clamp(65px, calc(100vw - 1180px), 128px); }
+}
+@media (max-width: 1260px) {
+  .lcd-scale-tools > span, .zoom-slider-label > span { display: none; }
+}
 @media (max-width: 640px) {
   .classic-shell { padding: 6px; }
-  .viewport-toolbar { gap: 6px; padding-bottom: 6px; }
+  .viewport-toolbar { gap: 6px; }
   .viewport-actions { gap: 3px; }
   .viewport-actions button { min-width: 27px; height: 25px; padding-inline: 5px; }
   .zoom-slider-label { gap: 4px; }

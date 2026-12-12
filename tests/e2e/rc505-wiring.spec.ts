@@ -40,9 +40,45 @@ async function ready(page:Page) {
   await expect(deck(page).locator('.plug-tip')).toHaveCount(16);
 }
 
+test('LCD, zoom, audio and settings share one header without the wiring toggle', async ({ page }) => {
+  await ready(page);
+  const wordmark = page.locator('.boss-mark');
+  await expect(wordmark).toHaveText('OnlineRC');
+  await expect(wordmark).toHaveCSS('text-transform', 'none');
+  const header = page.locator('.control-cluster');
+  const toggle = deck(page).getByTestId('wiring-toggle');
+  await expect(toggle).toHaveAttribute('aria-expanded', 'true');
+  await expect(header.getByTestId('wiring-toggle')).toHaveCount(0);
+  for (const lang of ['zh-CN', 'en']) {
+    const menu = header.locator('.app-menu summary');
+    await menu.click();
+    await header.locator('#web-ui-language').selectOption(lang);
+    await menu.click();
+    for (const width of [1366, 1240, 390]) {
+      await page.setViewportSize({width, height: 800});
+      const metrics = await header.evaluate(el => {
+        const toolbar = el.querySelector('.viewport-toolbar')!;
+        const bounds = ['.lcd-scale-tools', '.viewport-actions', '.start-action',
+          '.status-action:not(.start-action)', '.app-menu summary'].map(s => el.querySelector(s)!.getBoundingClientRect());
+        const centers = bounds.map(rect => rect.top + rect.height / 2);
+        return { offset: Math.max(...centers) - Math.min(...centers), fits: toolbar.clientWidth === toolbar.scrollWidth,
+          overflow: el.scrollWidth - el.clientWidth };
+      });
+      expect(metrics.offset).toBeLessThanOrEqual(1);
+      expect(metrics.overflow).toBe(0);
+      expect(metrics.fits).toBe(width >= 1240);
+    }
+  }
+  await toggle.click();
+  await expect(toggle).toHaveAttribute('aria-expanded', 'false');
+  await expect(page.locator('.cable-stock')).toBeHidden();
+  await toggle.click();
+  await expect(page.locator('.cable-stock')).toBeVisible();
+});
+
 test('printed wiring labels align with sockets and stereo pairs, and headings center between line ends',async ({page})=>{
   await ready(page);
-  await deck(page).getByTestId('wiring-toggle').click();
+  await page.getByTestId('wiring-toggle').click();
   const slider=page.locator('.zoom-slider-label input');
   for(const key of ['Home','End']){
     await slider.press(key);
@@ -179,9 +215,8 @@ test('wrong ports, occupied ports, Escape and two-ended connections preserve oth
   await expect(ts).toHaveAttribute('data-connected-port','inst-1-l');
   await deck(page).screenshot({path:info.outputPath('multiple.png')});
 
-  await page.mouse.move(from.x,from.y);
-  await page.mouse.down();
-  await page.mouse.move(desk.x,desk.y,{steps:5});
+  // The screenshot can scroll the tall scene. Start the next drag at its current position.
+  await aim(page,ts,deck(page).locator('.cable-table'));
   await page.mouse.up();
   await expect(ts).toHaveAttribute('data-plug-pose','resting');
   await expect(plug(page,'ts',1)).toHaveAttribute('data-connected-port','main-l');
@@ -220,6 +255,53 @@ test('keyboard and touch connect at the correct location after zoom',async ({pag
   await expect(xlr).toHaveAttribute('data-connected-port','mic-2');
 });
 
+test('one thin strip toggles wiring under a stationary mouse without resizing the panel', async ({ page }) => {
+  await ready(page);
+  const strip = deck(page).getByTestId('wiring-toggle');
+  const select = deck(page).locator('.cable-stock select');
+  const face = deck(page).locator('.rc505-face');
+  // Let ResizeObserver and the resulting Vue layout finish before measuring.
+  const settle = () => page.evaluate(() => new Promise<void>(resolve =>
+    requestAnimationFrame(() => requestAnimationFrame(() => requestAnimationFrame(() => resolve())))));
+  for (const [width, height] of [[1397, 1000], [1920, 1500]] as const) {
+    await page.setViewportSize({ width, height });
+    await settle();
+    const panel = (await face.boundingBox())!;
+    const box = (await strip.boundingBox())!;
+    expect(box.height * 1520 / panel.width).toBeCloseTo(52 / 3, 1);
+    expect(box.y).toBeCloseTo((await deck(page).locator('.cable-table').boundingBox())!.y, 1);
+    for (const offset of [28, box.width / 2, box.width - 28]) {
+      await page.mouse.move(1, 1);
+      await expect(strip).toHaveCSS('opacity', '0');
+      const point = { x: box.x + offset, y: box.y + box.height / 2 };
+      await page.mouse.move(point.x, point.y);
+      await expect(strip).toHaveCSS('opacity', '1');
+      // Never re-target the strip between clicks, even if the page scrolls.
+      for (const expanded of [false, true, false, true]) {
+        await page.mouse.down();
+        await page.mouse.up();
+        await expect(strip).toHaveAttribute('aria-expanded', String(expanded));
+        await expect(strip).toHaveAccessibleName(expanded ? /Collapse|收起/ : /Expand|展开/);
+        await expect(select).toBeVisible({ visible: expanded });
+        await settle();
+        const current = (await face.boundingBox())!;
+        expect(current.width).toBeCloseTo(panel.width, 2);
+        expect(current.height).toBeCloseTo(panel.height, 2);
+        expect(current.x).toBeCloseTo(panel.x, 2);
+        expect((await strip.boundingBox())!.y).toBeCloseTo(box.y, 2);
+        if (!expanded) expect(box.y + box.height).toBeCloseTo(current.y, 1);
+        expect(await strip.evaluate((el, p) => el.contains(document.elementFromPoint(p.x, p.y)), point)).toBe(true);
+      }
+    }
+  }
+  await page.locator('.classic-viewport').press('Tab');
+  await expect(strip).toBeFocused();
+  await strip.press('Space');
+  await expect(strip).toHaveAttribute('aria-expanded', 'false');
+  await strip.press('Enter');
+  await expect(select).toBeFocused();
+});
+
 test('folding the desk preserves connected plugs, loose ends and POWER',async ({page},info)=>{
   await ready(page);
   const gap=await deck(page).evaluate(scene=>{
@@ -228,7 +310,7 @@ test('folding the desk preserves connected plugs, loose ends and POWER',async ({
     return (face.top-label.bottom)*1520/face.width;
   });
   expect(gap).toBeCloseTo(24.5,1);
-  const toggle=deck(page).getByTestId('wiring-toggle');
+  const toggle=page.getByTestId('wiring-toggle');
   const power=socket(page,'power');
   await power.click();
   for(const [type,id] of [['xlr','mic-1'],['dc','dc-in']]){
@@ -290,6 +372,7 @@ test('default Classic entry displays its existing panel without the wiring scene
   await page.goto('/?audio=browser&ui=classic');
   await expect(page.getByTestId('rc505-physical-face')).toBeVisible();
   await expect(deck(page)).toHaveCount(0);
+  await expect(page.getByTestId('wiring-toggle')).toHaveCount(0);
   await expect(page.getByRole('switch',{name:'POWER',exact:true})).toBeVisible();
   await expect(page.locator('.rocker-frame')).toHaveCount(0);
 });
