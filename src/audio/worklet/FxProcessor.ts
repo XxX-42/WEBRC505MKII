@@ -38,13 +38,15 @@ export interface FxProcessorOptions {
     algorithm?: BrowserFxAlgorithm;
     sampleRate?: number;
     parameters?: BrowserFxParameters;
+    /** Include legacy configure packets in this node's render receipt sequence. */
+    reportApplied?: boolean;
     /** Worklet defaults to bypassed so adding the node cannot change audio. */
     bypassed?: boolean;
   };
 }
 
 export type FxProcessorMessage =
-  | { type: 'configure'; parameters: BrowserFxParameters }
+  | { type: 'configure'; parameters: BrowserFxParameters; revision?: number }
   | { type: 'set-bypass'; value: boolean; rampFrames?: number }
   | { type: 'midi-note-on'; channel: number; note: number; velocity: number; frame: number }
   | { type: 'midi-note-off'; channel: number; note: number; frame: number }
@@ -88,6 +90,11 @@ function isAlgorithm(value: unknown): value is BrowserFxAlgorithm {
 export class FxProcessor extends FxProcessorBase {
   readonly core: BrowserFxDspCore;
   private lastRobotModeRevision = -1;
+  private lastRevision = 0;
+  private pendingApplied: {
+    type: 'configure-applied'; algorithm: BrowserFxAlgorithm; revision: number;
+    frame: number; parameters: Readonly<Record<string, number>>;
+  } | null = null;
 
   constructor(options: FxProcessorOptions = {}) {
     super();
@@ -108,15 +115,27 @@ export class FxProcessor extends FxProcessorBase {
       if (message?.type === 'configure') {
         const configureMessage = message as Extract<FxProcessorMessage, { type: 'configure' }>;
         if (configureMessage.parameters && typeof configureMessage.parameters === 'object') {
+          const revision = configureMessage.revision ?? (supplied?.reportApplied ? this.lastRevision + 1 : undefined);
+          if (revision !== undefined) {
+            if (!Number.isSafeInteger(revision) || revision <= this.lastRevision) return;
+            this.lastRevision = revision;
+          }
+          this.pendingApplied = null;
           try {
             this.core.setParameters(configureMessage.parameters);
+            // Multiple messages before one render supersede each other. Only
+            // the final selection actually reaches the next audio block.
+            if (revision !== undefined) this.pendingApplied = {
+              type: 'configure-applied', revision, algorithm: this.core.algorithm,
+              frame: 0, parameters: this.core.officialControls,
+            };
             this.port.postMessage?.({
-              type: 'configure-ack',
+              type: 'configure-ack', revision,
               parameterKeys: Object.keys(configureMessage.parameters),
             });
           } catch (error) {
             this.port.postMessage?.({
-              type: 'error',
+              type: 'error', revision, rejected: true,
               message: error instanceof Error ? error.message : String(error),
             });
           }
@@ -184,6 +203,11 @@ export class FxProcessor extends FxProcessorBase {
     if (leftOutput || rightOutput) {
       const inputIsMono = !inputChannels || inputChannels.length < 2;
       this.core.processBlock(leftInput, rightInput, leftOutput, rightOutput, frames, inputIsMono, inputs[1]?.[0] ?? null, inputs[1]?.[1] ?? null);
+      if (frames > 0 && this.pendingApplied) {
+        this.pendingApplied.frame = this.core.renderedThroughFrame;
+        this.port.postMessage?.(this.pendingApplied);
+        this.pendingApplied = null;
+      }
     }
 
     // AUTO RIFF's analyzer queue is fixed-capacity. Drain it after processing

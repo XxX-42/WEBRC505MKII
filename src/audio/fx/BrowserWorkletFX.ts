@@ -56,6 +56,14 @@ export const BROWSER_WORKLET_FX_TYPES = {
 
 export type BrowserWorkletFxName = keyof typeof BROWSER_WORKLET_FX_TYPES;
 
+/** Official control targets used by a rendered block, before any smoothing settles. */
+export interface BrowserAppliedFxSnapshot {
+  readonly algorithm: BrowserFxAlgorithm;
+  readonly revision: number;
+  readonly frame: number;
+  readonly parameters: Readonly<Record<string, number>>;
+}
+
 /** A verified playback-only bus, never a mixed/live-monitor or post-FX node. */
 export type BrowserVocoderCarrierSource = (trackId: number) => AudioNode | null;
 
@@ -187,6 +195,8 @@ export class BrowserWorkletFX implements FXBase {
   private readonly legacyVocoderMixPercent: boolean;
   private readonly sourceRackProcessesAudio: boolean;
   private parameters: BrowserFxParameters = {};
+  private revision = 0;
+  private applied: BrowserAppliedFxSnapshot | null = null;
   private pendingMidiMessages: BrowserMidiNoteMessage[] = [];
   private bypassed = true;
   private disposed = false;
@@ -197,6 +207,44 @@ export class BrowserWorkletFX implements FXBase {
   public readonly ready: Promise<void>;
 
   get processorReady(): boolean { return (this.node !== null || this.sourceRackProcessesAudio) && !this.disposed && !this.error; }
+  get requestedRevision(): number { return this.revision; }
+
+  getAppliedParameterSnapshot(): BrowserAppliedFxSnapshot | null { return this.applied; }
+
+  private configure(parameters: BrowserFxParameters): void {
+    if (!this.node) return;
+    // This node owns both ends of one ordered MessagePort. The worklet counts
+    // legacy packets in the same sequence, keeping their wire format intact.
+    const revision = ++this.revision;
+    if (Object.keys(this.parameters).some(key => key.startsWith('official_'))) {
+      this.node.port.postMessage({ type: 'configure', revision, parameters });
+    } else {
+      this.node.port.postMessage({ type: 'configure', parameters });
+    }
+  }
+
+  private restoreRejectedControls(): boolean {
+    if (!this.applied || this.algorithm === 'vocoder') return false;
+    // A C++ parameter batch can fail after accepting earlier setters. Reapply
+    // just the previously confirmed selections. Never synthesize defaults or
+    // retry the same failing update if the rollback itself is rejected.
+    const controls = this.applied.parameters;
+    const restored = { ...this.parameters };
+    let changed = false;
+    for (const [key, value] of Object.entries(this.parameters)) {
+      if (!key.startsWith('official_') || key === 'official_step_index') continue;
+      const confirmed = controls[key];
+      if (confirmed === undefined) return false;
+      if (value !== confirmed) {
+        restored[key as `official_${string}`] = confirmed;
+        changed = true;
+      }
+    }
+    if (!changed) return false;
+    this.parameters = restored;
+    this.configure(this.getProcessorParameters());
+    return true;
+  }
 
   constructor(
     context: AudioContext,
@@ -259,7 +307,7 @@ export class BrowserWorkletFX implements FXBase {
     if (!Number.isFinite(value)) return;
     this.amount = Math.max(0, Math.min(1, value));
     this.parameters = { ...this.parameters, ...amountParameters(this.algorithm, this.amount) };
-    this.node?.port.postMessage({ type: 'configure', parameters: this.getProcessorParameters() });
+    this.configure(this.getProcessorParameters());
   }
 
   setParam(key: string, value: number): void {
@@ -269,17 +317,20 @@ export class BrowserWorkletFX implements FXBase {
     if (key === 'bpm') {
       if (value < 40 || value > 300) { this.reportError('Browser tempo must be between 40 and 300 BPM.'); return; }
       this.parameters = { ...this.parameters, bpm: value };
-      this.node?.port.postMessage({ type: 'configure', parameters: this.wasmEffectId
-        ? cppFxTempoParameters(this.wasmEffectId, value) : { bpm: value } });
+      this.configure(this.wasmEffectId ? cppFxTempoParameters(this.wasmEffectId, value) : { bpm: value });
       return;
     }
     if (key === 'quarterNotesPerMeasure') {
       if (value < 0.125 || value > 128) { this.reportError('Browser meter must be between 0.125 and 128 quarter notes per measure.'); return; }
       this.parameters = { ...this.parameters, quarterNotesPerMeasure: value };
-      this.node?.port.postMessage({ type: 'configure', parameters: this.getProcessorParameters() });
+      this.configure(this.getProcessorParameters());
       return;
     }
     if (key.startsWith('official_')) {
+      // The shared bank replays its authored keys after every edit. A worklet
+      // already receives the whole program, so avoid restarting its ramps
+      // once per unchanged knob. VOCODER may need to rebind an external bus.
+      if (!this.error && this.algorithm !== 'vocoder' && this.parameters[key as `official_${string}`] === value) return;
       if (BROWSER_OFFICIAL_SOURCE_ALGORITHMS.includes(this.algorithm) && !this.sourceAwareLoopTransport) {
         this.reportError(`Official ${this.name} requires the source-aware loop transport route.`); return;
       }
@@ -299,6 +350,7 @@ export class BrowserWorkletFX implements FXBase {
       if (key === 'official_variant') {
         if (value !== 1 && value !== 2) { this.reportError('Official FX variant must be 1 or 2'); return; }
         if (value !== this.parameters.official_variant) {
+          this.applied = null;
           this.parameters = Object.fromEntries(Object.entries(this.parameters).filter(([name]) => !name.startsWith('official_')));
         }
       }
@@ -309,7 +361,7 @@ export class BrowserWorkletFX implements FXBase {
       if (this.algorithm === 'vocoder' && !this.selectVocoderCarrier(nextParameters)) return;
       this.parameters = nextParameters;
       if (this.wasmEffectId && key === 'official_step_index') return;
-      this.node?.port.postMessage({ type: 'configure', parameters: this.getProcessorParameters() });
+      this.configure(this.getProcessorParameters());
       return;
     }
     if (this.algorithm === 'beat-shift' && (key === 'mix' || key === 'beat-shift.mix')) return;
@@ -656,8 +708,7 @@ export class BrowserWorkletFX implements FXBase {
       if (parameterKey === 'mix' && value > 1) parameterValue = value / 100;
     }
     this.parameters = { ...this.parameters, [parameterKey]: parameterValue };
-    this.node?.port.postMessage({ type: 'configure',
-      parameters: this.wasmEffectId ? this.getProcessorParameters() : { [parameterKey]: parameterValue } });
+    this.configure(this.wasmEffectId ? this.getProcessorParameters() : { [parameterKey]: parameterValue });
   }
 
   /** Return a copy of the canonical authored controls for source-aware routes. */
@@ -723,6 +774,7 @@ export class BrowserWorkletFX implements FXBase {
     if (this.disposed) return;
     this.disconnectVocoderCarrier();
     this.disposed = true;
+    this.applied = null;
     this.input.disconnect();
     if (this.wasmEffectId) this.node?.port.postMessage({ type: 'dispose' });
     this.node?.disconnect();
@@ -751,6 +803,7 @@ export class BrowserWorkletFX implements FXBase {
         channelCountMode: 'explicit',
         processorOptions: {
           algorithm: this.algorithm,
+          reportApplied: !this.sourceAwareLoopTransport,
           sampleRate: this.context.sampleRate,
           parameters: this.getProcessorParameters(),
           bypassed: this.bypassed,
@@ -771,17 +824,34 @@ export class BrowserWorkletFX implements FXBase {
         node.disconnect();
         this.input.connect(this.output);
         this.node = null;
+        this.applied = null;
         this.reportError(`Browser ${this.name} AudioWorklet processor failed; slot is bypassed.`);
       };
       node.port.onmessage = (event: MessageEvent<unknown>) => {
-        const message = event.data as { type?: unknown; message?: unknown } | null;
+        if (this.disposed || this.node !== node) return;
+        const message = event.data as (Partial<BrowserAppliedFxSnapshot> & { type?: unknown; message?: unknown; rejected?: boolean }) | null;
+        if (message?.revision !== undefined && message.revision !== this.revision) return;
+        if (message?.type === 'configure-applied') {
+          const { revision, frame, algorithm, parameters } = message;
+          if (!revision || this.sourceAwareLoopTransport || algorithm !== this.algorithm
+            || revision <= (this.applied?.revision ?? 0)
+            || frame === undefined || !Number.isSafeInteger(frame) || frame <= (this.applied?.frame ?? 0)
+            || !parameters || typeof parameters !== 'object'
+            || Object.entries(parameters).some(([key, value]) => !key.startsWith('official_') || !Number.isFinite(value))) return;
+          this.applied = Object.freeze({ revision, frame, algorithm, parameters: Object.freeze({ ...parameters }) });
+          return;
+        }
         if ((message?.type === 'error' || message?.type === 'midi-rejected') && typeof message.message === 'string') {
+          if (message.revision && message.rejected && this.restoreRejectedControls()) {
+            this.onFailure?.(new Error(message.message));
+            return;
+          }
           this.reportError(message.message);
         }
       };
 
       // Preserve any fader or activation changes made while the module loaded.
-      node.port.postMessage({ type: 'configure', parameters: this.getProcessorParameters() });
+      this.configure(this.getProcessorParameters());
       node.port.postMessage({ type: 'set-bypass', value: this.bypassed, rampFrames: 0 });
       this.flushPendingMidiMessages();
     } catch (unknownError) {

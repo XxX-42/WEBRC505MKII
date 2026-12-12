@@ -19,8 +19,22 @@
         appearance="classic"
         :model-value="displayedKnobValue"
         :confirmed-revision="knobResetRevision"
-        :confirmed-only="!preview && activeFx?.type === 'FLANGER' && !legacyFlanger"
-        :label="inputFilterCutoff !== null ? `${activeFxName} · CUTOFF` : activeFx?.type === 'FLANGER' && preview ? 'FLANGER · E.LEVEL' : legacyFlanger ? 'FLANGER · LEGACY AMOUNT' : activeFxName"
+        :confirmed-only="!preview && !!knob"
+        :label="knobLabel"
+        :min="knob?.min ?? 0"
+        :max="knob?.max ?? 100"
+        :step="knob?.step ?? 1"
+        :format-value="knob?.labelAt"
+        :pixels-per-value-step="knob && knob.max - knob.min < 20 ? 8 : 2"
+        :data-fx-target="interactionContextKey"
+        :data-fx-parameter="knob?.key ?? 'amount'"
+        :data-fx-target-value="knob ? knob.valueAt(displayedKnobValue) : displayedKnobValue"
+        :data-fx-submitted="knob ? nativeStatus?.requestedParameters?.[knob.key] ?? browserStatus?.parameters[knob.key] : undefined"
+        :data-fx-readback="confirmedKnobValue"
+        :data-fx-applied-value="knob ? nativeStatus?.acknowledgedParameters?.[knob.key] ?? browserStatus?.applied?.parameters[knob.key] : undefined"
+        :data-fx-applied-revision="nativeStatus?.appliedRevision ?? browserStatus?.applied?.revision"
+        :data-fx-applied-frame="browserStatus?.applied?.frame"
+        :data-fx-requested-revision="nativeStatus?.requestedRevision ?? browserStatus?.requestedRevision"
         :color="color"
         :size="140"
         :disabled="panelLocked || (!preview && valueDisabled)"
@@ -85,8 +99,8 @@
       </div>
     </div>
 
-    <p v-if="fxUnavailableReason || flangerKnobUnavailable || nativeKnobPending || knobError" class="bank-status" role="status">{{ fxUnavailableReason || valueDisabledReason }}</p>
-    <p v-else class="bank-status">{{ activeFx?.id ?? 'A' }} · {{ activeFxName }} · {{ Math.round(displayedKnobValue) }}%</p>
+    <p v-if="fxUnavailableReason || knobUnavailable || nativeKnobPending || knobError" class="bank-status" role="status">{{ fxUnavailableReason || valueDisabledReason }}</p>
+    <p v-else class="bank-status">{{ activeFx?.id ?? 'A' }} · {{ activeFxName }} · {{ knob ? knob.labelAt(displayedKnobValue) : Math.round(displayedKnobValue) + '%' }}</p>
   </section>
 </template>
 
@@ -94,7 +108,9 @@
 import { computed, onUnmounted, ref, watch } from 'vue';
 import { createRc505FxControlState, reduceRc505FxControl, type Rc505FxControlState, type Rc505FxEvent } from '../../ui/rc505/Rc505FxControlStateMachine';
 import { AudioEngine } from '../../audio/AudioEngine';
-import { getBrowserTrackFxControls, isBrowserInputFilter } from '../../composables/browserTrackFxParameters';
+import { nativeCatalogEffectId } from '../../audio/nativeFxCatalog';
+import { rc505FxKnob, usesOfficialKnob } from '../../ui/rc505/rc505FxKnob';
+import { getBrowserInputFxControls, getBrowserTrackFxControls, isBrowserInputFilter } from '../../composables/browserTrackFxParameters';
 import { useDevicePanel } from '../../composables/useDevicePanel';
 import { useClassicPanelPreview } from '../../composables/useClassicPanelPreview';
 import { createDefaultFxPresetSlots } from '../../ui/rc505/Rc505FxBankStore';
@@ -161,130 +177,174 @@ const activeFxName = computed(() => {
   const slot = activeFx.value;
   return slot?.type && slot.type !== 'NONE' ? classicFxTypeLabel(slot.type, slot.namedParametersByType?.[slot.type]) : '—';
 });
-// The official FLANGER knob is E.LEVEL. The legacy amount route also edits
-// depth, while entering official mode currently applies additional defaults.
-// Do not silently change either depth or other controls until an isolated
-// official-parameter transition is available.
-// Browser processors expose plain snapshots. Re-read after the bank watcher
-// applies an edit from either the LCD or this knob, before the next paint.
-watch(() => !props.preview && engine.getMode() === 'browser' && activeFx.value?.type === 'FLANGER'
-  ? activeFx.value.namedParametersByType?.FLANGER?.official_e_level : undefined,
-  () => { revision.value++; }, { flush: 'post' });
-const flangerKnobValue = computed<number | null>(() => {
+const slotIndex = computed(() => slots.value.findIndex(slot => slot.id === displayedSlot.value));
+const nativeStatus = computed(() => {
   revision.value;
-  if (props.preview || activeFx.value?.type !== 'FLANGER') return null;
-  const index = slots.value.findIndex(slot => slot.id === activeSlot.value);
-  if (index < 0) return null;
-  if (engine.getMode() === 'native') {
-    sharedBank.runtimeStatus?.value;
-    const runtime = engine.getNativeCatalogFxSlotStatus(props.location, index);
-    if (resolveNativeFxReadback(runtime).disabled || runtime?.acknowledgedEffectId !== 'flanger') return null;
-    const value = runtime.acknowledgedParameters?.official_e_level;
-    return typeof value === 'number' && Number.isFinite(value) ? value : null;
-  }
-  const runtime = engine.getBrowserSharedFxSnapshot(props.location)?.[index];
-  const value = runtime?.parameters?.official_e_level;
-  return runtime?.type === 'FLANGER' && runtime.state === 'ready' && typeof value === 'number' && Number.isFinite(value) ? value : null;
-});
-const nativeFlangerTarget = computed(() => {
-  if (props.preview || !nativeKnobPending.value || lastConfirmed.value?.context !== interactionContextKey.value) return;
-  const index = slots.value.findIndex(slot => slot.id === activeSlot.value);
-  const target = sharedBank.nativeNamedParameterTarget(index);
-  if (target?.official_e_level !== undefined) return target;
-});
-const legacyFlanger = computed(() => activeFx.value?.type === 'FLANGER' && !nativeFlangerTarget.value
-  && flangerKnobValue.value === null
-  && !Object.keys(activeFx.value.namedParametersByType?.FLANGER ?? {}).some(key => key.startsWith('official_')));
-const flangerKnobUnavailable = computed(() => activeFx.value?.type === 'FLANGER' && !legacyFlanger.value && flangerKnobValue.value === null);
-const nativeKnobPending = computed(() => activeFx.value?.type === 'FLANGER' && engine.getMode() === 'native' && !!sharedBank.nativeNamedParametersPending.value);
-const valueDisabled = computed(() => memory.state.busy || fxDisabled.value || banks.state.busy || !activeFx.value?.type || activeFx.value.type === 'NONE' ||
-  (!nativeFlangerTarget.value && (flangerKnobUnavailable.value || nativeKnobPending.value)));
-const nativeKnobReadbackReason = computed(() => {
-  if (activeFx.value?.type !== 'FLANGER' || engine.getMode() !== 'native') return '';
-  const index = slots.value.findIndex(slot => slot.id === activeSlot.value);
+  if (props.preview || engine.getMode() !== 'native' || slotIndex.value < 0) return null;
   sharedBank.runtimeStatus?.value;
-  const readback = resolveNativeFxReadback(index < 0 ? null : engine.getNativeCatalogFxSlotStatus(props.location, index));
-  return readback.disabled ? readback.reason : '';
+  return engine.getNativeCatalogFxSlotStatus(props.location, slotIndex.value);
 });
-const valueDisabledReason = computed(() => fxUnavailableReason.value || knobError.value || (nativeKnobPending.value ? 'Waiting for Native E.LEVEL acknowledgement.' : nativeKnobReadbackReason.value || (flangerKnobUnavailable.value
-  ? 'E.LEVEL unavailable until official FLANGER parameters are applied; legacy mix preserved.'
-  : 'Select an effect before editing its value.')));
-// Even a same-slot Memory recall replaces the row. Keep an epoch so a rapid
-// A -> B -> A switch within one Vue flush still cancels the first gesture.
+const browserStatus = computed(() => {
+  revision.value;
+  if (props.preview || engine.getMode() !== 'browser' || slotIndex.value < 0) return null;
+  return engine.getBrowserSharedFxSnapshot?.(props.location)?.[slotIndex.value] ?? null;
+});
+const named = computed(() => {
+  const slot = activeFx.value;
+  return slot?.namedParametersByType?.[slot.type];
+});
+const knob = computed(() => {
+  const slot = activeFx.value;
+  if (!slot || !slot.type || slot.type === 'NONE') return null;
+  const binding = rc505FxKnob(slot.type, named.value);
+  if (!binding) return null;
+  if (props.preview || usesOfficialKnob(slot)) return binding;
+  // Reconnect can expose the confirmed processor before its panel row is adopted.
+  const native = nativeStatus.value;
+  const browser = browserStatus.value;
+  if (native?.acknowledgedEffectId === nativeCatalogEffectId(slot.type) &&
+      native?.acknowledgedParameters?.[binding.key] !== undefined) return binding;
+  if (browser?.type === slot.type && browser.parameters[binding.key] !== undefined) return binding;
+  return null;
+});
+const inputFilter = computed(() => props.location === 'input' && engine.getMode() === 'browser'
+  && !!activeFx.value && isBrowserInputFilter(activeFx.value.type));
+const knobLabel = computed(() => {
+  const name = activeFxName.value;
+  const parameter = knob.value?.name;
+  if (parameter) return name === parameter ? name : `${name} · ${parameter}`;
+  if (inputFilter.value) return `${name} · CUTOFF`;
+  return activeFx.value?.type === 'FLANGER' ? 'FLANGER · LEGACY AMOUNT' : name;
+});
+
+// Only the actual destination invalidates a pointer. appliedBank can change
+// A -> null -> A for every detent while the same requested bank stays mounted.
+// Count synchronous A -> B -> A switches too, even before Vue renders once.
 const knobEpoch = ref(0);
 watch([activeFx, () => activeFx.value?.type, panelLocked, () => memory.state.busy, () => banks.state.busy,
-  () => banks.state.requestedBank, shownBank, () => activeFx.value?.namedParametersByType?.[activeFx.value.type]?.official_variant],
+  () => banks.state.requestedBank, () => props.preview ? previewFx.bank.value : null,
+  () => named.value?.official_variant, () => knob.value?.key, fxDisabled],
   () => { knobEpoch.value++; }, { flush: 'sync' });
+// The physical TRACK knob always targets the shared bank. Entering a
+// private editor cancels a prior shared gesture, not the INPUT knob or the
+// shared selection made by this knob's own first edit.
+watch(() => props.location === 'track' && !props.preview ? trackTarget.target.value : 'shared',
+  target => { if (target !== 'shared') knobEpoch.value++; }, { flush: 'sync' });
 function currentKnobContext() {
   revision.value;
-  return [props.location, displayedSlot.value, activeFx.value?.type, props.preview, shownBank.value, banks.state.requestedBank,
-    banks.state.appliedBank, engine.getMode(), engine.getMixerControlIdentity(), trackTarget.target.value, knobEpoch.value].join(':');
+  return [props.location, displayedSlot.value, activeFx.value?.type, props.preview, props.preview ? previewFx.bank.value : banks.state.requestedBank,
+    engine.getMode(), engine.getMixerControlIdentity(), knob.value?.key ?? 'amount', knobEpoch.value].join(':');
 }
 const interactionContextKey = computed(currentKnobContext);
-// Window pointer events can arrive before Vue propagates the new key.
 let renderedKnobContext = interactionContextKey.value;
 watch(interactionContextKey, context => { renderedKnobContext = context; }, { flush: 'post' });
+const nativeReadback = computed(() => resolveNativeFxReadback(nativeStatus.value));
+const nativeKnobPending = computed(() => !props.preview && !!knob.value && engine.getMode() === 'native'
+  && !!sharedBank.nativeNamedParametersPending.value);
+
+// A missing field in an official program uses the same documented default as
+// the LCD only if that field hasn't already been authored. Never replace an
+// existing value with a default while its processor is loading or changing.
+const readbackValue = computed<number | null>(() => {
+  revision.value;
+  const binding = knob.value;
+  const slot = activeFx.value;
+  if (!binding || !slot || props.preview) return null;
+  const key = binding.key;
+  const native = nativeStatus.value;
+  const browser = browserStatus.value;
+  let value: unknown;
+  if (native) {
+    if (nativeReadback.value.disabled || native.acknowledgedEffectId !== nativeCatalogEffectId(slot.type)) return null;
+    value = native.acknowledgedParameters?.[key];
+    if (value === undefined && named.value?.[key] === undefined) {
+      value = engine.getNativeCatalogFxParameterSchema?.(slot.type, props.location, 0, named.value, slotIndex.value)
+        ?.parameters.find(control => control.id === key)?.defaultValue;
+    }
+  } else {
+    if (browser?.type !== slot.type || browser.state !== 'ready') return null;
+    const applied = browser.applied;
+    value = applied && applied.revision === browser.requestedRevision
+      ? applied.parameters[key] ?? browser.parameters[key] : browser.parameters[key];
+    if (value === undefined && named.value?.[key] === undefined) {
+      const controls = props.location === 'input' ? getBrowserInputFxControls(slot.type, named.value, slotIndex.value)
+        : getBrowserTrackFxControls(slot.type, named.value, slotIndex.value, 'shared');
+      value = inputFilter.value ? slot.value : controls.find(control => control.key === key)?.defaultValue;
+    }
+  }
+  return typeof value === 'number' && binding.position(value) !== null ? value : null;
+});
+// A queued worklet update is a useful visual target, but cannot advance
+// the confirmed baseline used for failure or cancellation.
+const confirmedKnobValue = computed(() => {
+  revision.value;
+  const browser = browserStatus.value;
+  const binding = knob.value;
+  if (!browser || browser.requestedRevision == null || !binding) return readbackValue.value;
+  if (browser.type !== activeFx.value?.type) return null;
+  const applied = browser.applied?.parameters[binding.key];
+  return typeof applied === 'number' && binding.position(applied) !== null ? applied : null;
+});
 const lastConfirmed = ref<{ context: string; value: number } | null>(null);
-watch([interactionContextKey, flangerKnobValue], ([context, value]) => {
+watch([interactionContextKey, confirmedKnobValue], ([context, value]) => {
   if (value !== null) lastConfirmed.value = { context, value };
 }, { immediate: true, flush: 'sync' });
-const flangerPreviewDefault = computed(() => getBrowserTrackFxControls('FLANGER', activeFx.value?.namedParametersByType?.FLANGER)
-  .find(control => control.key === 'official_e_level')?.defaultValue ?? activeFx.value?.value ?? 0);
-const inputFilterCutoff = computed(() => {
-  const slot = activeFx.value;
-  if (props.location !== 'input' || engine.getMode() !== 'browser' || !slot || !isBrowserInputFilter(slot.type)) return null;
-  return slot.namedParametersByType?.[slot.type]?.official_cutoff ?? slot.value;
+watch([() => browserStatus.value?.state, () => browserStatus.value?.applied?.revision], ([state, applied]) => {
+  const confirmed = lastConfirmed.value;
+  if ((state === 'error' || applied !== undefined) && knob.value && confirmed?.context === interactionContextKey.value
+    && named.value?.[knob.value.key] !== confirmed.value) {
+    sharedBank.restoreBrowserKnobValue(slotIndex.value, knob.value.key, confirmed.value);
+  }
+}, { flush: 'post' });
+const nativeKnobTarget = computed(() => {
+  if (!nativeKnobPending.value || !knob.value || lastConfirmed.value?.context !== interactionContextKey.value) return;
+  const target = sharedBank.nativeNamedParameterTarget(slotIndex.value);
+  if (target?.[knob.value.key] !== undefined) return target;
 });
+const knobUnavailable = computed(() => !props.preview && !!knob.value && !nativeKnobTarget.value
+  && (readbackValue.value === null || nativeKnobPending.value));
+const valueDisabled = computed(() => memory.state.busy || fxDisabled.value || banks.state.busy || !activeFx.value?.type
+  || activeFx.value.type === 'NONE' || knobUnavailable.value);
+const valueDisabledReason = computed(() => fxUnavailableReason.value || knobError.value || browserStatus.value?.error ||
+  (nativeStatus.value && nativeReadback.value.disabled ? nativeReadback.value.reason :
+    nativeKnobPending.value ? `Waiting for Native ${knob.value?.name} acknowledgement.` :
+    knobUnavailable.value ? `${knob.value?.name} unavailable until the matching FX processor is ready.` :
+    'Select an effect before editing its value.'));
 const displayedKnobValue = computed(() => {
-  if (inputFilterCutoff.value !== null) return inputFilterCutoff.value;
-  if (props.preview) return activeFx.value?.type === 'FLANGER'
-    ? activeFx.value.namedParametersByType?.FLANGER?.official_e_level ?? flangerPreviewDefault.value
-    : activeFx.value?.value ?? props.modelValue;
-  return nativeFlangerTarget.value?.official_e_level ?? flangerKnobValue.value
-    ?? (lastConfirmed.value?.context === interactionContextKey.value ? lastConfirmed.value.value : props.modelValue);
+  const binding = knob.value;
+  if (!binding) return props.preview ? activeFx.value?.value ?? props.modelValue : props.modelValue;
+  const value = props.preview ? named.value?.[binding.key] ?? (inputFilter.value ? activeFx.value?.value : binding.defaultValue)
+    : nativeKnobTarget.value?.[binding.key] ?? readbackValue.value ??
+      (lastConfirmed.value?.context === interactionContextKey.value ? lastConfirmed.value.value : null);
+  return value == null ? binding.min : binding.position(value) ?? binding.min;
 });
-function updateKnobValue(value: number): void {
-  if (!Number.isFinite(value) || panelLocked.value || renderedKnobContext !== currentKnobContext()) return;
-  if (inputFilterCutoff.value !== null) {
-    const slot = activeFx.value;
-    if (!slot || (!props.preview && valueDisabled.value)) return;
-    const named = slot.namedParametersByType?.[slot.type];
-    if (named?.official_cutoff !== undefined) {
-      slot.namedParametersByType = { ...slot.namedParametersByType,
-        [slot.type]: { ...named, official_cutoff: Math.round(value) } };
-    } else if (props.preview) {
-      slot.value = value;
-    } else {
-      emit('update:modelValue', value);
-    }
-    return;
-  }
-  if (props.preview) {
-    const slot = activeFx.value;
-    if (!slot?.type || slot.type === 'NONE') return;
-    if (slot.type === 'FLANGER') {
-      slot.namedParametersByType = { ...slot.namedParametersByType,
-        FLANGER: { ...slot.namedParametersByType?.FLANGER, official_e_level: Math.round(value) } };
-    } else slot.value = value;
-    return;
-  }
-  if (valueDisabled.value) return;
-  if (activeFx.value?.type !== 'FLANGER' || legacyFlanger.value) { emit('update:modelValue', value); return; }
-  if (flangerKnobValue.value === null && !nativeFlangerTarget.value) return;
-  const index = slots.value.findIndex(slot => slot.id === activeSlot.value);
-  if (index < 0) return;
-  const bounded = Math.max(0, Math.min(100, Math.round(value)));
+// Browser snapshots are plain objects. Read again after the bank watcher has
+// forwarded a knob or LCD edit, without waiting for the 100 ms status poll.
+watch(() => !props.preview && engine.getMode() === 'browser' && knob.value ? named.value?.[knob.value.key] : undefined,
+  () => { revision.value++; }, { flush: 'post' });
+
+function updateKnobValue(position: number): void {
+  if (!Number.isFinite(position) || panelLocked.value || renderedKnobContext !== currentKnobContext()) return;
   const slot = activeFx.value;
-  const pending = nativeFlangerTarget.value;
-  if (engine.getMode() === 'native' && bounded === (pending?.official_e_level ?? flangerKnobValue.value)) return;
-  const named = { ...slot.namedParametersByType?.FLANGER, ...pending, official_e_level: bounded };
-  if (engine.getMode() === 'native') {
-    const accepted = sharedBank.setNativeNamedParameters(index, named);
-    knobError.value = accepted ? '' : 'Native did not accept the E.LEVEL request.';
-    if (!accepted) knobResetRevision.value++;
-  } else {
-    slot.namedParametersByType = { ...slot.namedParametersByType, FLANGER: named };
+  if (!slot?.type || slot.type === 'NONE' || (!props.preview && valueDisabled.value)) return;
+  if (props.location === 'track' && !props.preview && trackTarget.target.value !== 'shared') trackTarget.selectTarget('shared');
+  const binding = knob.value;
+  if (!binding) {
+    if (props.preview) slot.value = position;
+    else emit('update:modelValue', position);
+    return;
   }
+  const value = binding.valueAt(position);
+  const latest = nativeKnobTarget.value ?? named.value;
+  if (!props.preview && engine.getMode() === 'native') {
+    if (value === (nativeKnobTarget.value?.[binding.key] ?? readbackValue.value)) return;
+    const accepted = sharedBank.setNativeNamedParameters(slotIndex.value, { ...latest, [binding.key]: value });
+    knobError.value = accepted ? '' : `Native did not accept the ${binding.name} request.`;
+    if (!accepted) knobResetRevision.value++;
+    return;
+  }
+  if (latest?.[binding.key] === value) return;
+  slot.namedParametersByType = { ...slot.namedParametersByType, [slot.type]: { ...latest, [binding.key]: value } };
 }
 watch(interactionContextKey, () => { knobError.value = ''; knobResetRevision.value++; });
 const slotStates = computed(() => {
@@ -311,7 +371,7 @@ const slotStates = computed(() => {
       : displayedSlot.value === slot.id;
     const resolved = resolveRc505FxSlot({ enabled: props.preview || !slotsDisabled.value, active,
       selected, layer: controlLayer.value, appliedBank: shownBank.value === slot.id, reason: fxUnavailableReason.value });
-    return [slot.id, { ...resolved, active: !props.preview && engine.getMode() === 'native' ? active : slot.active }];
+    return [slot.id, { ...resolved, active }];
   }));
 });
 let interaction = createRc505FxControlState();

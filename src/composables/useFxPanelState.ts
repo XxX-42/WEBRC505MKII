@@ -1,3 +1,4 @@
+import { rc505FxKnob } from '../ui/rc505/rc505FxKnob';
 import { createDefaultFxPresetSlots } from '../ui/rc505/Rc505FxBankStore';
 import { sameNativeControlSnapshot } from '../audio/nativeFxParameterSnapshots';
 import { computed, effectScope, nextTick, reactive, ref, watch } from 'vue';
@@ -123,6 +124,7 @@ const nativeFxState = reactive<{ inputSlots: FxSlotState[]; trackSlots: FxSlotSt
 });
 const nativeStatusRevision = ref(0);
 interface PendingNativeNamedParameters {
+  owner: FxSlotState;
   location: FxLocation;
   slotIndex: number;
   effectId: string;
@@ -149,6 +151,11 @@ function reconcileNativeNamedParameters() {
   if (engine.getMode() !== 'native' || pendingNativeNamedParameters.size === 0) return;
   let changed = false;
   for (const [key, pending] of pendingNativeNamedParameters) {
+    const slot = (pending.location === 'input' ? nativeFxState.inputSlots : nativeFxState.trackSlots)[pending.slotIndex];
+    if (!slot || pending.owner !== slot || nativeCatalogEffectId(slot.type) !== pending.effectId) {
+      pendingNativeNamedParameters.delete(key);
+      continue;
+    }
     const runtime = engine.getNativeCatalogFxSlotStatus(pending.location, pending.slotIndex);
     if (!runtime || runtime.outcomeUnknown || runtime.pendingApply) continue;
     const requestedNewRevision = runtime.trackId === 0 || (runtime.requestedRevision !== null &&
@@ -156,16 +163,15 @@ function reconcileNativeNamedParameters() {
     if (runtime.acknowledged && requestedNewRevision &&
         runtime.acknowledgedEffectId === pending.effectId &&
         sameNativeControlSnapshot(runtime.acknowledgedParameters, pending.expectedParameters, pending.effectId, pending.overrides)) {
-      const slot = (pending.location === 'input' ? nativeFxState.inputSlots : nativeFxState.trackSlots)[pending.slotIndex];
-      if (slot && nativeCatalogEffectId(slot.type) === pending.effectId) {
-        slot.namedParametersByType ??= {};
-        if (Object.keys(pending.overrides).length) slot.namedParametersByType[slot.type] = { ...pending.overrides };
-        else delete slot.namedParametersByType[slot.type];
-        if (slot.namedParametersByType && Object.keys(slot.namedParametersByType).length === 0) {
-          slot.namedParametersByType = undefined;
-        }
-        changed = true;
+      slot.namedParametersByType ??= {};
+      if (Object.keys(pending.overrides).length) slot.namedParametersByType[slot.type] = { ...pending.overrides };
+      else delete slot.namedParametersByType[slot.type];
+      if (slot.namedParametersByType && Object.keys(slot.namedParametersByType).length === 0) {
+        slot.namedParametersByType = undefined;
       }
+      const adopted = adoptedControls.get(slot);
+      if (adopted?.type === slot.type) adopted.named = { ...pending.overrides };
+      changed = true;
       pendingNativeNamedParameters.delete(key);
       continue;
     }
@@ -205,6 +211,7 @@ let initialized = false;
 let memoryHydrating = 0;
 interface AdoptedSlotControls { type: string; value: number; active: boolean; typed: Record<string, number>; named: Record<string, number> }
 const adoptedControls = new WeakMap<FxSlotState, AdoptedSlotControls>();
+const browserReadbackCorrections = new WeakMap<FxSlotState, { key: string; value: number }>();
 
 function typedControls(slot: FxSlotState): Record<string, number> {
   return {
@@ -334,6 +341,21 @@ function sanitizeValue(rawValue: number) {
   return Math.max(0, Math.min(100, rawValue));
 }
 
+// A reconnected Native slot includes macro aliases in its full readback.
+// After switching away and back, reapplying that snapshot must not undo an
+// explicit legacy amount edit. Only keys that vary with amount are owned by it.
+function updateNativeAmountAliases(slot: FxSlotState, previous?: readonly unknown[]) {
+  if (!previous || previous[0] !== slot.type || previous[1] === slot.value) return;
+  const named = slot.namedParametersByType?.[slot.type];
+  if (!named) return;
+  const low = nativeCatalogMacroParameters(slot.type, 0);
+  const high = nativeCatalogMacroParameters(slot.type, 100);
+  const next = nativeCatalogMacroParameters(slot.type, slot.value);
+  for (const key of Object.keys(named)) {
+    if (low[key] !== high[key] && next[key] !== undefined) named[key] = next[key]!;
+  }
+}
+
 function syncSlotToEngine(location: FxLocation, index: number, slot: FxSlotState) {
   if (nativeMemoryHydrating && engine.getMode() === 'native') return;
   if (memoryHydrating && engine.getMode() === 'browser') return;
@@ -343,7 +365,12 @@ function syncSlotToEngine(location: FxLocation, index: number, slot: FxSlotState
     if (current.value !== adopted.value) engine.setFxParam(location, index, sanitizeValue(current.value));
     const typedPatch = Object.fromEntries(Object.entries(current.typed).filter(([key, value]) => adopted.typed[key] !== value));
     const namedPatch = Object.fromEntries(Object.entries(current.named).filter(([key, value]) => adopted.named[key] !== value));
-    if (Object.keys(typedPatch).length || Object.keys(namedPatch).length) engine.setCatalogFxParameters(location, index, { ...typedPatch, ...namedPatch });
+    if (Object.keys(typedPatch).length || Object.keys(namedPatch).length) {
+      const patch = { ...typedPatch, ...namedPatch };
+      // Native replaces the authored snapshot. Browser accepts a sparse patch.
+      engine.setCatalogFxParameters(location, index, engine.getMode() === 'native'
+        ? nativeNamedSubmission(location, index, { ...current.named, ...patch }) : patch);
+    }
     if (current.active !== adopted.active) engine.setFxActive(location, index, current.active);
     adoptedControls.set(slot, current);
     return;
@@ -687,21 +714,35 @@ function ensureInitialized() {
       slot.electricParameters?.toneHz ?? null,
       slot.electricParameters?.mixPercent ?? null,
     ] as const;
-    const syncBrowserNamedLevelOnly = (location: FxLocation, index: number, slot: FxSlotState,
+    // For a control-only edit preserve every other processor parameter and
+    // activation. Reapplying amount can reset unrelated legacy controls.
+    const syncBrowserKnobOnly = (location: FxLocation, index: number, slot: FxSlotState,
       current: readonly unknown[], previous: readonly unknown[] | undefined): boolean => {
-      if (!previous || slot.type !== 'FLANGER' || current.some((value, i) => i !== 4 && value !== previous[i])) return false;
+      const correction = browserReadbackCorrections.get(slot);
+      if (correction) browserReadbackCorrections.delete(slot);
+      if (!previous || current.some((value, i) => i !== 4 && value !== previous[i])) return false;
+      const key = rc505FxKnob(slot.type, slot.namedParametersByType?.[slot.type])?.key;
+      if (!key) return false;
       const before = JSON.parse(String(previous[4] || '{}')) as Record<string, Record<string, number>>;
       const after = JSON.parse(String(current[4] || '{}')) as Record<string, Record<string, number>>;
-      const newLevel = after.FLANGER?.official_e_level;
-      const runtime = engine.getBrowserSharedFxSnapshot(location)?.[index];
-      if (typeof newLevel !== 'number' || runtime?.type !== 'FLANGER' || runtime.state !== 'ready'
-        || typeof runtime.parameters.official_e_level !== 'number') return false;
-      if (before.FLANGER) delete before.FLANGER.official_e_level;
-      delete after.FLANGER!.official_e_level;
-      if (before.FLANGER && !Object.keys(before.FLANGER).length) delete before.FLANGER;
-      if (after.FLANGER && !Object.keys(after.FLANGER).length) delete after.FLANGER;
+      const value = after[slot.type]?.[key];
+      if (typeof value !== 'number') return false;
+      const runtime = engine.getBrowserSharedFxSnapshot?.(location)?.[index];
+      if (runtime?.type !== slot.type) return false;
+      for (const presets of [before, after]) {
+        const parameters = presets[slot.type];
+        if (!parameters) continue;
+        delete parameters[key];
+        if (!Object.keys(parameters).length) delete presets[slot.type];
+      }
       if (JSON.stringify(before) !== JSON.stringify(after)) return false;
-      engine.setCatalogFxParameters(location, index, { official_e_level: newLevel });
+      // Rollback updates the LCD and saved row only. Do not resubmit work
+      // to a faulted processor or claim a second successful application.
+      if (correction?.key !== key || correction.value !== value) {
+        if (runtime.state !== 'ready') return false;
+        engine.setCatalogFxParameters(location, index, { [key]: value });
+      }
+      if (adoptedControls.has(slot)) adoptedControls.set(slot, adoptedSnapshot(slot));
       return true;
     };
     watch(() => state.inputSlots.map((slot) => slotControlSnapshot(slot)), (newValues, oldValues) => {
@@ -710,7 +751,7 @@ function ensureInitialized() {
         const previous = oldValues?.[index];
         const current = newValues[index];
         if (previous && current && JSON.stringify(previous) === JSON.stringify(current)) return;
-        if (current && syncBrowserNamedLevelOnly('input', index, slot, current, previous)) return;
+        if (current && syncBrowserKnobOnly('input', index, slot, current, previous)) return;
         syncSlotToEngine('input', index, slot);
       });
     });
@@ -722,29 +763,32 @@ function ensureInitialized() {
         const previous = oldValues?.[index];
         const current = newValues[index];
         if (previous && current && JSON.stringify(previous) === JSON.stringify(current)) return;
-        if (current && syncBrowserNamedLevelOnly('track', index, slot, current, previous)) return;
+        if (current && syncBrowserKnobOnly('track', index, slot, current, previous)) return;
         syncSlotToEngine('track', index, slot);
       });
     });
     watch(() => state.trackSlots, persistSlots, { deep: true });
 
-    watch(() => nativeFxState.inputSlots.map((slot) => slotControlSnapshot(slot, false)), (newValues, oldValues) => {
-      if (engine.getMode() !== 'native' || nativeMemoryHydrating) return;
-      nativeFxState.inputSlots.forEach((slot, index) => {
-        if (JSON.stringify(newValues[index]) === JSON.stringify(oldValues?.[index])) return;
-        syncSlotToEngine('input', index, slot);
+    function watchNativeSlots(location: FxLocation, slots: FxSlotState[]) {
+      // Named updates already have their own ACK-gated submission path. Track
+      // row identity too: two bank presets can differ only in official controls.
+      watch(() => slots.map(slot => ({ slot, controls: slotControlSnapshot(slot, false) })), (rows, previous) => {
+        if (engine.getMode() !== 'native' || nativeMemoryHydrating) return;
+        rows.forEach(({ slot, controls }, index) => {
+          const before = previous?.[index];
+          if (before?.slot === slot) {
+            if (JSON.stringify(controls) === JSON.stringify(before.controls)) return;
+            updateNativeAmountAliases(slot, before.controls);
+          } else if (pendingNativeNamedParameters.delete(nativeNamedParameterKey(location, index))) {
+            nativeStatusRevision.value += 1;
+          }
+          syncSlotToEngine(location, index, slot);
+        });
       });
-    });
-    watch(() => nativeFxState.inputSlots, persistNativeFxSlots, { deep: true });
-
-    watch(() => nativeFxState.trackSlots.map((slot) => slotControlSnapshot(slot, false)), (newValues, oldValues) => {
-      if (engine.getMode() !== 'native' || nativeMemoryHydrating) return;
-      nativeFxState.trackSlots.forEach((slot, index) => {
-        if (JSON.stringify(newValues[index]) === JSON.stringify(oldValues?.[index])) return;
-        syncSlotToEngine('track', index, slot);
-      });
-    });
-    watch(() => nativeFxState.trackSlots, persistNativeFxSlots, { deep: true });
+      watch(() => slots, persistNativeFxSlots, { deep: true });
+    }
+    watchNativeSlots('input', nativeFxState.inputSlots);
+    watchNativeSlots('track', nativeFxState.trackSlots);
   });
 }
 
@@ -943,13 +987,28 @@ export function useFxPanelState(location: FxLocation) {
     focus.setActiveFxSlot(location, slotId);
   };
 
+  function restoreBrowserKnobValue(index: number, key: string, value: number) {
+    if (engine.getMode() !== 'browser') return;
+    const slot = slots.value[index];
+    const runtime = engine.getBrowserSharedFxSnapshot(location)?.[index];
+    if (!slot || runtime?.type !== slot.type) return;
+    // A recoverable worklet rejection may already have restored its last
+    // rendered controls. Never replace a newer, still pending local request.
+    if (runtime.state !== 'error' && (!runtime.applied || runtime.applied.revision !== runtime.requestedRevision ||
+      runtime.applied.parameters[key] !== value || runtime.parameters[key] !== value)) return;
+    const named = slot.namedParametersByType?.[slot.type];
+    if (!named || named[key] == null || named[key] === value || rc505FxKnob(slot.type, named)?.key !== key) return;
+    browserReadbackCorrections.set(slot, { key, value });
+    named[key] = value;
+  }
+
   // Only ordinary edits of the same algorithm may advance while ACK is in
   // flight. A reset, a type switch or an unknown outcome remains a barrier.
   function nativeNamedParameterTarget(slotIndex: number): Readonly<Record<string, number>> | undefined {
     nativeStatusRevision.value;
     const slot = slots.value[slotIndex];
     const pending = pendingNativeNamedParameters.get(nativeNamedParameterKey(location, slotIndex));
-    if (!slot || !pending || pending.removedKeys.length || !Object.keys(pending.overrides).length ||
+    if (!slot || !pending || pending.owner !== slot || pending.removedKeys.length || !Object.keys(pending.overrides).length ||
         nativeCatalogEffectId(slot.type) !== pending.effectId ||
         pending.overrides.official_variant !== slot.namedParametersByType?.[slot.type]?.official_variant) return;
     const runtime = engine.getNativeCatalogFxSlotStatus(location, slotIndex);
@@ -987,6 +1046,7 @@ export function useFxPanelState(location: FxLocation) {
       .filter(key => !Object.prototype.hasOwnProperty.call(effectiveOverrides, key));
     const expectedParameters = nativeNamedSubmission(location, slotIndex, effectiveOverrides, removedKeys);
     pendingNativeNamedParameters.set(pendingKey, {
+      owner: slot,
       location,
       slotIndex,
       effectId,
@@ -1010,6 +1070,7 @@ export function useFxPanelState(location: FxLocation) {
     activeSlot,
     selectSlot,
     setNativeNamedParameters,
+    restoreBrowserKnobValue,
     nativeNamedParameterTarget,
     nativeNamedParametersPending,
   };
