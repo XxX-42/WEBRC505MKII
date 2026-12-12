@@ -458,7 +458,8 @@ function drawEditor(raster: LcdScenePainter, scene: Extract<Columns, { kind: 'ed
       text(raster, field.value[0]!, left + 11, 11, 4, 'right');
       text(raster, field.value[1]!, left + 16, 11, 4, 'right');
     } else {
-      const lower = (first === 'rec-action' || first === 'track-start-mode') && !field.value.includes('\n');
+      // OVERDUB and MEASURE wrap in the LCD font even without an explicit newline.
+      const lower = (first === 'rec-action' || first === 'track-start-mode') && lcdColumnLines(field.value).length === 1;
       columnText(raster, field.value, left, lower ? 17 : first === 'phantom-1' ? 12 : 11);
     }
     if (field.kind === 'boolean') drawSwitch(raster, left + 16, field.unknown || field.value === '--' ? null : field.checked, 1, field.key === 'record-quantize' ? 26 : 25);

@@ -12,6 +12,27 @@ function ink(frame: Rc505LcdRaster, left: number, top: number, right: number, bo
 }
 
 describe('RC-505 Manual LCD scene', () => {
+  it.each([
+    ['track-start-mode', 'track-dub-mode', 'OVERDUB', 2],
+    ['track-start-mode', 'track-dub-mode', 'RE-\nPLACE1', 2],
+    ['rec-action', 'record-quantize', 'MEASURE', 1],
+  ] as const)('keeps %s / %s %s above the control after wrapping', (first, key, value, index) => {
+    const frame = new Rc505LcdRaster();
+    const fields = Array.from({ length: index + 1 }, (_, i) => ({
+      key: i === index ? key : i === 0 ? first : 'other', label: '', value: i === index ? value : 'OFF',
+      kind: key === 'record-quantize' ? 'boolean' as const : 'enum' as const,
+      dial: 0, checked: false, disabled: false, details: false,
+    }));
+    drawRc505Lcd(frame, { kind: 'editor', title: 'EDIT', selected: 0, fields });
+    const x = index * 32;
+    expect(ink(frame, x, 11, x + 32, 16)).toBeGreaterThan(0);
+    expect(ink(frame, x, 17, x + 32, 22)).toBeGreaterThan(0);
+    expect(ink(frame, x, 22, x + 32, 26)).toBe(0);
+    expect(ink(frame, x, 26, x + 32, 40)).toBeGreaterThan(0);
+    expect(ink(frame, 0, 11, 32, 16)).toBe(0);
+    expect(ink(frame, 0, 17, 32, 22)).toBeGreaterThan(0);
+  });
+
   it('draws the FX note value in one row and reserves the documented unavailable column', () => {
     const frame = new Rc505LcdRaster();
     drawRc505Lcd(frame, { kind: 'editor', title: 'INPUT FX', layout: 'fx', selected: 0, fields: [
