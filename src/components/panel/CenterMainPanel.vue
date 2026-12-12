@@ -1,5 +1,10 @@
 <template>
   <section class="center-main-panel" data-panel="center-main" aria-label="RC-505mkII center controls">
+    <Teleport defer :disabled="!hasFeedbackHost" to="#rc505-panel-feedback" v-if="panelFeedback">
+      <div class="panel-feedback" :title="panelFeedback" data-testid="panel-feedback" :role="panelError ? 'alert' : 'status'">
+        {{ panelFeedback }}
+      </div>
+    </Teleport>
     <div class="transport-bank">
       <div class="center-control-stack">
         <HardwareButton
@@ -102,7 +107,7 @@
                   </svg>
                 </div>
               </div>
-            </template><div v-if="playStatus" class="play-feedback" role="status" :title="statusDetail">{{ statusHint }}</div><div v-else class="play-knob-labels"><span>MEMORY</span><span></span><span></span><span>MFX <br>REVERB</span></div>
+            </template><div class="play-knob-labels"><span>MEMORY</span><span></span><span></span><span>MFX <br>REVERB</span></div>
           </div>
           <div v-else-if="!lcdDetail && isFxPlayScreen" class="fx-play-display" :data-classic-fx-display="fxPlayLocation" :aria-label="`${pageTitle} status`">
             <div class="fx-play-tempo" data-fx-tempo :aria-label="'Tempo ' + fxPlayTempo"><ClassicLcdEditorGlyph kind="tempo-note" />={{ fxPlayTempo }}</div>
@@ -116,8 +121,7 @@
                 <span class="fx-play-type">{{ slot.displayType }}</span>
               </div>
             </div>
-            <div v-if="fxPlayError" class="fx-play-error" role="status" aria-live="polite" :title="fxPlayError">{{ conciseStatus(fxPlayError) }}</div>
-            <div v-else class="fx-play-knob-labels"><span v-for="(control, index) in screenControls" :key="control.key" :data-fx-knob-label="index + 1">{{ control.disabled ? '' : control.label }}</span></div>
+            <div class="fx-play-knob-labels"><span v-for="(control, index) in screenControls" :key="control.key" :data-fx-knob-label="index + 1">{{ control.disabled ? '' : control.label }}</span></div>
           </div>
           <div v-if="!lcdDetail && !isFxPlayScreen && !isPlayOverview && !tempoScreen" class="lcd-row top" :class="{ 'lcd-color-header': isLoopStatusColorsPage, 'lcd-hardware-header': hardwarePageArrows }">
             <span>{{ lcdContextLabel }}</span>{{ ' ' }}
@@ -166,7 +170,6 @@
           </div>
           <LcdFieldGrid v-if="isClassicEditor && !isTrackInputPage && !isPlayTrackGroups" v-show="!lcdDetail && !tempoScreen" layout="parameter-dials" :fields="screenFields" :selected-index="screenEditor.selectedFieldIndex.value"
             @select="screenEditor.selectField" @update="setScreenField" @activate="activateScreenField" @details="openLcdDetails" :preview="preview" />
-          <div v-if="!lcdDetail && !isFxPlayScreen && !isPlayOverview && !tempoScreen && showLcdStatus" class="lcd-status" role="status" aria-live="polite" :title="statusDetail">{{ statusHint }}</div>
           <div id="rc505-lcd-confirmations" class="lcd-confirmations"></div>
         </div>
       </div>
@@ -201,7 +204,7 @@
 
       <div class="page-navigation">
         <span class="write-caption" title="Hold EXIT and ENTER together">
-          <svg viewBox="0 0 56 18" aria-hidden="true"><path d="M1 17Q7 12 9 2H47Q49 12 55 17Z" /></svg>
+          <svg preserveAspectRatio="none" viewBox="0 0 56 18" aria-hidden="true"><path d="M1 17Q7 12 9 2H47Q49 12 55 17Z" /></svg>
           WRITE
         </span>
         <HardwareButton
@@ -276,7 +279,7 @@
           :confirmed-revision="outputSyncRevision"
           appearance="classic"
           color="red"
-          :size="66"
+          :size="55"
           :max="200"
           :disabled="!preview && outputDisabled"
           :preview-only="preview"
@@ -349,7 +352,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue';
+import { computed, inject, nextTick, onMounted, onUnmounted, ref, watch } from 'vue';
 import ClassicLcdEditorGlyph from './ClassicLcdEditorGlyph.vue';
 import ClassicLcdLoopIcon from './ClassicLcdLoopIcon.vue';
 import ClassicLcdMenuIcon from './ClassicLcdMenuIcon.vue';
@@ -387,6 +390,7 @@ import HardwareButton from '../ui/HardwareButton.vue';
 import HardwareKnob from '../ui/HardwareKnob.vue';
 import LcdFieldGrid from './LcdFieldGrid.vue';
 
+const hasFeedbackHost = inject('rc505-panel-feedback', false);
 const props = defineProps<{
   preview: boolean;
   inputFxValue: number;
@@ -571,7 +575,7 @@ const fxPlayError = computed(() => runtimeStatusPriority.value || scopedControlE
   || fxPlaySlots.value.find(slot => slot.state === 'ERROR')?.reason || '');
 const isLoopStatusColorsPage = computed(() => {
   const view = classicView.value;
-  return view.kind === 'editor' && view.target === 'menu' && view.category === 'setup' && view.pageIndex > 0;
+  return view.kind === 'editor' && view.target === 'menu' && view.category === 'setup' && view.pageIndex >= 2;
 });
 const lcdContextLabel = computed(() => {
   const view = classicView.value;
@@ -590,6 +594,8 @@ const lcdContextLabel = computed(() => {
   }
   if (view.target === 'rhythm') return 'RHYTHM';
   if (isLoopStatusColorsPage.value) return screenEditor.pageTitle.value;
+  if (view.category === 'input-setup') return 'INPUT:SETUP';
+  if (view.category === 'factory-reset') return 'FACTORY RESET';
   if (view.category === 'ctl-func-preference') return 'CTL FUNC:PREFERENCE';
   return view.category.toUpperCase();
 });
@@ -748,10 +754,14 @@ const statusHint = computed(() => {
   if (!uiStatus.value.lastError && !scopedControlError.value && /browser audio not initialized/i.test(message)) return 'AUDIO OFF';
   return conciseStatus(message);
 });
-// The hardware parameter pages end at their field labels. Routine browser
-// readiness is shown outside the LCD; real failures and action feedback stay.
+// Feedback belongs outside the 128x64 instrument display.
 const showLcdStatus = computed(() => Boolean(runtimeStatusPriority.value || scopedControlError.value)
   || !/^(?:AUDIO OFF(?: · PREVIEW)?|AUDIO NOT READY|READY|NATIVE READY|NATIVE AUDIO READY|TRANSPORT RUNNING)$/i.test(statusHint.value));
+const panelError = computed(() => (isFxPlayScreen.value && fxPlayError.value)
+  || runtimeStatusPriority.value || scopedControlError.value || memory.state.error || device.actionStatus.error);
+const panelFeedback = computed(() => panelError.value || ((isPlayOverview.value ? playStatus.value : showLcdStatus.value)
+  ? statusDetail.value : ''));
+
 
 type ScreenField = {
   key: string;
@@ -1047,13 +1057,13 @@ const lcdScene = computed<Rc505LcdScene>(() => {
     const runtimeState = screen === 'loop-status' ? trackStateLabel(currentTrackId.value) : '';
     const state = stateLabels[runtimeState] ?? runtimeState;
     const fx = screen === 'input-fx' || screen === 'track-fx';
-    const status = fx && fxPlayError.value ? conciseStatus(fxPlayError.value) : playStatus.value ? statusHint.value : undefined;
+    const bank = fxPlayLocation.value && controls.state.fxConfirmedBank[fxPlayLocation.value];
     return {
-      kind: 'play', screen, bpm: bpm.value.toFixed(1), number: playMemoryNumber.value, name: memory.state.name || '--', status,
+      kind: 'play', screen, bpm: bpm.value.toFixed(1), number: playMemoryNumber.value, name: memory.state.name || '--',
       current: currentTrackId.value, trackState: state,
       tracks: playTracks.value.map(({ id, state, progress, progressUnavailable }) => ({ id, state, progress, progressUnavailable })),
       meters: playMeters.value.map(({ segments, stereo }) => ({ segments, stereo })),
-      fxLabel: fx ? pageTitle.value : undefined,
+      fxLabel: fx ? pageTitle.value + (bank ? '-' + bank : '') : undefined,
       slots: fx ? fxPlaySlots.value.map(slot => ({ label: slot.displayType, active: slot.active === 'ON' })) : [],
     };
   }
@@ -1061,11 +1071,10 @@ const lcdScene = computed<Rc505LcdScene>(() => {
   if (view.kind === 'memory-write') return {
     kind: 'memory', operation: view.operation, number: String(view.slot).padStart(2, '0'), busy: view.busy,
     name: view.operation === 'write' || view.slot === memory.state.number ? memory.state.name || '--' : '--',
-    status: view.operation === 'choose' || !showLcdStatus.value ? undefined : statusHint.value,
   };
   const header = {
     title: lcdContextLabel.value, arrows: hardwarePageArrows.value ?? undefined,
-    counter: pageCounter.value, status: showLcdStatus.value ? statusHint.value : undefined,
+    counter: view.kind === 'editor' && view.pageCount <= 1 ? undefined : pageCounter.value,
   };
   if (classicRoot.value) return { ...header, kind: 'root', rows: lcdDataRows.value, groupFx: loopFxGroup.value, track: currentTrackId.value };
   if (view.kind === 'mixer') return {
@@ -1073,13 +1082,24 @@ const lcdScene = computed<Rc505LcdScene>(() => {
   };
   if (isPlayTrackGroups.value) return { ...header, status: undefined, kind: 'play-track-groups', groups: playTrackGroups.value };
   if (isTrackInputPage.value) return { ...header, kind: 'routing', labels: screenFields.value.map(field => field.label) };
+  if (view.kind === 'editor' && view.category === 'input') return {
+    ...header, kind: 'root', rows: screenFields.value.map(({ key, label }) => ({ key, label, value: '' })),
+    groupFx: false, track: currentTrackId.value,
+  };
+  if (view.kind === 'editor' && view.category === 'factory-reset') return { ...header, kind: 'reset-disabled' };
+  if (view.kind === 'editor' && view.category === 'rec' && view.pageIndex > 0) {
+    const fields = screenEditor.bounceFields.value;
+    return { ...header, kind: 'bounce', enabled: fields[0] ? fields[0].value >= 50 : null,
+      tracks: fields.slice(1).map(field => field.value >= 50),
+      focus: screenFields.value[screenEditor.selectedFieldIndex.value]?.key ?? '' };
+  }
   if (isClassicEditor.value) return {
     ...header, kind: 'editor', selected: screenEditor.selectedFieldIndex.value,
     layout: view.kind === 'editor' && (view.target === 'input-fx' || view.target === 'track-fx') ? 'fx' : undefined,
     fields: screenFields.value.slice(0, 4).map((field) => {
       const { shortLabel, shortValue } = rc505LcdFieldText(field);
       return {
-        label: shortLabel, value: shortValue, dial: normalizedRc505LcdDial(field),
+        key: field.key, label: shortLabel, value: shortValue, dial: normalizedRc505LcdDial(field),
         kind: field.key === 'fx-switch-mode' ? 'boolean' : field.kind,
         checked: field.key === 'fx-switch-mode' ? field.value === 1 : field.value >= 50,
         disabled: field.disabled, details: hasRc505LcdFieldDetails(field),
@@ -1704,6 +1724,8 @@ onUnmounted(() => {
 </script>
 
 <style scoped>
+.panel-feedback { color: #d7dae2; background: #13151af5; padding: 4px 12px; font: 13px/1.4 system-ui; overflow-wrap: anywhere; }
+.panel-feedback[role="alert"] { color: #ff9a9a; }
 .lcd-detail { background: transparent; grid-column: 1 / -1; grid-row: 1 / -1; display: flex; flex-direction: column; min-height: 0; overflow: auto; padding: 4px; color: var(--lcd-ink); font-size: 11px; white-space: pre-wrap; overflow-wrap: anywhere; }
 .lcd-detail strong, .lcd-detail span, .lcd-detail small { color: inherit; }
 .lcd-detail small { margin-top: auto; }
@@ -1757,7 +1779,7 @@ onUnmounted(() => {
   height: 100%;
   min-height: 0;
   padding: 4px 8px;
-  border: 1px solid rgba(255, 255, 255, 0.52);
+  border: 1px solid transparent;
   border-radius: 1px;
   text-transform: uppercase;
   font-family: var(--font-lcd, 'Lucida Console', monospace);
@@ -1918,24 +1940,24 @@ onUnmounted(() => {
   position: absolute; color: #d4d6de; font: bold 11px/1 Arial, sans-serif;
   letter-spacing: 0; white-space: nowrap; text-shadow: none;
 }
-.page-navigation :deep(.button-label) { bottom: 33px; }
+.page-navigation :deep(.panel-round-key .button-label) { bottom: 33px; font-size: 12px; }
 .page-navigation :deep([data-panel-control="exit"]),
-.page-navigation :deep([data-panel-control="page-prev"]) { left: 598px; }
+.page-navigation :deep([data-panel-control="page-prev"]) { left: 599px; }
 .page-navigation :deep([data-panel-control="enter"]),
 .page-navigation :deep([data-panel-control="confirm"]),
-.page-navigation :deep([data-panel-control="page-next"]) { left: 674px; }
+.page-navigation :deep([data-panel-control="page-next"]) { left: 675px; }
 .page-navigation :deep([data-panel-control="exit"]),
 .page-navigation :deep([data-panel-control="enter"]),
-.page-navigation :deep([data-panel-control="confirm"]) { top: 45px; }
+.page-navigation :deep([data-panel-control="confirm"]) { top: 41px; }
 .page-navigation :deep([data-panel-control="page-prev"]),
-.page-navigation :deep([data-panel-control="page-next"]) { top: 111px; }
+.page-navigation :deep([data-panel-control="page-next"]) { top: 107px; }
 .page-navigation :deep([data-panel-control^="page-"] .button-label) {
   bottom: 35px; width: 19px; height: 10px; font-size: 0;
   background: #bdc0c8; clip-path: polygon(0 50%, 100% 0, 100% 100%);
 }
 .page-navigation :deep([data-panel-control="page-next"] .button-label) { transform: scaleX(-1); }
 .write-caption {
-  position: absolute; top: 60px; left: 624px; width: 56px; height: 17px;
+  position: absolute; top: 57px; left: 625px; width: 58px; height: 17px;
   display: grid; place-items: center; padding-top: 2px; box-sizing: border-box;
   color: #d4d6de; font: bold 10px/1 Arial, sans-serif;
 }
@@ -1945,21 +1967,31 @@ onUnmounted(() => {
 .master-rhythm-bank { pointer-events: none; }
 .master-rhythm-bank :deep(button),
 .master-rhythm-bank :deep(.hardware-knob-wrapper) { pointer-events: auto; }
-.output-control { position: absolute; top: 11px; left: 771px; display: grid; justify-items: center; gap: 0; width: 66px; }
-.output-control .engraved-label { position: absolute; top: -8px; left: -75px; display: grid; width: 102px; font-size: 11px; line-height: 1.05; }
-.output-control :deep(.hardware-knob-wrapper) { width: 66px; min-height: 78px; gap: 2px; }
+.output-control { position: absolute; top: 3px; left: 764px; display: grid; justify-items: center; gap: 0; width: 79px; }
+.output-control .engraved-label { position: absolute; top: -1px; left: -67px; display: grid; width: 102px; font-size: 12px; line-height: 1.05; }
+.output-control :deep(.hardware-knob-wrapper) { width: 79px; min-height: 79px; gap: 2px; }
 .output-control :deep(.knob-stage),
-.output-control :deep(.led-ring) { width: 66px; height: 66px; }
-.output-control :deep(.knob-stage) { position: relative !important; }
+.output-control :deep(.led-ring) { width: 79px; height: 79px; }
+.output-control :deep(.knob-stage) {
+  position: relative !important; display: grid; place-items: center; border-radius: 50%;
+  background: radial-gradient(circle, #111216 47%, #191a1e 55%, #090a0d 68%, #292a2e 70%);
+}
+.output-control :deep(.hardware-knob-wrapper .knob-stage::before) { display: none; }
 .output-control :deep(.led-ring) { position: absolute !important; inset: 0 !important; }
-.output-control :deep(.knob-cap) { z-index: 1; }
-.output-control::after { content: ""; position: absolute; top: 75px; left: 7px; width: 5px; height: 5px; border-radius: 50%; background: #b9bdc6; box-shadow: 48px 0 #b9bdc6; pointer-events: none; }
+.output-control :deep(.knob-stage .knob-cap) { position: relative; width: 55px; height: 55px; z-index: 1; }
+.output-control :deep(.knob-stage .knob-cap::after) {
+  content: ''; position: absolute; inset: 0; border-radius: 50%; pointer-events: none;
+  background: repeating-conic-gradient(#0005 0deg 1deg, #ffffff0d 2deg 3deg, transparent 4deg 7.5deg);
+  mask: radial-gradient(closest-side, transparent 78%, #000 84%, #000 96%, transparent 100%);
+}
+.output-control::after { content: ""; position: absolute; top: 79px; left: 14px; width: 5px; height: 5px; border-radius: 50%; background: #b9bdc6; box-shadow: 48px 0 #b9bdc6; pointer-events: none; }
 .rhythm-control-bank { position: absolute; inset: 0; display: block; }
-.rhythm-control-bank .engraved-label { position: absolute; top: 158px; left: 765px; width: 80px; font-size: 15px; }
+.rhythm-control-bank .engraved-label { position: absolute; top: 154px; left: 765px; width: 80px; font-size: 15px; letter-spacing: .12em; }
 .rhythm-control-bank :deep(.hardware-button) { position: absolute; height: 32px; padding: 0 5px; font-size: 12px; }
-.rhythm-control-bank :deep([data-panel-control="rhythm-edit"]) { top: 111px; left: 759px; }
+.rhythm-control-bank :deep([data-panel-control="rhythm-edit"]) { top: 107px; left: 760px; }
 .rhythm-control-bank :deep([data-panel-control="rhythm-edit"] .button-label) {
-  left: 30px; width: 53px; text-align: center; font-size: 13px;
+  left: 32px; top: 6px; width: 51px; height: 17px; box-sizing: border-box;
+  border: 1px solid #b8bdc5; border-left: 0; border-radius: 0 9px 9px 0; padding-right: 8px; text-align: center; font-size: 13px; line-height: 15px;
 }
 .rhythm-control-bank .engraved-label::before,
 .rhythm-control-bank .engraved-label::after {
@@ -1969,18 +2001,19 @@ onUnmounted(() => {
 .rhythm-control-bank .engraved-label::before { top: -9px; }
 .rhythm-control-bank .engraved-label::after { bottom: -9px; transform: rotate(180deg); }
 .rhythm-control-bank :deep([data-panel-control="rhythm-start"]) { left: 765px; }
-.rhythm-control-bank :deep([data-panel-control="tap-tempo"]) { left: 650px; }
+.rhythm-control-bank :deep([data-panel-control="tap-tempo"]) { left: 651px; }
 .rhythm-control-bank :deep(.button-label) { font-size: 12px; }
+.rhythm-control-bank :deep(.transport-key .button-label) { top: 1px; }
 .transport-bank :deep(.hardware-button) { position: absolute; height: 32px; }
-.transport-bank :deep([data-panel-control="menu"]) { top: 41px; left: 183px; }
-.transport-bank :deep([data-panel-control="loop"]) { top: 107px; left: 183px; }
-.transport-bank :deep([data-panel-control="all-transport"]) { left: 13px; }
-.transport-bank :deep([data-panel-control="undo-redo"]) { left: 130px; }
+.transport-bank :deep([data-panel-control="menu"]) { top: 38px; left: 184px; }
+.transport-bank :deep([data-panel-control="loop"]) { top: 104px; left: 184px; }
+.transport-bank :deep([data-panel-control="all-transport"]) { left: 15px; }
+.transport-bank :deep([data-panel-control="undo-redo"]) { left: 129px; }
 .transport-bank :deep(.button-label) { font-size: 12px; }
 
 /* Fixed centers, broader passive capsule housings; no LED state override. */
 .transport-bank :deep([data-panel-control="menu"] .button-label),
-.transport-bank :deep([data-panel-control="loop"] .button-label) { transform: translateX(-1px); font-size: 11px; letter-spacing: .03em; }
+.transport-bank :deep([data-panel-control="loop"] .button-label) { transform: translateX(-1px) scaleX(1.07); font-size: 12px; letter-spacing: .03em; }
 .transport-bank :deep(.hardware-button[data-panel-control="menu"]),
 .transport-bank :deep(.hardware-button[data-panel-control="loop"]) {
   width: 94px;
@@ -1995,9 +2028,9 @@ onUnmounted(() => {
 .transport-bank :deep([data-panel-control="menu"] .led-dot),
 .transport-bank :deep([data-panel-control="loop"] .led-dot) { display: none; }
 .transport-bank :deep([data-panel-control="menu"]::after),
-.transport-bank :deep([data-panel-control="loop"]::after) { content: ''; position: absolute; right: 5px; width: 28px; height: 28px; border-radius: 50%; border: 2px solid #080a0d; background: radial-gradient(circle at 40% 30%,#404650,#20252c); pointer-events: none; }
+.transport-bank :deep([data-panel-control="loop"]::after) { content: ''; position: absolute; right: 3px; width: 28px; height: 28px; border-radius: 50%; border: 2px solid #080a0d; background: radial-gradient(circle at 40% 30%,#404650,#20252c); pointer-events: none; }
 .center-main-panel :deep(.transport-key.hardware-button.shape-rect) {
-  top: 197px;
+  top: 193px;
   width: 80px;
   min-width: 80px;
   height: 40px;
@@ -2012,7 +2045,7 @@ onUnmounted(() => {
   inset: -3px;
   padding: 5px;
   border-radius: inherit;
-  background: var(--classic-passive-rim);
+  background: var(--classic-passive-rim, linear-gradient(#c6d3e3, #a3b4c8));
   mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
   mask-composite: exclude;
   pointer-events: none;
@@ -2020,12 +2053,13 @@ onUnmounted(() => {
 .center-main-panel :deep(.transport-key[data-preview-light="true"]::after) { visibility: hidden; }
 .center-main-panel :deep(.transport-key .button-label) {
   font-size: 13px;
-  line-height: 13px;
+  line-height: 12px;
+  transform: scaleX(1.1);
   letter-spacing: 0;
   white-space: pre;
   text-align: center;
 }
-.center-main-panel :deep([data-panel-control="all-transport"] .button-label) { transform: scaleX(.87); }
+.center-main-panel :deep([data-panel-control="all-transport"] .button-label) { transform: scaleX(.82); }
 .center-main-panel :deep(.transport-key .led-dot) {
   position: absolute;
   inset: -3px;

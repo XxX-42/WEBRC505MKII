@@ -57,7 +57,7 @@ test('default Classic LCD exposes Native Input and shared Track named controls w
     await selectLcdEnum(page, 'type', 'PHASER');
     await setLcdBoolean(page, 'active', true);
     await expect.poll(async () => (await readRuntime('input'))?.pendingRestart).toBe(true);
-    await expect(page.locator('.lcd-status')).toContainText('APPLY IN ENHANCED');
+    await expect(page.locator('.panel-feedback')).toContainText('APPLY IN ENHANCED');
 
     const screen = page.getByTestId('rc505-lcd-screen');
     const firstFxSlot = screen.locator('[data-fx-slot="A"]');
@@ -86,7 +86,7 @@ test('default Classic LCD exposes Native Input and shared Track named controls w
     await selectLcdEnum(page, 'type', 'PHASER');
     await setLcdBoolean(page, 'active', true);
     await expect.poll(async () => (await readRuntime('track'))?.pendingRestart).toBe(true);
-    await expect(page.locator('.lcd-status')).toContainText('APPLY IN ENHANCED');
+    await expect(page.locator('.panel-feedback')).toContainText('APPLY IN ENHANCED');
 
     await page.locator('[data-panel-control="exit"]').click();
     await expect(screen).toHaveAttribute('data-classic-screen', 'input-fx');
@@ -131,8 +131,8 @@ test('default Classic LCD exposes Native Input and shared Track named controls w
     await setLcdRange(page, 'native-track-0-rate_hz', 3);
     await expect.poll(async () => (await readRuntime('track'))?.acknowledgedParameters?.rate_hz, { timeout: 10_000 }).toBe(3);
     await expect.poll(async () => stored('track'), { timeout: 10_000 }).toEqual({ rate_hz: 3 });
-    await expect(page.locator('.lcd-status')).toContainText('ACKNOWLEDGED');
-    await expect(page.locator('.lcd-status')).not.toContainText('FX BANK ERROR');
+    await expect(page.locator('.panel-feedback')).toContainText('ACKNOWLEDGED');
+    await expect(page.locator('.panel-feedback')).not.toContainText('FX BANK ERROR');
     const sidecarRate = (location: 'input' | 'track') => page.evaluate((target) => {
       const bank = JSON.parse(localStorage.getItem(`webrc505_fx_preset_banks_v1_native_${target}`) ?? '{}');
       return bank.banks?.A?.slots?.[0]?.namedParametersByType?.PHASER?.rate_hz;

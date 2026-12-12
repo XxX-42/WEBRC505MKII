@@ -18,7 +18,7 @@ test('MENU > SETUP selects Classic loop indicator modes and displays Browser met
   await page.goto('/?audio=browser&ui=classic');
   await startBrowserAudio(page);
   await openSetup(page);
-  const details = page.getByTestId('lcd-details-loop-indicator-visual-limit');
+  const details = page.getByTestId('lcd-details-loop-indicator-mode');
   await details.click();
   await expect(page.getByTestId('lcd-details-view')).toContainText('APPROX · NOT HARDWARE-VERIFIED');
   await page.locator('[data-panel-control="exit"]').click();
@@ -93,7 +93,7 @@ test('Classic previews all three loop indicator modes and restores the saved mod
   await openSetup(page);
 
   const selector = page.getByTestId('lcd-field-loop-indicator-mode');
-  const encoder = page.locator('[data-panel-control="screen-encoder-1"]');
+  const encoder = page.locator('[data-panel-control="screen-encoder-3"]');
   await expect(selector).toHaveAttribute('aria-valuetext', 'LOOP_POSITION');
   await encoder.press('ArrowLeft');
   await expect(selector).toHaveAttribute('aria-valuetext', 'STATUS');
@@ -148,6 +148,8 @@ test('SETUP previews all five REC/PLAY colors locally, restores saved colors at 
 
   await expect(start).toHaveText('START AUDIO');
   await expect(rec).toHaveAttribute('data-led-color', 'cyan');
+  await nextPage.click();
+  await expect(page.locator('[data-field-key="auto-off"]')).toHaveClass(/is-disabled/);
   await nextPage.click();
   await expect(field('rec')).toHaveAttribute('data-option-labels', JSON.stringify(['OFF', 'RED', 'GREEN', 'AMBER', 'BLUE', 'PURPLE', 'CYAN', 'WHITE']));
   await expect(field('play')).toHaveAttribute('aria-valuetext', 'AMBER');

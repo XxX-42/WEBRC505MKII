@@ -40,7 +40,7 @@ export function drawRc505LcdMixerLayout<T extends MixerPainter>(raster: T, scene
       drawMeter(row.stereo[1], 22, 5);
     } else if (row.meter !== undefined && Number.isFinite(row.meter)) drawMeter(row.meter, 16, 11);
     else raster.fillRect(x + 18, 43, 6, 1);
-    text(raster, row.label, x + 1, scene.status ? 50 : 52, 30, 'center');
-    if (scene.suffix && !scene.status) text(raster, scene.suffix, x + 1, 59, 30, 'center');
+    text(raster, row.label, x + 1, 53, 30, 'center');
+    if (scene.suffix) text(raster, scene.suffix, x + 1, 59, 30, 'center');
   });
 }

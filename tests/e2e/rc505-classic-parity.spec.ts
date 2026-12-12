@@ -49,7 +49,7 @@ test('LOOP and MENU expose hardware roots; encoder push and EXIT retain context'
   await expect(lcd(page)).toContainText('REC');
   await button(page, 'screen-encoder-1').click();
   await expect(lcd(page)).toHaveAttribute('data-classic-screen', 'editor-track');
-  await expect(lcd(page)).toContainText('TRACK LEVEL');
+  await expect(lcd(page).locator('[data-field-key="track-level"] .lcd-dial-label')).toHaveText('PLAY LEVEL');
   await button(page, 'exit').click();
   await expect(lcd(page)).toHaveAttribute('data-classic-screen', 'loop-root');
   await button(page, 'exit').click();
@@ -57,7 +57,13 @@ test('LOOP and MENU expose hardware roots; encoder push and EXIT retain context'
   await button(page, 'menu').click();
   await expect(lcd(page)).toContainText('INPUT');
   await expect(lcd(page)).toContainText('OUTPUT');
-  await expect(button(page, 'screen-encoder-1')).toHaveAttribute('aria-disabled', 'true');
+  await button(page, 'screen-encoder-1').press('Enter');
+  await expect(lcd(page)).toHaveAttribute('data-classic-screen', 'editor-input');
+  await button(page, 'screen-encoder-1').press('Enter');
+  await expect(lcd(page)).toHaveAttribute('data-classic-screen', 'editor-input-setup');
+  await expect(lcd(page).locator('[data-field-key="phantom-1"]')).toHaveClass(/is-disabled/);
+  await button(page, 'exit').click();
+  await button(page, 'exit').click();
   await button(page, 'screen-encoder-3').press('Enter');
   await expect(lcd(page)).toHaveAttribute('data-classic-screen', 'mixer-inputs');
   await button(page, 'exit').click();
@@ -119,7 +125,10 @@ test('STOP pointer activation sends one stop and detail-zero activation remains 
   await rec.click();
   await expect(strip.locator('.track-state')).toHaveText('RECORD');
   await page.evaluate(async () => {
-    const { AudioEngine } = await import('/src/audio/AudioEngine.ts');
+    // Use the exact Vite module instance that created the mounted controls.
+    const moduleUrl = performance.getEntriesByType('resource')
+      .find(entry => new URL(entry.name).pathname === '/src/audio/AudioEngine.ts')!.name;
+    const { AudioEngine } = await import(moduleUrl);
     const track = AudioEngine.getInstance().tracks[0] as any;
     const original = track.triggerStop.bind(track);
     (window as any).__stopCalls = 0;
@@ -232,36 +241,43 @@ test('virtual input records, plays, overdubs, stops and uses the Undo secondary 
   const stop = strip.locator('.stop-disc');
   const indicator = strip.locator('.loop-halo-container');
   const halo = indicator.locator('canvas');
-  const readHalo = () => halo.evaluate(element => {
-    const canvas = element as HTMLCanvasElement;
-    const pixels = canvas.getContext('2d')!.getImageData(0, 0, canvas.width, canvas.height).data;
-    const pixel = (x: number, y: number) => {
-      const offset = (y * canvas.width + x) * 4;
-      return [pixels[offset]!, pixels[offset + 1]!, pixels[offset + 2]!, pixels[offset + 3]!];
-    };
-    let lit = 0;
-    let nonRed = 0;
-    for (let angle = 126; angle <= 414; angle += 3) {
-      const radians = angle * Math.PI / 180;
-      const [red, green, blue] = pixel(Math.floor(64 + Math.cos(radians) * 49), Math.floor(64 + Math.sin(radians) * 49));
-      if (Math.max(red!, green!, blue!) < 100) continue;
-      if (red! > green! + 50 && red! > blue! + 50) lit += 1;
-      else nonRed += 1;
-    }
-    const isSilver = (x: number, y: number) => {
-      const [red, green, blue, alpha] = pixel(x, y);
-      return alpha! > 190 && red! > 110 && Math.abs(blue! - green!) < 40;
-    };
-    return { lit, nonRed, gap: pixel(64, 113)[3], silver: isSilver(2, 64) && isSilver(101, 75) };
-  });
-  const poll = { intervals: [35, 55, 90], timeout: 6_000 };
-
+  // Sample each animation frame in the page. A remote locator round trip can
+  // span most of a measure and repeatedly miss the short moving arc.
   async function expectHaloLight(minimum: number, maximum: number) {
-    await expect.poll(async () => {
-      const halo = await readHalo();
-      return halo.lit >= minimum && halo.lit <= maximum
-        && halo.nonRed === 0 && halo.gap === 0 && halo.silver;
-    }, poll).toBe(true);
+    const observed = await halo.evaluate(async (element, [min, max]) => {
+      const canvas = element as HTMLCanvasElement;
+      const deadline = performance.now() + 6000;
+      const samples = new Set<string>();
+      do {
+        await new Promise(requestAnimationFrame);
+        const pixels = canvas.getContext('2d')!.getImageData(0, 0, canvas.width, canvas.height).data;
+        const pixel = (x: number, y: number) => {
+          const offset = (y * canvas.width + x) * 4;
+          return [pixels[offset]!, pixels[offset + 1]!, pixels[offset + 2]!, pixels[offset + 3]!];
+        };
+        let lit = 0;
+        let nonRed = 0;
+        for (let angle = 126; angle <= 414; angle += 3) {
+          const radians = angle * Math.PI / 180;
+          const [red, green, blue] = pixel(Math.floor(64 + Math.cos(radians) * 49), Math.floor(64 + Math.sin(radians) * 49));
+          if (Math.max(red!, green!, blue!) < 100) continue;
+          if (red! > green! + 50 && red! > blue! + 50) lit += 1;
+          // The last 0.7 cell blends into the dark lens. Dim tail samples
+          // still need red dominance but do not count as fully lit.
+          else if (red! >= 150 || red! <= Math.max(green!, blue!)) nonRed += 1;
+        }
+        const isSilver = (x: number, y: number) => {
+          const [red, green, blue, alpha] = pixel(x, y);
+          return alpha! > 190 && red! > 110 && Math.abs(blue! - green!) < 40;
+        };
+        const gap = pixel(64, 113)[3];
+        const silver = isSilver(2, 64) && isSilver(101, 75);
+        if (lit >= min && lit <= max && nonRed === 0 && gap === 0 && silver) return 'matched';
+        samples.add(JSON.stringify({lit, nonRed, gap, silver}));
+      } while (performance.now() < deadline);
+      return [...samples].join(', ');
+    }, [minimum, maximum] as const);
+    expect(observed, `Expected ${minimum}–${maximum} red samples`).toBe('matched');
   }
 
   async function captureHaloLight(name: string, minimum: number, maximum: number) {
@@ -286,7 +302,8 @@ test('virtual input records, plays, overdubs, stops and uses the Undo secondary 
   await stop.click();
   await expect(strip.locator('.track-state')).toHaveText('STOP', { timeout: 15_000 });
   await expect(track).toHaveAttribute('data-led-on', 'true');
-  await expect(rec).toHaveAttribute('data-led-on', 'false');
+  await expect(rec).toHaveAttribute('data-led-on', 'true');
+  await expect(rec).toHaveAttribute('data-led-color', 'red');
   await expect(indicator).toHaveAttribute('data-indicator-pattern', 'steady');
   await expectHaloLight(97, 97);
   await rec.click();
@@ -312,9 +329,9 @@ test('virtual input records, plays, overdubs, stops and uses the Undo secondary 
   await lcd(page).screenshot({ path: info.outputPath('loop-level-playing.png') });
   await rec.click();
   await expect(rec).toHaveAttribute('data-led-color', 'yellow', { timeout: 10_000 });
-  await expect(indicator).toHaveAttribute('data-indicator-pattern', 'tempo-blink');
-  await captureHaloLight('overdub-yellow', 97, 97);
-  await expectHaloLight(0, 0);
+  await expect(indicator).toHaveAttribute('data-indicator-pattern', 'measure-position');
+  await captureHaloLight('overdub-yellow', 16, 48);
+  await expectHaloLight(55, 91);
   await stop.click();
   await expect(strip.locator('.track-state')).toHaveText('STOP', { timeout: 15_000 });
   await button(page, 'page-prev').click();
@@ -352,7 +369,13 @@ for (const viewport of [{ width: 1920, height: 1080 }, { width: 1366, height: 76
     await page.setViewportSize(viewport);
     await page.getByRole('button', { name: 'FIT', exact: true }).click();
     const zoom = page.getByRole('slider', { name: 'Faceplate zoom', exact: true });
-    await expect(zoom).toHaveValue(viewport.width === 1920 ? '1' : '0.8');
+    const expectedFit = await page.locator('.classic-viewport').evaluate(el => {
+      const gutter = 2 * parseFloat(getComputedStyle(el).getPropertyValue('--faceplate-gutter'));
+      const stage = el.querySelector('.classic-stage')!;
+      const fit = Math.max(.8, Math.min(1, (el.clientWidth - gutter) / stage.scrollWidth, (el.clientHeight - gutter) / stage.scrollHeight));
+      return String(Math.round(fit * 20) / 20);
+    });
+    await expect(zoom).toHaveValue(expectedFit);
     const transportLabels = [
       ['all-transport', 'ALL\nSTART/STOP'], ['undo-redo', 'UNDO/\nREDO'],
       ['tap-tempo', 'TAP\nTEMPO'], ['rhythm-start', 'START/\nSTOP'],
@@ -379,7 +402,7 @@ for (const viewport of [{ width: 1920, height: 1080 }, { width: 1366, height: 76
       }));
     }
     for (const cap of centers) {
-      expect([cap.width, cap.height, cap.top]).toEqual([80, 42, centers[0]!.top]);
+      expect([cap.width, cap.height, cap.top]).toEqual([80, 40, centers[0]!.top]);
       expect(cap.horizontalError).toBeLessThanOrEqual(1);
     }
     const buttonAlignment = await page.locator('.rc505-face').evaluate(face => {
@@ -389,11 +412,14 @@ for (const viewport of [{ width: 1920, height: 1080 }, { width: 1366, height: 76
         return { x: (box.left + box.width / 2) / scale, y: (box.top + box.height / 2) / scale };
       };
       const spread = (values: number[]) => Math.max(...values) - Math.min(...values);
-      const row = [...face.querySelectorAll('.fx-slot-button, .transport-key')];
+      const slots = [...face.querySelectorAll('.fx-slot-button')];
+      const transport = [...face.querySelectorAll('.transport-key')];
       const tracks = [...face.querySelectorAll('.track-strip')];
       return {
-        rowCount: row.length,
-        rowY: spread(row.map(element => center(element).y)),
+        rowCount: slots.length + transport.length,
+        slotY: spread(slots.map(element => center(element).y)),
+        transportY: spread(transport.map(element => center(element).y)),
+        rowOffset: center(slots[0]!).y - center(transport[0]!).y,
         strips: tracks.map(strip => {
           const buttons = [...strip.querySelectorAll('.track-function-button, .stop-disc')];
           const cap = strip.querySelector('[data-panel-control="record-play"]')!;
@@ -410,7 +436,10 @@ for (const viewport of [{ width: 1920, height: 1080 }, { width: 1366, height: 76
       };
     });
     expect(buttonAlignment.rowCount).toBe(12);
-    expect(buttonAlignment.rowY).toBeLessThanOrEqual(1);
+    expect(buttonAlignment.slotY).toBeLessThanOrEqual(1);
+    expect(buttonAlignment.transportY).toBeLessThanOrEqual(1);
+    // The calibrated transport row is 4 faceplate pixels above the side bank controls.
+    expect(buttonAlignment.rowOffset).toBeCloseTo(4, 1);
     expect(buttonAlignment.strips).toHaveLength(5);
     for (const strip of buttonAlignment.strips) {
       expect(Math.max(strip.columnX, strip.symbolsY, strip.legendX, strip.legendY)).toBeLessThanOrEqual(1);

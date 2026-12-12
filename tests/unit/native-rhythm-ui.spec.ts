@@ -1,9 +1,16 @@
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { DOMWrapper, flushPromises, mount, type VueWrapper } from '@vue/test-utils';
 import { nextTick } from 'vue';
 import type { NativeBridgeClient, NativeRhythmConfig, NativeStatus } from '../../src/audio/NativeBridgeClient';
 import { nativeRhythmStatus } from '../helpers/nativeRhythmStatus';
 import { DRUM_KIT_CATALOG, RHYTHM_PATTERN_CATALOG } from '../../src/audio/rhythm';
+
+// Compile the Vue tree outside the individual gesture/ACK checks. Reset the
+// module cache so each test installs its own engine before mounting the panel.
+beforeAll(async () => {
+  await import('../../src/components/panel/CenterMainPanel.vue');
+  vi.resetModules();
+});
 
 const wrappers: VueWrapper[] = [];
 afterEach(() => {
@@ -55,7 +62,7 @@ async function mountNativeControls(initial = nativeRhythmStatus({ patternIndex: 
   const Center = (await import('../../src/components/panel/CenterMainPanel.vue')).default;
   const center = mount(Center, {
     props: {
-      inputFxValue: 0, trackFxValue: 0, inputFxDisabled: true, inputFxReason: 'Input FX unavailable in this test runtime.',
+      preview: false, inputFxValue: 0, trackFxValue: 0, inputFxDisabled: true, inputFxReason: 'Input FX unavailable in this test runtime.',
       trackFxDisabled: true, trackFxReason: 'Track FX unavailable in this test runtime.',
     },
     global: { stubs: { HardwareKnob: true } },
@@ -74,66 +81,70 @@ function lcdGet(center: VueWrapper, selector: string): DOMWrapper<any> {
 }
 
 async function lcdPage(center: VueWrapper, pageIndex: number): Promise<void> {
-  const currentPage = () => Number(center.get('[data-testid="rc505-lcd-screen"] .lcd-row.top span:last-child').text().match(/(\d+)\//)?.[1] ?? '1') - 1;
-  while (currentPage() !== pageIndex) {
+  const currentPage = () => Number(center.get('[data-testid="rc505-lcd-screen"]').attributes('data-page-counter')?.split('/')[0]) - 1;
+  for (let step = 0; step < 3 && currentPage() !== pageIndex; step++) {
     await center.get(`button[aria-label="${currentPage() < pageIndex ? 'Next' : 'Previous'} display page"]`).trigger('click');
     await nextTick();
   }
+  expect(currentPage()).toBe(pageIndex);
 }
 
 describe('Native ACK-backed shared rhythm panels', () => {
   it('reads and applies shared settings from the Native central LCD alongside the physical controls', async () => {
-    const { center, setRhythm } = await mountNativeControls();
+    const { center, rhythm, setRhythm } = await mountNativeControls();
     expect(setRhythm).not.toHaveBeenCalled();
-    expect(lcdGet(center, '[data-testid="lcd-field-pattern"]').element.value).toBe('197');
-    expect(lcdGet(center, '[data-testid="lcd-field-kit"]').element.value).toBe('12');
-    expect(lcdGet(center, '[data-testid="lcd-field-volume"]').element.value).toBe('73');
+    const field = (key: string) => lcdGet(center, '[data-testid="lcd-field-' + key + '"]');
+    // Classic indexes the pattern within ELCTRO, not the global catalog.
+    expect(field('pattern').element.value).toBe('0');
+    expect(field('kit').element.value).toBe('12');
+    expect(field('variation').element.value).toBe('2');
     const values = center.findAll('.lcd-dial-value');
-    expect(values[2]!.text()).toBe(RHYTHM_PATTERN_CATALOG.find(pattern => pattern.globalIndex === 198)!.pattern);
+    expect(values[1]!.text()).toBe(RHYTHM_PATTERN_CATALOG.find(pattern => pattern.globalIndex === 198)!.pattern);
     expect(values[3]!.text()).toBe(DRUM_KIT_CATALOG.find(kit => kit.index === 13)!.officialName);
-    expect(lcdGet(center, '[data-testid="lcd-field-pattern"]').attributes('aria-valuetext')).toContain('198');
-    await lcdGet(center, '[data-testid="lcd-field-pattern"]').setValue('239');
-    await lcdGet(center, '[data-testid="lcd-field-kit"]').setValue('15');
-    await lcdGet(center, '[data-testid="lcd-field-volume"]').setValue('84');
-    expect(lcdGet(center, '[data-testid="lcd-field-pattern"]').element.value).toBe('239');
-    expect(lcdGet(center, '[data-testid="lcd-field-volume"]').element.value).toBe('84');
+    expect(field('pattern').attributes('aria-valuetext')).toContain('198');
+    for (const [key, target] of [['pattern', '1'], ['kit', '15'], ['variation', '3']] as const) {
+      await field(key).setValue(target);
+      await flushPromises();
+      expect(field(key).element.value).toBe(target);
+    }
+    // These are host settings, not parameters on the three Classic RHYTHM pages.
+    expect(rhythm.settings).toMatchObject({ volume: 73, section: 'intro', swingPercent: 67, quantizeGrid: '1/8' });
+    await rhythm.setVolume(84);
+    await rhythm.setSection('fill');
+    await rhythm.setSwingPercent(75);
+    await rhythm.setQuantizeGrid('1/4');
     await lcdPage(center, 1);
-    expect(lcdGet(center, '[data-testid="lcd-field-variation"]').element.value).toBe('2');
-    expect(lcdGet(center, '[data-testid="lcd-field-section"]').element.value).toBe('1');
-    expect(lcdGet(center, '[data-testid="lcd-field-swing"]').element.value).toBe('67');
-    expect(lcdGet(center, '[data-testid="lcd-field-quantize"]').element.value).toBe('1');
-    await lcdGet(center, '[data-testid="lcd-field-variation"]').setValue('3');
-    await lcdGet(center, '[data-testid="lcd-field-section"]').setValue('3');
-    await lcdGet(center, '[data-testid="lcd-field-swing"]').setValue('75');
-    await lcdGet(center, '[data-testid="lcd-field-quantize"]').setValue('2');
-    await flushPromises();
+    expect(field('rhythm-start-trigger').attributes('disabled')).toBeDefined();
+    await lcdPage(center, 2);
+    expect(field('rhythm-fill').attributes('disabled')).toBeDefined();
     const configs = setRhythm.mock.calls.map(([config]) => config);
     expect(configs).toEqual(expect.arrayContaining([
-      expect.objectContaining({ patternIndex: 240 }), expect.objectContaining({ kitIndex: 16 }), expect.objectContaining({ volume: 84 }),
+      expect.objectContaining({ patternIndex: 199 }), expect.objectContaining({ kitIndex: 16 }), expect.objectContaining({ volume: 84 }),
       expect.objectContaining({ variation: 'D' }), expect.objectContaining({ section: 'fill' }),
       expect.objectContaining({ swingPercent: 75 }), expect.objectContaining({ quantizeGrid: '1/4' }),
     ]));
     expect(center.get('button[aria-label="Toggle rhythm playback"]').attributes('disabled')).toBeUndefined();
   });
 
-  it('waits for the start ACK, blocks duplicate transport presses, and stops consistently from either panel', async () => {
+  it('arms the physical key before start, waits for ACK and blocks duplicate presses', async () => {
     const { center, rhythm, setRhythm } = await mountNativeControls();
     let acknowledge!: (status: NativeStatus) => void;
     setRhythm.mockImplementationOnce(() => new Promise((resolve) => { acknowledge = resolve; }));
     await lcdPage(center, 2);
-    await lcdGet(center, '[data-testid="lcd-field-play-stop"]').trigger('click');
-    await Promise.resolve();
-    expect(lcdGet(center, '[data-testid="lcd-field-play-stop"]').attributes('disabled')).toBeDefined();
+    await center.get('button[aria-label="Toggle rhythm playback"]').trigger('click');
+    expect(setRhythm).not.toHaveBeenCalled();
+    await center.get('button[aria-label="Toggle rhythm playback"]').trigger('click');
+    await nextTick();
     expect(center.get('button[aria-label="Toggle rhythm playback"]').attributes('disabled')).toBeDefined();
     expect(center.get('button[aria-label="Toggle rhythm playback"]').attributes('data-active')).toBe('false');
     expect(rhythm.isRunning).toBe(false);
     acknowledge(nativeRhythmStatus({ ...rhythm.settings!, enabled: true }));
     await flushPromises();
-    expect(lcdGet(center, '[data-testid="lcd-field-play-stop"]').text()).toContain('STOP RHYTHM');
+    expect(rhythm.isRunning).toBe(true);
     expect(center.get('button[aria-label="Toggle rhythm playback"]').attributes('data-active')).toBe('true');
-    await lcdGet(center, '[data-testid="lcd-field-play-stop"]').trigger('click');
+    await center.get('button[aria-label="Toggle rhythm playback"]').trigger('click');
     await flushPromises();
-    expect(lcdGet(center, '[data-testid="lcd-field-play-stop"]').text()).toContain('START RHYTHM');
+    expect(rhythm.isRunning).toBe(false);
     expect(center.get('button[aria-label="Toggle rhythm playback"]').attributes('data-active')).toBe('false');
     expect(setRhythm).toHaveBeenCalledTimes(2);
   });
@@ -147,15 +158,15 @@ describe('Native ACK-backed shared rhythm panels', () => {
     await nextTick();
     expect(lcdGet(center, '[data-testid="lcd-field-pattern"]').attributes('disabled')).toBeDefined();
     await lcdPage(center, 2);
-    expect(lcdGet(center, '[data-testid="lcd-field-play-stop"]').attributes('disabled')).toBeDefined();
-    expect(center.get('.lcd-status').text()).toContain('does not report');
-    expect(center.get('.lcd-status').attributes('title')).toContain('does not report the supported rhythm settings');
-    expect(center.get('.lcd-status').text()).not.toContain('FX BANK ERROR');
+    expect(center.get('button[aria-label="Toggle rhythm playback"]').attributes('disabled')).toBeDefined();
+    expect(center.get('.panel-feedback').text()).toContain('does not report');
+    expect(center.get('.panel-feedback').attributes('title')).toContain('does not report the supported rhythm settings');
+    expect(center.get('.panel-feedback').text()).not.toContain('FX BANK ERROR');
     const unavailable = nativeRhythmStatus();
     unavailable.nativeRhythm!.available = false;
     unavailable.nativeRhythm!.statusNote = 'Rhythm DSP unavailable on this bridge';
     await setStatus(unavailable);
-    expect(center.get('.lcd-status').text()).toBe('Rhythm DSP unavailable on this bridge');
+    expect(center.get('.panel-feedback').text()).toBe('Rhythm DSP unavailable on this bridge');
     await setStatus(nativeRhythmStatus());
     await lcdPage(center, 0);
     expect(lcdGet(center, '[data-testid="lcd-field-pattern"]').attributes('disabled')).toBeUndefined();
@@ -174,24 +185,24 @@ describe('Native ACK-backed shared rhythm panels', () => {
     delete oldHost.nativeRhythm!.tempoAppliedRevision;
     delete oldHost.nativeRhythm!.tempoAppliedValid;
     const { center, setRhythm } = await mountNativeControls(oldHost);
-    expect(lcdGet(center, '[data-testid="lcd-field-pattern"]').element.value).toBe('197');
+    expect(lcdGet(center, '[data-testid="lcd-field-pattern"]').element.value).toBe('0');
     expect(lcdGet(center, '[data-testid="lcd-field-pattern"]').attributes('disabled')).toBeDefined();
     expect(center.get('button[aria-label="Toggle rhythm playback"]').attributes('disabled')).toBeDefined();
     expect(center.get('button[aria-label="Toggle rhythm playback"]').attributes('data-active')).toBe('true');
-    expect(center.get('.lcd-status').attributes('title')).toContain('revisioned rhythm configuration receipts');
+    expect(center.get('.panel-feedback').attributes('title')).toContain('revisioned rhythm configuration receipts');
     expect(setRhythm).not.toHaveBeenCalled();
   });
 
   it('shows Native failures in both panels, preserves acknowledged settings, and clears errors after retry', async () => {
     const { center, setRhythm } = await mountNativeControls();
     setRhythm.mockRejectedValueOnce(new Error('Native rhythm endpoint unsupported'));
-    await lcdGet(center, '[data-testid="lcd-field-pattern"]').setValue('239');
+    await lcdGet(center, '[data-testid="lcd-field-pattern"]').setValue('1');
     await flushPromises();
-    expect(center.get('.lcd-status').text()).toBe('Native rhythm endpoint unsupported');
-    expect(lcdGet(center, '[data-testid="lcd-field-pattern"]').element.value).toBe('197');
-    await lcdGet(center, '[data-testid="lcd-field-pattern"]').setValue('239');
+    expect(center.get('.panel-feedback').text()).toBe('Native rhythm endpoint unsupported');
+    expect(lcdGet(center, '[data-testid="lcd-field-pattern"]').element.value).toBe('0');
+    await lcdGet(center, '[data-testid="lcd-field-pattern"]').setValue('1');
     await flushPromises();
-    expect(center.get('.lcd-status').text()).not.toBe('Native rhythm endpoint unsupported');
-    expect(lcdGet(center, '[data-testid="lcd-field-pattern"]').element.value).toBe('239');
+    expect(center.text()).not.toContain('Native rhythm endpoint unsupported');
+    expect(lcdGet(center, '[data-testid="lcd-field-pattern"]').element.value).toBe('1');
   });
 });

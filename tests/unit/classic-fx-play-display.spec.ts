@@ -94,7 +94,7 @@ describe('Classic FX Play component', () => {
     expect(slots().map(slot => slot.classes().includes('is-on'))).toEqual([true, false, false, false]);
     expect(slots().slice(1).every(slot => slot.find('.fx-play-type').text() === '--')).toBe(true);
     expect(slots()[2]!.attributes('title')).toContain('processor faulted');
-    expect(wrapper!.get('.fx-play-error').text()).toContain('processor faulted');
+    expect(wrapper!.get('.panel-feedback').text()).toContain('processor faulted');
   });
   it('does not render OFF while stopped, unsupported, or Browser processing is unresolved', async () => {
     const center = await render();
@@ -109,7 +109,7 @@ describe('Classic FX Play component', () => {
     ];
     notify(); await nextTick();
     expect(slots().every(slot => slot.attributes('data-active') === 'UNKNOWN')).toBe(true);
-    expect(center.get('.fx-play-error').attributes('title')).toBe('Delay DSP failed');
+    expect(center.get('.panel-feedback').attributes('title')).toBe('Delay DSP failed');
     fixture.engine.getCapabilities = () => ({ supportsInputFx: true, supportsTrackFx: false, fxReason: 'Host FX disabled' });
     notify(); await nextTick();
     expect(slots().every(slot => slot.attributes('title')!.includes('Host FX disabled'))).toBe(true);
@@ -137,12 +137,13 @@ describe('Classic FX Play component', () => {
     fixture.memory.state.available = false; await nextTick();
     expect(center.get('[data-fx-knob-label="1"]').text()).toBe('');
   });
-  it('shows serious runtime failures instead of normal footer labels', async () => {
+  it('reports serious runtime failures outside the LCD while preserving knob labels', async () => {
     const center = await render();
     fixture.engine.getUiStatus = () => ({ ready: false, engineRunning: true, message: 'Waiting', lastError: 'Native callback failed' });
     notify(); await nextTick();
-    expect(center.get('.fx-play-error').attributes('title')).toBe('Native callback failed');
-    expect(center.find('[data-fx-knob-label]').exists()).toBe(false);
+    expect(center.get('.panel-feedback').attributes('title')).toBe('Native callback failed');
+    expect(center.findAll('[data-fx-knob-label]')).toHaveLength(4);
+    expect(center.get('[data-classic-screen]').text()).not.toContain('Native callback failed');
   });
   it('preserves Native restart/error readback while audio is not ready, but never advertises ACK ON', async () => {
     fixture.engine.getMode = () => 'native';

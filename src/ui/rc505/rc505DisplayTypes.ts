@@ -49,15 +49,15 @@ export const RC505_LOOP_ROOT_ITEMS: readonly Rc505DisplayRootItem[] = [
 ];
 
 export const RC505_MENU_ROOT_ITEMS: readonly Rc505DisplayRootItem[] = [
-  { id: 'input', label: 'INPUT', reason: 'Input routing settings are not exposed by the current audio controller.' },
+  { id: 'input', label: 'INPUT', target: 'menu' },
   { id: 'output', label: 'OUTPUT', target: 'menu' },
   { id: 'mixer', label: 'MIXER', target: 'mixer' },
   { id: 'ctl-func', label: 'CTL FUNC', target: 'menu' },
   { id: 'assign', label: 'ASSIGN', reason: 'Assign settings are not exposed by the current audio controller.' },
-  { id: 'usb', label: 'USB', reason: 'USB settings are not exposed by the current audio controller.' },
+  { id: 'usb', label: 'USB', target: 'menu' },
   { id: 'midi', label: 'MIDI', reason: 'MIDI settings are not exposed by the current audio controller.' },
   { id: 'setup', label: 'SETUP', target: 'menu' },
-  { id: 'factory-reset', label: 'FACTORY RESET', reason: 'Factory reset is not implemented in this build.' },
+  { id: 'factory-reset', label: 'FACTORY RESET', target: 'menu' },
 ];
 
 // Owner eng04/chs04 p13 explicitly pictures LOOP as 3 + 4. MENU p17
