@@ -25,13 +25,13 @@ test('real Browser Memory stages FX and jointly acknowledged gates before replac
     engine.setFxType('input', 0, 'FILTER'); engine.setFxNamedParameters('input', 0, { frequency: 0.4, resonance: 0.2 }); engine.setFxActive('input', 0, true);
     engine.setTrackFxType(2, 0, 'DSP LPF'); engine.setTrackFxNamedParameters(2, 0, { cutoffHz: 700, q: 0.8, mix: 0.75 }); engine.setTrackFxActive(2, 0, true);
     const deadline = performance.now() + 12000;
-    while (!runtime.canSwitch().allowed) {
-      if (performance.now() > deadline) throw new Error(runtime.canSwitch().reason);
+    while (!runtime.canSwitch().allowed || !engine.getTrackFxApply(1)[0].available) {
+      if (performance.now() > deadline) throw new Error(runtime.canSwitch().reason || engine.getTrackFxApply(1)[0].error);
       await new Promise((resolve) => setTimeout(resolve, 10));
     }
     await engine.setTrackFxApply(1, false);
     const document = await runtime.capture();
-    const savedFx = JSON.stringify(engine.captureMemoryConfiguration().fx);
+    const savedFx = structuredClone(engine.captureMemoryConfiguration().fx);
     await engine.setTrackFxApply(1, true);
     seed(0.7); engine.tracks[0].track.playLevel = 18;
     const before = runtime.revision();
@@ -49,7 +49,7 @@ test('real Browser Memory stages FX and jointly acknowledged gates before replac
     privateUi.selectTarget(2);
     const hydratedUi = { sharedType: sharedUi.slots.value[0].type, sharedActive: sharedUi.slots.value[0].active,
       privateType: privateUi.slots.value[0].type, privateCutoff: privateUi.slots.value[0].namedParameters.cutoffHz };
-    const fxEqual = JSON.stringify(engine.captureMemoryConfiguration().fx) === savedFx;
+    const recalledFx = structuredClone(engine.captureMemoryConfiguration().fx);
     sharedUi.slots.value[0].namedParametersByType.FILTER.frequency = 0.55;
     await new Promise((resolve) => setTimeout(resolve, 20));
     const afterParameterEdit = engine.captureMemoryConfiguration();
@@ -59,7 +59,7 @@ test('real Browser Memory stages FX and jointly acknowledged gates before replac
       pcm: tracks.map((track: any) => track.getProjectPcmSnapshot().channelData[0][0]),
       level: tracks[0].track.playLevel,
       gate: engine.getTrackFxApply(1)[0],
-      fxEqual, hydrationDidNotWrite, hydratedUi,
+      savedFx, recalledFx, hydrationDidNotWrite, hydratedUi,
       editedParameters: afterParameterEdit.fx.input[0].parameters,
       privateCutoffAfterEdit: afterParameterEdit.fx.privateTracks[1][0].parameters.cutoffHz,
       noOldUndo: tracks.every((track: any) => !track.canUndo && !track.canRedo),
@@ -71,7 +71,7 @@ test('real Browser Memory stages FX and jointly acknowledged gates before replac
   expect(result.pcm).toEqual([0.1, 0.2, 0.3, 0.4, 0.5].map(Math.fround));
   expect(result.level).toBe(73); expect(result.gate.applied).toBe(false);
   expect(result.gate.inputAppliedRevision).toBe(result.gate.trackAppliedRevision);
-  expect(result.gate.pending).toBe(false); expect(result.fxEqual).toBe(true); expect(result.noOldUndo).toBe(true);
+  expect(result.gate.pending).toBe(false); expect(result.recalledFx).toEqual(result.savedFx); expect(result.noOldUndo).toBe(true);
   expect(result.hydrationDidNotWrite).toBe(true);
   expect(result.hydratedUi).toEqual({ sharedType: 'FILTER', sharedActive: true, privateType: 'DSP LPF', privateCutoff: 700 });
   expect(result.editedParameters).toMatchObject({ frequency: 0.55, resonance: 0.2 });
