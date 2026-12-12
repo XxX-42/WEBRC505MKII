@@ -31,3 +31,17 @@ describe('Rc505LcdProjection', () => {
     expect(() => p.writeRgba(new Uint8Array(2), target, off, on)).toThrow(RangeError)
   })
 })
+
+it.each([1, 2, 4, 8, 16])('preserves inverse foreground at the same phase for %ix', scale => {
+  const width = 32 * scale, height = 18 * scale
+  const projection = new Rc505LcdProjection(width, height, 47, 26, .22)
+  const normal = new Uint8Array(width * height).map((_, i) => Number((i % 7) < 2))
+  const inverted = normal.map(v => 1 - v)
+  const a = new Uint8ClampedArray(47 * 26 * 4), b = a.slice()
+  projection.writeRgba(normal, a, off, on)
+  projection.writeRgba(inverted, b, on, off, [[0, 0, width, height]])
+  expect(b).toEqual(a)
+  expect(inverted.every((v, index) => v === 1 - normal[index]!)).toBe(true)
+  projection.writeRgba(normal, b, off, on)
+  expect(b).toEqual(a)
+})

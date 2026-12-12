@@ -11,7 +11,7 @@
   >
     <header class="face-branding" aria-label="BOSS RC-505mkII">
       <div class="connection-legends" aria-hidden="true">
-        <span v-for="[label, x] in portLegends" :key="label" class="port-legend" :style="{ left: x + 'px' }">{{ label }}</span>
+        <span v-for="[label, x] in portLegends" :key="label" class="port-legend" :data-port="label" :style="{ left: x + 'px' }">{{ label }}</span>
         <span v-for="group in portGroups" :key="group.label" class="port-group" :style="{ left: group.x + 'px', width: group.width + 'px' }">{{ group.label }}</span>
       </div>
       <div class="boss-mark">BOSS</div>
@@ -306,7 +306,11 @@ function setTrackFxParameter(group: string, key: string, value: number): void {
 .menu-action small { color: #d0d6df; font-size: 14px; line-height: 1.45; }
 .menu-action > span:last-child { color: #75caff; font-size: 25px; }
 
-.rc505-face :deep(.screen-shell) { top: 28px; left: 295px; width: 268px; height: 125px; padding: 8px 32px; }
+.rc505-face :deep(.screen-shell) { top: 25px; left: 296px; width: 268px; height: 123px; padding: 11px 36px 10px; }
+.rc505-face :deep(.screen-shell)::before {
+  content: ''; position: absolute; left: 30px; top: 4px; width: 203px; height: 109px;
+  background: #171a37; box-shadow: inset 1px 2px 3px #0c0d1e; pointer-events: none;
+}
 /* High-confidence physical silhouettes from the complete frontal photograph. */
 .face-upper::after { height: 9px; border-top: 1px solid #d0d1d6; background: linear-gradient(#bebfc8,#8c8e98); box-shadow: 0 1px 2px #090a0d; }
 .rc505-face :deep(.fx-slot-button) { width: 48px !important; min-width: 48px !important; height: 48px !important; transform: translate(-6px,-6px); }
@@ -329,13 +333,16 @@ function setTrackFxParameter(group: string, key: string, value: number): void {
 /* Static front-panel printing: engineering approximation, not an official logo asset. */
 .face-branding { position: relative; z-index: 3; pointer-events: none; background: #202126; border-bottom: 0; }
 .connection-legends { position: absolute; inset: 0; pointer-events: none; color: #d6d7dc; font: bold 8.5px/10px Arial, sans-serif; white-space: nowrap; }
-.port-legend { position: absolute; top: 22px; transform: translateX(-50%); }
+.port-legend { position: absolute; top: 21px; transform: translateX(-50%); }
+.port-legend[data-port*="INST"] { transform: translateX(-50%) scaleX(1.23); }
+.port-legend:is([data-port="MAIN"], [data-port^="SUB"], [data-port="PHONES"]) { letter-spacing: .45px; }
+.port-legend[data-port="CTL/EXP"] { letter-spacing: .7px; }
 .port-group { position: absolute; top: 29px; display: flex; align-items: center; gap: 3px; }
 .port-group::before, .port-group::after { content: ''; flex: 1; height: 1px; background: currentColor; }
 .face-branding::after { content: ''; position: absolute; left: 140px; right: 141px; top: 43px; height: 22px; z-index: 1; background: #df2635; clip-path: polygon(0 0,100% 0,100% 9%,73% 9%,69% 100%,31% 100%,27% 9%,0 9%); pointer-events: none; }
 .boss-mark { position: absolute; z-index: 6; top: 54px; left: 225px; display: flex; align-items: center; gap: 5px; color: #d4d7df; font: 900 28px/1 Arial,sans-serif; letter-spacing: -.07em; text-shadow: 0 1px #08090b; pointer-events: none; }
 .boss-mark::before { content: ''; width: 20px; height: 22px; border: 2px solid #c7cbd4; background: linear-gradient(90deg,transparent 40%,#c7cbd4 41% 51%,transparent 52%),linear-gradient(0deg,transparent 45%,#c7cbd4 46% 55%,transparent 56%); box-shadow: inset 0 0 0 3px #24252a; }
-.model-mark { position: absolute; z-index: 2; left: 50%; top: 46px; text-transform: none; transform: translateX(-50%) scaleX(1.34); gap: 7px; white-space: nowrap; line-height: 17px; }
+.model-mark { position: absolute; z-index: 2; left: 50%; top: 44px; text-transform: none; transform: translateX(-50%) scaleX(1.38); gap: 7px; white-space: nowrap; line-height: 17px; }
 .model-name,.model-subtitle { color: #17191d; font-family: Arial,sans-serif; font-weight: 900; font-size: 17px; letter-spacing: .015em; text-shadow: none; }
 
 </style>

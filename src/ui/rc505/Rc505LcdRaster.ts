@@ -2,6 +2,7 @@ export const RC505_LCD_WIDTH = 128
 export const RC505_LCD_HEIGHT = 64
 
 export type LcdPixel = 0 | 1
+export type LcdInversion = readonly [left: number, top: number, right: number, bottom: number]
 export type LcdPoint = readonly [number, number]
 export type LcdRgb = readonly [number, number, number]
 
@@ -15,6 +16,7 @@ const pack = (rgb: LcdRgb): number => littleEndian
 export class Rc505LcdRaster {
   readonly width: number
   readonly height: number
+  readonly inversions: LcdInversion[] = []
   readonly pixels: Uint8Array
   private rgbaTarget?: Uint8ClampedArray
   private rgbaWords?: Uint32Array
@@ -36,6 +38,7 @@ export class Rc505LcdRaster {
 
   clear(value: LcdPixel = 0): void {
     this.check(value)
+    this.inversions.length = 0
     this.pixels.fill(value)
     this.directRgba?.fill(this.directPalette[value])
   }

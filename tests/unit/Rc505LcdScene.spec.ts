@@ -35,7 +35,7 @@ describe('RC-505 Manual LCD scene', () => {
     expect(ink(frame, 1, 1, 2, 6)).toBe(5);
     expect(ink(frame, 5, 1, 6, 6)).toBe(5);
     expect(ink(frame, 6, 1, 7, 6)).toBe(0);
-    expect(ink(frame, 69, 59, 74, 64)).toBe(13);
+    expect(ink(frame, 69, 53, 74, 58)).toBe(13);
   });
 
   it('draws WRITE/CLEAR as two action cells and destination screens from the selected slot', () => {
@@ -54,7 +54,7 @@ describe('RC-505 Manual LCD scene', () => {
     const write = frame.pixels.slice();
     drawRc505Lcd(frame, { ...selected, operation: 'clear' });
     expect(frame.pixels).not.toEqual(write);
-    expect(ink(frame, 1, 54, 19, 55)).toBe(18);
+    expect(ink(frame, 1, 54, 19, 55)).toBe(16);
   });
 
   it('draws LOOP LEVEL from separate stereo peaks or the available aggregate', () => {

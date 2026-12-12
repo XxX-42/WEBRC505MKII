@@ -739,7 +739,7 @@ export function useDeviceScreenEditor(options: DeviceScreenEditorOptions = {}) {
         disabled: true, shortValue: '--', reason: 'The current runtime has no confirmed per-slot INSERT routing.',
       })];
     const extension = base.filter(field => field !== selectEffect && field.key !== 'active');
-    if (!slot.type || slot.type === 'NONE') return [settings, [effectField], ...chunks(extension)];
+    if (!slot.type || slot.type === 'NONE') return [settings, [effectField], ...chunks(extension).filter(page => page.length)];
     const named = isNative
       ? nativeCatalogParameterFields(location, slot, slotIndex,
           parameters => location === 'input'
@@ -774,7 +774,7 @@ export function useDeviceScreenEditor(options: DeviceScreenEditorOptions = {}) {
         { disabled: true, shortValue: '--', reason: 'The current audio runtime and FX slot do not expose this official parameter.' });
     })) : [[effectField]];
     const nativeExtensions = isNative && legacy.length === 0 ? named.filter(field => !field.key.includes('-official_')) : [];
-    return [settings, ...pages, ...chunks(extension), ...chunks([...legacy, ...nativeExtensions])];
+    return [settings, ...pages, ...chunks(extension), ...chunks([...legacy, ...nativeExtensions])].filter(page => page.length);
   }
 
   function inputFxFields(): DeviceScreenField[][] {
@@ -1172,6 +1172,7 @@ export function useDeviceScreenEditor(options: DeviceScreenEditorOptions = {}) {
           disabled: true, reason: 'The current audio runtime does not expose this RC-505 track control.',
         });
       switch (id) {
+        case 'level': return { ...field, shortLabel: 'PLAY\nLEVEL' };
         case 'start-mode':
         case 'stop-mode':
           return readback === 'IMMEDIATE' ? { ...field, shortValue: 'IMME-\nDIATE' } : field;
@@ -1651,6 +1652,25 @@ export function useDeviceScreenEditor(options: DeviceScreenEditorOptions = {}) {
   const pages = computed(() => {
     statusRevision.value;
     const classicView = classic ? useDevicePanel().classicState.value.view : null;
+    // Hardware-only pages are navigable, but cannot mutate USB, power or reset state.
+    const readOnlySetting = (key: string, label: string) => makeActionField(key, label, () => false, {
+      disabled: true, shortLabel: label, shortValue: '--', reason: 'No physical device provider. This setting is unavailable.',
+    });
+    if (classicView?.kind === 'editor' && classicView.target === 'menu') {
+      switch (classicView.category) {
+        case 'input': return [[
+          makeActionField('input-tools', 'SETUP', () => {
+            useDevicePanel().classicDispatch({ type: 'OPEN_EDITOR', target: 'menu', category: 'input-setup' });
+          }, { previewEditable: true }),
+          readOnlySetting('input-eq', 'EQ'), readOnlySetting('input-dynamics', 'DYNA-\nMICS'),
+        ]];
+        case 'input-setup': return [[readOnlySetting('phantom-1', 'MIC1'), readOnlySetting('phantom-2', 'MIC2'),
+          readOnlySetting('gain-inst1', 'GAIN\nINST1'), readOnlySetting('gain-inst2', 'GAIN\nINST2')]];
+        case 'usb': return [[readOnlySetting('usb-storage', 'STORAGE'), readOnlySetting('usb-mode', 'MODE'),
+          readOnlySetting('usb-routing', 'ROUTING'), readOnlySetting('usb-input', 'INPUT\nLEVEL')]];
+        case 'factory-reset': return [[readOnlySetting('reset-unavailable', 'MEMORY+SYSTEM')]];
+      }
+    }
     if (classicView?.kind === 'editor' && classicView.target === 'menu' && classicView.category.startsWith('ctl-func')) {
       const unavailable = (key: string, label: string) => makeActionField(key, label, () => false, {
         disabled: true, reason: 'The current runtime does not support this setting.', shortValue: '--',
@@ -1694,15 +1714,16 @@ export function useDeviceScreenEditor(options: DeviceScreenEditorOptions = {}) {
         }, { previewEditable: options.loopStatusColors !== undefined },
       );
       const firstColorPage = ['rec', 'play', 'dub', 'stop'] as const;
-      return [[makeEnumField('loop-indicator-mode', 'LOOP INDICATOR', modes.indexOf(loopIndicator.mode.value),
+      return [[readOnlySetting('contrast', 'CON-\nTRAST'), readOnlySetting('display-mode', 'DISPLAY\nMODE'),
+        makeEnumField('loop-indicator-mode', 'LOOP INDICATOR', modes.indexOf(loopIndicator.mode.value),
         fieldOptions(modes), (index) => loopIndicator.setMode(modes[index] ?? 'STATUS'), {
-          previewEditable: options.loopIndicator !== undefined,
+          shortLabel: 'INDI-\nCATOR', previewEditable: options.loopIndicator !== undefined,
+          shortValue: loopIndicator.mode.value === 'LOOP_POSITION' ? 'LOOP\nPOS' : loopIndicator.mode.value,
           format: () => loopIndicator.mode.value,
-          reason: 'LEVEL uses the current runtime track meter; unavailable providers stay unavailable. LOOP POSITION/LEVEL ring drawings are engineering approximations, not hardware-verified LED mappings.',
-        }), makeActionField('loop-indicator-visual-limit', 'RING MAPPING', () => {}, {
-          disabled: true, reason: 'The official guide names the modes but does not give a numeric LED segment mapping; physical LED behavior has not been observed.',
-          format: () => 'APPROX · NOT HARDWARE-VERIFIED',
-        })], firstColorPage.map(colorField), [colorField('blank')]];
+          reason: 'APPROX · NOT HARDWARE-VERIFIED. LEVEL uses the current runtime track meter; unavailable providers stay unavailable. LOOP POSITION/LEVEL ring drawings are engineering approximations, not hardware-verified LED mappings.',
+         }), readOnlySetting('fx-knob-mode', 'FX KNOB\nMODE')],
+        [readOnlySetting('auto-off', 'AUTO\nOFF'), readOnlySetting('memory-min', 'MIN'), readOnlySetting('memory-max', 'MAX')],
+        firstColorPage.map(colorField), [colorField('blank')]];
     }
     if (classicView?.kind === 'editor' && classicView.target === 'memory') {
       if (classicView.category === 'name') {
@@ -1760,10 +1781,11 @@ export function useDeviceScreenEditor(options: DeviceScreenEditorOptions = {}) {
       return chunks([
         makeEnumField('rec-action', 'REC ACTION', settings?.recAction === 'REC->DUB' ? 0 : 1,
           fieldOptions(['REC→DUB', 'REC→PLAY']), value => engine.setRecordPlaySettings({ recAction: value === 0 ? 'REC->DUB' : 'REC->PLAY' }),
-          { disabled: !settings?.available, reason: settings?.reason || 'Record behavior is unavailable.' }),
+          { shortValue: settings?.available ? (settings.recAction === 'REC->DUB' ? 'REC->\nDUB' : 'REC->\nPLAY') : '--',
+            disabled: !settings?.available, reason: settings?.reason || 'Record behavior is unavailable.' }),
         makeEnumField('record-quantize', 'QUANTIZE', settings?.quantize === 'OFF' ? 0 : 1,
           fieldOptions(['OFF', 'MEASURE']), value => engine.setRecordPlaySettings({ quantize: value === 0 ? 'OFF' : 'MEASURE' }),
-          { disabled: !quantizeAvailable || nativeLoopSyncActive,
+          { shortLabel: 'QUAN-\nTIZE', disabled: !quantizeAvailable || nativeLoopSyncActive,
             reason: nativeLoopSyncActive ? 'Disable LOOP SYNC on all tracks before setting REC QUANTIZE OFF.'
               : quantizeAvailable ? '' : settings?.reason || 'Recording quantization is unavailable.' }),
         ...(engine.getBrowserAutoRecSettings() ? (() => {
@@ -1777,7 +1799,7 @@ export function useDeviceScreenEditor(options: DeviceScreenEditorOptions = {}) {
             makeNumberField('auto-rec-sens', 'SENS', autoRec.sensitivity, sensitivity => engine.setBrowserAutoRecSettings({ ...autoRec, sensitivity: Math.round(sensitivity) }),
               { min: 1, max: 100, step: 1, disabled: nativeSettingsPending, reason: nativeSettingsPending ? 'Native AUTO REC is waiting for callback acknowledgement.' : approximation }),
           ];
-        })() : [makeActionField('auto-rec', 'AUTO REC', () => {}, { disabled: true, reason: 'AUTO REC needs a supported runtime and confirmed settings readback.' })]),
+        })() : [readOnlySetting('auto-rec-sw', 'AUTO REC SW'), readOnlySetting('auto-rec-sens', 'SENS')]),
         ...(bounce ? [
           makeBooleanField('bounce-sw', 'BOUNCE SW', bounce.bounceSw, (enabled) => {
             const current = engine.getBrowserBounceSettings() ?? engine.getNativeBounceSettings();
@@ -1824,7 +1846,7 @@ export function useDeviceScreenEditor(options: DeviceScreenEditorOptions = {}) {
     const view = classic ? useDevicePanel().classicState.value.view : null;
     if (view?.kind === 'editor' && view.target === 'memory') return view.category.toUpperCase();
     if (view?.kind === 'editor' && view.target === 'menu' && view.category === 'setup') {
-      return view.pageIndex > 0 ? 'LOOP STATUS COLOR' : 'SETUP · LOOP INDICATOR';
+      return view.pageIndex >= 2 ? 'LOOP STATUS COLOR' : 'SETUP';
     }
     if (view?.kind === 'editor' && view.target === 'menu' && view.category.startsWith('output')) return view.category === 'output' ? 'OUTPUT' : view.category === 'output-routing' ? 'OUTPUT / ROUTING' : 'ROUTING / INPUT/RHYTHM';
     const titles: Record<DevicePanelPage, string> = {
@@ -1841,7 +1863,8 @@ export function useDeviceScreenEditor(options: DeviceScreenEditorOptions = {}) {
     const classicView = classic ? useDevicePanel().classicState.value.view : null;
     if (classicView?.kind === 'editor' && classicView.target === 'memory' && classicView.category === 'name') return `NAME: ${semanticMemory.state.name || '(EMPTY)'} · CHARACTER SET APPROXIMATION`;
     if (classicView?.kind === 'editor' && classicView.target === 'menu' && classicView.category === 'setup') {
-      if (classicView.pageIndex > 0) {
+      if (classicView.pageIndex === 1) return '';
+      if (classicView.pageIndex >= 2) {
         const audio = engine.getUiStatus();
         return audio.ready || audio.engineRunning ? 'REC/PLAY KEY' : 'AUDIO OFF · PREVIEW';
       }
@@ -1921,6 +1944,7 @@ export function useDeviceScreenEditor(options: DeviceScreenEditorOptions = {}) {
   return {
     active,
     fields,
+    bounceFields: computed(() => pages.value.flat().filter(field => field.key.startsWith('bounce-'))),
     pageTitle,
     pageIndex,
     pageCount,

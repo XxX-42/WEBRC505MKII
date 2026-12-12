@@ -59,7 +59,7 @@ async function mountNativeControls(initial = nativeRhythmStatus({ patternIndex: 
   const Center = (await import('../../src/components/panel/CenterMainPanel.vue')).default;
   const center = mount(Center, {
     props: {
-      inputFxValue: 0, trackFxValue: 0, inputFxDisabled: true, inputFxReason: 'Input FX unavailable in this test runtime.',
+      preview: false, inputFxValue: 0, trackFxValue: 0, inputFxDisabled: true, inputFxReason: 'Input FX unavailable in this test runtime.',
       trackFxDisabled: true, trackFxReason: 'Track FX unavailable in this test runtime.',
     },
     global: { stubs: { HardwareKnob: true } },
@@ -85,9 +85,10 @@ describe('Classic LCD runtime status priority', () => {
     panel.classicDispatch({ type: 'ENTER' });
     panel.classicDispatch({ type: 'PAGE', direction: 1 });
     panel.classicDispatch({ type: 'PAGE', direction: 1 });
+    panel.classicDispatch({ type: 'PAGE', direction: 1 }); // TRACK 5 has its own page before MAIN.
     await nextTick();
-    const row = center.findAll('.lcd-data-row').find(item => item.text().includes('MAIN'));
-    expect(row).toBeDefined();
+    expect(panel.classicState.value.view).toMatchObject({ kind: 'mixer', pageIndex: 3 });
+    const row = center.get('[data-mixer-channel="MAIN"]');
     expect(row!.text()).toContain(value === 'UNAVAILABLE' ? '--' : value.replace('%', ''));
     expect(row!.attributes('title')).toBe(reason);
     expect(row!.classes().includes('is-disabled')).toBe(disabled);
@@ -95,7 +96,7 @@ describe('Classic LCD runtime status priority', () => {
 
   it('shows pending and unknown runtime status over stale FX feedback and scoped errors, then restores notice', async () => {
     const { center, setUiStatus } = await mountNativeControls();
-    const lcd = () => center.get('.lcd-status');
+    const lcd = () => center.get('.panel-feedback');
     expect(lcd().text()).toBe('FX APPLIED');
     const { useRc505Controls } = await import('../../src/composables/useRc505Controls');
     useRc505Controls().reportError('OLD FX ERROR', 'Old FX error detail', 'input-fx');
@@ -118,7 +119,7 @@ describe('Classic LCD runtime status priority', () => {
 
   it('shows a rejected error even when ready, and permits offline editor feedback', async () => {
     const { center, setUiStatus } = await mountNativeControls();
-    const lcd = () => center.get('.lcd-status');
+    const lcd = () => center.get('.panel-feedback');
     await setUiStatus({ ready: true, engineRunning: true, message: 'READY', lastError: 'BPM change rejected' });
     expect(lcd().attributes('title')).toBe('BPM change rejected');
     expect(lcd().text()).toBe('BPM change rejected');

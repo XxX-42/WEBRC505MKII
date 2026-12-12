@@ -44,11 +44,18 @@ function paint(): void {
   }
   if (measure) {
     measure = false;
+    // Snap the outside edges once in device pixels, including fractional faceplate FIT.
+    // Always measure the unsnapped canvas so zoom changes cannot accumulate offsets.
+    target.style.transform = '';
     const rect = target.getBoundingClientRect();
     if (!rect.width || !rect.height) return;
     const dpr = window.devicePixelRatio || 1;
     const width = Math.max(1, Math.round(rect.width * dpr));
     const height = Math.max(1, Math.round(rect.height * dpr));
+    const dx = (Math.round(rect.left * dpr) / dpr - rect.left) * target.offsetWidth / rect.width;
+    const dy = (Math.round(rect.top * dpr) / dpr - rect.top) * target.offsetHeight / rect.height;
+    target.style.transform = 'translate(' + dx + 'px,' + dy + 'px) scale('
+      + width / (rect.width * dpr) + ',' + height / (rect.height * dpr) + ')';
     if (image?.width !== width || image?.height !== height) {
       target.width = width;
       target.height = height;
@@ -67,7 +74,7 @@ function paint(): void {
     lastSignature = signature;
   } else if (!recreateProjection) return;
 
-  projection.writeRgba(raster.pixels, image.data, off, on);
+  projection.writeRgba(raster.pixels, image.data, off, on, raster.inversions);
   context.putImageData(image, 0, 0);
   target.dataset.renderWidth = String(raster.width);
   target.dataset.renderHeight = String(raster.height);
@@ -113,6 +120,7 @@ onBeforeUnmount(() => {
   display: block;
   width: 100%;
   height: 100%;
+  transform-origin: 0 0;
   image-rendering: pixelated;
   pointer-events: none;
 }
