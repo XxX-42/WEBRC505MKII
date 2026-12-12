@@ -1,14 +1,22 @@
 import { expect, test } from '@playwright/test';
-import { openClassicFxEditor, selectLcdEnum, startBrowserAudio } from './uiHelpers';
+import { openClassicFxEditor, startBrowserAudio } from './uiHelpers';
 
 test('legacy FLANGER knob works without installing official defaults; Memory lock keeps material stable', async ({ page }) => {
+  // Selecting a *new* FLANGER on Classic opts in to E.LEVEL. Load an
+  // actual legacy slot instead, with only its original amount.
+  await page.addInitScript(() => localStorage.setItem('webrc505_top_panel', JSON.stringify({
+    inputSlots: ['A', 'B', 'C', 'D'].map(id => ({
+      id, type: id === 'A' ? 'FLANGER' : 'LPF', active: false, value: 35,
+    })),
+  })));
   await page.goto('/?audio=browser&ui=classic');
   await startBrowserAudio(page);
   await openClassicFxEditor(page, 'input');
-  await selectLcdEnum(page, 'type', 'FLANGER');
+  await expect(page.getByTestId('lcd-field-type')).toHaveAttribute('aria-valuetext', /FLANGER/);
   const knob = page.getByRole('slider', { name: 'INPUT FX selected effect value', exact: true });
   await expect(knob).toHaveAttribute('aria-disabled', 'false');
   const before = Number(await knob.getAttribute('aria-valuenow'));
+  expect(before).toBe(35);
   await knob.focus(); await page.keyboard.press('ArrowUp');
   await expect(knob).toHaveAttribute('aria-valuenow', String(before + 1));
   const named = await page.evaluate(async () => {
@@ -19,17 +27,21 @@ test('legacy FLANGER knob works without installing official defaults; Memory loc
   // Observe a real Memory load in this isolated Browser context only.
   await page.locator('[data-panel-control="exit"]').click();
   const changes = await page.evaluate(async () => {
-    const { useRc505Memory } = await import('/src/composables/useRc505Memory.ts');
+    const url = performance.getEntriesByType('resource').find(entry =>
+      new URL(entry.name).pathname === '/src/composables/useRc505Memory.ts')?.name;
+    if (!url) throw Error('Missing mounted Memory module');
+    const { useRc505Memory } = await import(url);
     const face = document.querySelector('.rc505-face')!;
     const samples: string[] = [];
     const sample = () => {
-      const button = face.querySelector('.hardware-button.appearance-classic.is-disabled');
+      // The busy state locks interaction but intentionally omits is-disabled.
+      const button = face.querySelector('[data-testid="input-fx-slot-a"]:disabled');
       if (button) samples.push(getComputedStyle(button).opacity + ':' + getComputedStyle(button).filter);
     };
     const observer = new MutationObserver(sample);
     observer.observe(face, { subtree: true, attributes: true, attributeFilter: ['class', 'disabled'] });
     sample();
-    try { await useRc505Memory().load(1); } catch { /* empty slot still exercises lock cleanup */ }
+    await useRc505Memory().load(2);
     await new Promise(resolve => setTimeout(resolve, 50)); observer.disconnect();
     return samples;
   });

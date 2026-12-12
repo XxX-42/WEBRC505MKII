@@ -1,15 +1,12 @@
 import { expect, test } from '@playwright/test';
-import { startBrowserAudio } from './uiHelpers';
+import { startJsCapture } from './jsCaptureFixture';
 
 test('repeated closed-context recovery preserves authored gain before explicit output resume', async ({ page }) => {
-  await page.goto('/?audio=browser&ui=classic');
-  await startBrowserAudio(page);
+  await startJsCapture(page);
   const original = await page.evaluate(async () => {
-    const load = new Function('path', 'return import(path)') as (path: string) => Promise<any>;
-    const { AudioEngine } = await load('/src/audio/AudioEngine.ts');
-    const { TrackAudio } = await load('/src/audio/TrackAudio.ts');
-    const facade = AudioEngine.getInstance();
-    const context = facade.tracks[0].engine.context as AudioContext;
+    const { engine: facade, TrackAudio } = window.__rc505JsCapture;
+    const tracks = facade.tracks as any[];
+    const context = tracks[0].engine.context as AudioContext;
     // Seed distinct current and history PCM on all five tracks.
     for (const value of [0.125, 0.25]) {
       const buffers = facade.tracks.map((_: unknown, index: number) => {
@@ -17,14 +14,14 @@ test('repeated closed-context recovery preserves authored gain before explicit o
         buffer.getChannelData(0).fill(value + index / 32);
         return buffer;
       });
-      const result = TrackAudio.restoreProjectBuffersAtomically(facade.tracks, buffers);
+      const result = TrackAudio.restoreProjectBuffersAtomically(tracks, buffers);
       if (!result.ok) throw new Error(result.reason);
     }
     facade.setOutputLevel(37);
     await new Promise((resolve) => setTimeout(resolve, 100));
     (window as any).__repeatedRecoveryFacade = facade;
     (window as any).__repeatedRecoveryState = () => {
-      const browser = facade.tracks[0].engine;
+      const browser = (facade.tracks[0] as any).engine;
       return {
         level: facade.getOutputLevel(), gain: browser.masterGainNode.gain.value,
         context: browser.context.state, monitorGain: browser.monitorGainNode.gain.value,

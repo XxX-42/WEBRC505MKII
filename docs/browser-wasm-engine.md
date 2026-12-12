@@ -12,6 +12,7 @@ Install Emscripten 4.0.23 into .tools/emsdk, then run from this directory:
     npm ci
     pwsh -File scripts/build-browser-wasm.ps1 -BuildPreview
     node scripts/test-browser-wasm-engine.mjs
+    node scripts/test-browser-rc505-transport.mjs
     node scripts/test-browser-wasm-pitch.mjs
     pwsh -File scripts/start-browser-wasm-preview.ps1
     node scripts/test-browser-wasm-panel.mjs
@@ -26,6 +27,16 @@ pinned SDK. Supply -Ninja when Ninja is installed outside PATH.
 The preview uses port 5192. The -BuildPreview build selects WASM for Browser
 DSP and transport by default. The URL flags dsp=legacy and transport=legacy
 independently select the existing providers for comparison.
+
+For ordinary Vite builds the shared engine is selected when all four generated
+assets (rack.mjs, rack.wasm, pitch.wasm and dsp.wasm) exist in public/worklets.
+Build these together before starting Vite. A source-only checkout falls back
+to the legacy engine. Set VITE_BROWSER_WASM_DEFAULT=0 to opt out. A JS-only
+run does not validate C++ track scheduling. The production smoke script
+scripts/test-rc505-track-panel.mjs requires a matching dist build and
+NATIVE_BRIDGE_SIMULATION_EXECUTABLE. It checks that the browser has really
+loaded the C++ rack and routes Native requests to a throwaway simulation on
+18819. It must never be pointed at a hardware host.
 
 ## Isolated Native preview
 

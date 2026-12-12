@@ -1,16 +1,12 @@
 import { expect, test } from '@playwright/test';
-import { startBrowserAudio } from './uiHelpers';
+import { startJsCapture } from './jsCaptureFixture';
 
 test('a suspended AudioContext cannot leave a shared recording stuck busy or corrupt a resumed take', async ({ page }) => {
-  await page.goto('/?audio=browser');
-  await startBrowserAudio(page);
+  await startJsCapture(page);
 
   const result = await page.evaluate(async () => {
-    const loadModule = (specifier: string) =>
-      (new Function('specifier', 'return import(specifier)') as (value: string) => Promise<any>)(specifier);
-    const { AudioEngine } = await loadModule('/src/audio/AudioEngine.ts');
-    const engine = AudioEngine.getInstance();
-    const browser = (engine as any).browser;
+    const { engine } = window.__rc505JsCapture;
+    const browser = (engine as any).browserEngine;
     const context = browser.context as AudioContext;
     const track = engine.tracks[0] as any;
     const source = context.createOscillator();
@@ -212,15 +208,11 @@ test('a suspended AudioContext cannot leave a shared recording stuck busy or cor
 });
 
 test('a shared capture receives its exact stop ACK while running and keeps the committed take after suspension', async ({ page }) => {
-  await page.goto('/?audio=browser');
-  await startBrowserAudio(page);
+  await startJsCapture(page);
 
   const result = await page.evaluate(async () => {
-    const loadModule = (specifier: string) =>
-      (new Function('specifier', 'return import(specifier)') as (value: string) => Promise<any>)(specifier);
-    const { AudioEngine } = await loadModule('/src/audio/AudioEngine.ts');
-    const engine = AudioEngine.getInstance();
-    const browser = (engine as any).browser;
+    const { engine } = window.__rc505JsCapture;
+    const browser = (engine as any).browserEngine;
     const context = browser.context as AudioContext;
     const track = engine.tracks[0] as any;
     const node = browser.inputCaptureNode as AudioWorkletNode;

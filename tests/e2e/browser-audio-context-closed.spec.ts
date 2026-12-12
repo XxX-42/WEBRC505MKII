@@ -1,6 +1,7 @@
+import { startJsCapture } from './jsCaptureFixture';
 import fs from 'node:fs/promises';
 import { expect, test, type Page } from '@playwright/test';
-import { activateEnhancedAction, findEnhancedControl, openEnhancedTools, startBrowserAudio } from './uiHelpers';
+import { activateEnhancedAction, findEnhancedControl, openEnhancedTools } from './uiHelpers';
 
 test.beforeEach(async ({ page }) => {
   await page.addInitScript(() => {
@@ -36,17 +37,13 @@ test.afterEach(async ({ page }) => {
 });
 
 async function prepareClosedContext(page: Page) {
-  await page.goto('/?audio=browser&ui=classic');
-  await startBrowserAudio(page);
+  await startJsCapture(page);
 
   const result = await page.evaluate(async () => {
     const loadModule = (specifier: string) =>
       (new Function('specifier', 'return import(specifier)') as (value: string) => Promise<any>)(specifier);
-    const [{ AudioEngine }, { TrackAudio }] = await Promise.all([
-      loadModule('/src/audio/AudioEngine.ts'),
-      loadModule('/src/audio/TrackAudio.ts'),
-    ]);
-    const engine = AudioEngine.getInstance();
+    const { TrackAudio } = window.__rc505JsCapture;
+    const engine = window.__rc505JsCapture.engine;
     // Give the recovery path a non-default authored output level. Preparation
     // must remain muted, then restore this value only after explicit resume.
     engine.setOutputLevel(37);
@@ -172,13 +169,13 @@ async function prepareClosedContext(page: Page) {
     }));
     const beforeHistory = tracks.map((track, index) => engine.getTrackHistoryStatus(index + 1));
     const beforeTransport = {
-      bpm: (await loadModule('/src/core/Transport.ts')).Transport.getInstance().bpm,
-      timeSignature: [...(await loadModule('/src/core/Transport.ts')).Transport.getInstance().timeSignature],
-      state: (await loadModule('/src/core/Transport.ts')).Transport.getInstance().state,
-      masterTrackId: (await loadModule('/src/core/Transport.ts')).Transport.getInstance().masterTrackId,
-      masterLoopLengthSamples: (await loadModule('/src/core/Transport.ts')).Transport.getInstance().masterLoopLengthSamples,
-      measureLength: (await loadModule('/src/core/Transport.ts')).Transport.getInstance().measureLength,
-      projectMutationRevision: (await loadModule('/src/core/Transport.ts')).Transport.getInstance().projectMutationRevision,
+      bpm: window.__rc505JsCapture.transport.bpm,
+      timeSignature: [...window.__rc505JsCapture.transport.timeSignature],
+      state: window.__rc505JsCapture.transport.state,
+      masterTrackId: window.__rc505JsCapture.transport.masterTrackId,
+      masterLoopLengthSamples: window.__rc505JsCapture.transport.masterLoopLengthSamples,
+      measureLength: window.__rc505JsCapture.transport.measureLength,
+      projectMutationRevision: window.__rc505JsCapture.transport.projectMutationRevision,
     };
     const mediaStream = (tracks[0]!.engine as any).currentMediaStream as MediaStream | null;
     const inputTracksBefore = mediaStream?.getAudioTracks().map((track) => track.readyState) ?? [];
@@ -235,7 +232,7 @@ async function prepareClosedContext(page: Page) {
     const inputTracksAfter = mediaStream?.getAudioTracks().map((track) => track.readyState) ?? [];
     const afterPcm = await digestTracks();
     const afterHistory = tracks.map((track, index) => engine.getTrackHistoryStatus(index + 1));
-    const transport = (await loadModule('/src/core/Transport.ts')).Transport.getInstance();
+    const transport = window.__rc505JsCapture.transport;
     const afterTransport = {
       bpm: transport.bpm,
       timeSignature: [...transport.timeSignature],
@@ -385,7 +382,7 @@ test('closed Browser AudioContext candidate preserves PCM and rolls back failure
             return Array.from(new Uint8Array(bytes), (value) => value.toString(16).padStart(2, '0')).join('');
           };
           const original = (window as any).__rc505ClosedRecoverySnapshot;
-          const transport = (await loadModule('/src/core/Transport.ts')).Transport.getInstance();
+          const transport = window.__rc505JsCapture.transport;
           const bpmListenersBefore = ((transport as any).listeners.get('bpm-change') ?? []).length;
           let legacySchemaFactoryCalls = 0;
           let legacySchemaError = '';
@@ -638,10 +635,8 @@ test('closed Browser AudioContext candidate preserves PCM and rolls back failure
   const rollbackResult = await page.evaluate(async () => {
     const loadModule = (specifier: string) =>
       (new Function('specifier', 'return import(specifier)') as (value: string) => Promise<any>)(specifier);
-    const [{ buildBrowserRecoveryCandidate }, { AudioEngine }] = await Promise.all([
-      loadModule('/src/audio/BrowserRecoveryCandidate.ts'), loadModule('/src/audio/AudioEngine.ts'),
-    ]);
-    const engine = AudioEngine.getInstance();
+    const { buildBrowserRecoveryCandidate } = await loadModule('/src/audio/BrowserRecoveryCandidate.ts');
+    const engine = window.__rc505JsCapture.engine;
     const sourceSnapshot = (window as any).__rc505ClosedRecoverySnapshot;
     let allocated = 0;
     let failedContext: AudioContext | null = null;
@@ -679,7 +674,7 @@ test('closed Browser AudioContext candidate preserves PCM and rolls back failure
     const archive = await (await loadModule('/src/audio/projectArchive.ts')).decodeProjectArchive(archiveBytes);
     const browserEngine = (engine.tracks[0] as any).engine;
     const afterFailureSnapshot = browserEngine.getRecoverySnapshot();
-    const transport = (await loadModule('/src/core/Transport.ts')).Transport.getInstance();
+    const transport = window.__rc505JsCapture.transport;
     const digestPcm = async (pcm: Float32Array | null) => {
       if (!pcm) return null;
       const bytes = await crypto.subtle.digest('SHA-256', pcm);
@@ -745,10 +740,7 @@ test('closed Browser AudioContext production recovery adopts and resumes safely'
   // this must leave the old closed engine and all exportable PCM/history in
   // place. Then retry without the fault and verify the actual engine swap.
   const failureSetup = await page.evaluate(async () => {
-    const loadModule = (specifier: string) =>
-      (new Function('specifier', 'return import(specifier)') as (value: string) => Promise<any>)(specifier);
-    const { AudioEngine } = await loadModule('/src/audio/AudioEngine.ts');
-    const facade = AudioEngine.getInstance();
+    const facade = window.__rc505JsCapture.engine;
     const oldEngine = (facade.tracks[0] as any).engine;
     if (oldEngine.context.state !== 'closed') throw new Error('Expected the prior Browser context to remain closed before production recovery.');
     const originalNode = window.AudioWorkletNode;
@@ -784,7 +776,7 @@ test('closed Browser AudioContext production recovery adopts and resumes safely'
   const recoveryTimings: Record<string, number> = {};
   let operationStarted = performance.now();
   await page.getByTestId('start-audio').click();
-  await expect(page.getByRole('alert')).toContainText('injected production recovery worklet failure');
+  await expect(page.getByRole('alert').filter({ hasText: 'injected production recovery worklet failure' })).toBeVisible();
   recoveryTimings.failedBuildMs = performance.now() - operationStarted;
   const failedProductionRecovery = await page.evaluate(async () => {
     const probe = (window as any).__rc505RecoveryFailureProbe;
@@ -835,11 +827,7 @@ test('closed Browser AudioContext production recovery adopts and resumes safely'
   await expect(page.getByTestId('recovery-awaiting-resume')).toBeVisible({ timeout: 20_000 });
   recoveryTimings.adoptionMs = performance.now() - operationStarted;
   const adoptedRecovery = await page.evaluate(async () => {
-    const loadModule = (specifier: string) =>
-      (new Function('specifier', 'return import(specifier)') as (value: string) => Promise<any>)(specifier);
-    const { AudioEngine } = await loadModule('/src/audio/AudioEngine.ts');
-    const { Transport } = await loadModule('/src/core/Transport.ts');
-    const facade = AudioEngine.getInstance();
+    const facade = window.__rc505JsCapture.engine;
     const tracks = facade.tracks as any[];
     const browser = tracks[0]!.engine as any;
     const sourceSnapshot = (window as any).__rc505ClosedRecoverySnapshot;
@@ -898,13 +886,13 @@ test('closed Browser AudioContext production recovery adopts and resumes safely'
         limitBytes: tracks[0]!.historyBudgetBytes,
       },
       transport: {
-        bpm: Transport.getInstance().bpm,
-        timeSignature: [...Transport.getInstance().timeSignature],
-        state: Transport.getInstance().state,
-        masterTrackId: Transport.getInstance().masterTrackId,
-        masterLoopLengthSamples: Transport.getInstance().masterLoopLengthSamples,
-        measureLength: Transport.getInstance().measureLength,
-        projectMutationRevision: Transport.getInstance().projectMutationRevision,
+        bpm: window.__rc505JsCapture.transport.bpm,
+        timeSignature: [...window.__rc505JsCapture.transport.timeSignature],
+        state: window.__rc505JsCapture.transport.state,
+        masterTrackId: window.__rc505JsCapture.transport.masterTrackId,
+        masterLoopLengthSamples: window.__rc505JsCapture.transport.masterLoopLengthSamples,
+        measureLength: window.__rc505JsCapture.transport.measureLength,
+        projectMutationRevision: window.__rc505JsCapture.transport.projectMutationRevision,
       },
       oldTracksStillExportable: (window as any).__rc505RecoveryFailureProbe.oldEngine.tracks.length === 5
         && (await facade.exportProjectArchive('adopted-recovery')).byteLength > 0,
@@ -982,7 +970,7 @@ test('closed Browser AudioContext production recovery adopts and resumes safely'
   });
   operationStarted = performance.now();
   await page.getByTestId('start-audio').click();
-  await expect(page.getByRole('alert')).toContainText('injected recovered output worklet setup failure');
+  await expect(page.getByRole('alert').filter({ hasText: 'injected recovered output worklet setup failure' })).toBeVisible();
   recoveryTimings.failedOutputSetupMs = performance.now() - operationStarted;
   await expect(page.getByTestId('recovery-awaiting-resume')).toBeVisible();
   await expect(page.getByTestId('start-audio')).toHaveText('RESUME RECOVERED AUDIO');

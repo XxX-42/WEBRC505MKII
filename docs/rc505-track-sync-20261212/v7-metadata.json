@@ -1,0 +1,30 @@
+{
+  "time": "2026-12-12T13:25:18.708156+08:00",
+  "machine": "Windows-11-10.0.26300-SP0",
+  "processor": "AMD64 Family 25 Model 80 Stepping 0, AuthenticAMD",
+  "cpu": null,
+  "base": "3dde6092e989168132683698210655b93ca6bb2c",
+  "sourceDigestsLiveCurrentBase": [
+    "175a08ca739dc0749cc9867bfbf0ad296345f73212651c46ceb9c4c6d0aba18c",
+    "175a08ca739dc0749cc9867bfbf0ad296345f73212651c46ceb9c4c6d0aba18c",
+    "4bd4750cddaf18c84ce79c7d5997b0dbadadc1c51b29292bd2b3d618b6dad606"
+  ],
+  "currentHead": "3d82f94a282c7396a0bbd269d519bb6bb315aa5b",
+  "hashes": {
+    "base": "dd8956b5ee69c8770ab1d6549c62893ede48fbe9588c3dfe7039b128597b9e48",
+    "current": "7b10ed016e4ff2fe49c615dad37d0ce57e6bb2b61e9f09d56ecc393535e0533f"
+  },
+  "harness": "7054918ae4793dd2a2d6f88801f8a286e4d1c7446b9e61a31c66caf0af60b61d",
+  "compiler": "MSVC x64 CMake Release",
+  "hz": 48000,
+  "channels": 2,
+  "tracks": 5,
+  "callbacksPerReplica": 5000,
+  "scope": "NativeAudioCore::audioCallback wall clock, NO_HARDWARE, controls outside timer, no MIDI driver or FX, no physical XRUN measurement",
+  "systemBusyPct": 36.36,
+  "afterDigestsLiveCurrentBase": [
+    "175a08ca739dc0749cc9867bfbf0ad296345f73212651c46ceb9c4c6d0aba18c",
+    "175a08ca739dc0749cc9867bfbf0ad296345f73212651c46ceb9c4c6d0aba18c",
+    "4bd4750cddaf18c84ce79c7d5997b0dbadadc1c51b29292bd2b3d618b6dad606"
+  ]
+}

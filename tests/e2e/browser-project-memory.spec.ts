@@ -1,5 +1,5 @@
 import { expect, test } from '@playwright/test';
-import { startBrowserAudio } from './uiHelpers';
+import { startJsCapture } from './jsCaptureFixture';
 
 test('Browser project archives preserve stereo PCM and slot loads restore all five tracks atomically', async ({ page }) => {
   await page.addInitScript(() => {
@@ -26,21 +26,17 @@ test('Browser project archives preserve stereo PCM and slot loads restore all fi
     };
   });
 
-  await page.goto('/?audio=browser');
-  await startBrowserAudio(page);
+  await startJsCapture(page);
 
   const result = await page.evaluate(async () => {
     const loadModule = (specifier: string) =>
       (new Function('specifier', 'return import(specifier)') as (value: string) => Promise<any>)(specifier);
-    const [{ AudioEngine }, { TrackAudio }, { ProjectMemory }, archiveModule, memoryStoreModule] = await Promise.all([
-      loadModule('/src/audio/AudioEngine.ts'),
-      loadModule('/src/audio/TrackAudio.ts'),
+    const [{ ProjectMemory }, archiveModule, memoryStoreModule] = await Promise.all([
       loadModule('/src/audio/projectMemory.ts'),
       loadModule('/src/audio/projectArchive.ts'),
       loadModule('/src/audio/projectMemoryStore.ts'),
     ]);
-    const root = document.querySelector('.app-root') as (HTMLElement & { __vueParentComponent?: any }) | null;
-    const engine = root?.__vueParentComponent?.setupState?.engine ?? AudioEngine.getInstance();
+    const { engine, TrackAudio } = window.__rc505JsCapture;
     const tracks = engine.tracks as any[];
     if (engine.getMode() !== 'browser' || tracks.length !== 5) {
       throw new Error(`Expected five Browser tracks; got mode=${engine.getMode()} tracks=${tracks.length}`);
@@ -120,8 +116,7 @@ test('Browser project archives preserve stereo PCM and slot loads restore all fi
         await new Promise((resolve) => window.setTimeout(resolve, 10));
       }
       if (!engine.setTrackFxActive(1, 0, true)) throw new Error('Could not activate the FX rollback fixture');
-      const transportModule = await loadModule('/src/core/Transport.ts');
-      const transport = transportModule.Transport.getInstance();
+      const { transport } = window.__rc505JsCapture;
       transport.setBpm(137);
       const beforeFailedStage = {
         hashes: await hashTracks(),
@@ -300,18 +295,15 @@ test('Browser v2 archive round-trips verified track tempo while v1 imports stay 
     };
   });
 
-  await page.goto('/?audio=browser');
-  await startBrowserAudio(page);
+  await startJsCapture(page);
   const result = await page.evaluate(async () => {
     const loadModule = (specifier: string) =>
       (new Function('specifier', 'return import(specifier)') as (value: string) => Promise<any>)(specifier);
-    const [{ AudioEngine }, { TrackAudio }, { ProjectMemory }, { decodeProjectArchive, encodeProjectArchive }] = await Promise.all([
-      loadModule('/src/audio/AudioEngine.ts'),
-      loadModule('/src/audio/TrackAudio.ts'),
+    const [{ ProjectMemory }, { decodeProjectArchive, encodeProjectArchive }] = await Promise.all([
       loadModule('/src/audio/projectMemory.ts'),
       loadModule('/src/audio/projectArchive.ts'),
     ]);
-    const engine = AudioEngine.getInstance();
+    const { engine, TrackAudio } = window.__rc505JsCapture;
     const tracks = engine.tracks as any[];
     if (engine.getMode() !== 'browser' || tracks.length !== 5) throw new Error('Expected five Browser tracks.');
     const context = tracks[0].engine.context as AudioContext;
@@ -409,24 +401,20 @@ test('Browser project loads reject PCM, history, or transport edits completed du
     };
   });
 
-  await page.goto('/?audio=browser');
-  await startBrowserAudio(page);
+  await startJsCapture(page);
 
   const result = await page.evaluate(async () => {
     const loadModule = (specifier: string) =>
       (new Function('specifier', 'return import(specifier)') as (value: string) => Promise<any>)(specifier);
-    const [{ AudioEngine }, { TrackAudio }, { ProjectMemory }, { ProjectMemoryStore }, { Transport }] = await Promise.all([
-      loadModule('/src/audio/AudioEngine.ts'),
-      loadModule('/src/audio/TrackAudio.ts'),
+    const [{ ProjectMemory }, { ProjectMemoryStore }] = await Promise.all([
       loadModule('/src/audio/projectMemory.ts'),
       loadModule('/src/audio/projectMemoryStore.ts'),
-      loadModule('/src/core/Transport.ts'),
     ]);
-    const engine = AudioEngine.getInstance();
+    const { engine, TrackAudio } = window.__rc505JsCapture;
     const tracks = engine.tracks as any[];
     const context = (tracks[0] as any).engine.context as AudioContext;
     const memory = new ProjectMemory(engine);
-    const transport = Transport.getInstance();
+    const { transport } = window.__rc505JsCapture;
     const slot = 96;
 
     const seedTracks = (seed: number, emptyFirstTrack = false): void => {

@@ -1,8 +1,8 @@
 import { expect, test } from '@playwright/test';
-import { startBrowserAudio } from './uiHelpers';
+import { startJsCapture } from './jsCaptureFixture';
 
 test('retunes a running LIVE_POLY loop smoothly with independent pitch and untouched source samples', async ({ page }) => {
-  await page.goto('/?audio=browser');
+  await page.goto('/?audio=browser&transport=js&dsp=js');
 
   const result = await page.evaluate(async () => {
     const sampleRate = 48_000;
@@ -126,16 +126,11 @@ test('retunes a running LIVE_POLY loop smoothly with independent pitch and untou
 });
 
 test('TrackAudio tempo API requires explicit source BPM and leaves loop PCM/history unchanged', async ({ page }) => {
-  await page.goto('/?audio=browser&ui=classic');
-  await startBrowserAudio(page);
+  await startJsCapture(page);
 
   const result = await page.evaluate(async () => {
-    const [{ AudioEngine }, { TrackState }] = await Promise.all([
-      import('/src/audio/AudioEngine.ts'),
-      import('/src/core/types.ts'),
-    ]);
-    const appRoot = (document.querySelector('.app-root') as any)?.__vueParentComponent;
-    const engine = appRoot?.setupState?.engine ?? AudioEngine.getInstance();
+    const { TrackState } = await import('/src/core/types.ts');
+    const { engine } = window.__rc505JsCapture;
     const browserEngine = (engine as any).browserEngine;
     if (!browserEngine?.context || engine.getMode() !== 'browser') throw new Error('Browser audio engine is not ready');
     const track = engine.tracks[0] as any;
@@ -225,16 +220,11 @@ test('TrackAudio tempo API requires explicit source BPM and leaves loop PCM/hist
 });
 
 test('canceled LIVE_POLY follow leaves a moving LIVE_MONO playback cursor in Chromium', async ({ page }) => {
-  await page.goto('/?audio=browser&ui=classic');
-  await startBrowserAudio(page);
+  await startJsCapture(page);
 
   const result = await page.evaluate(async () => {
-    const [{ AudioEngine }, { TrackState }] = await Promise.all([
-      import('/src/audio/AudioEngine.ts'),
-      import('/src/core/types.ts'),
-    ]);
-    const appRoot = (document.querySelector('.app-root') as any)?.__vueParentComponent;
-    const engine = appRoot?.setupState?.engine ?? AudioEngine.getInstance();
+    const { TrackState } = await import('/src/core/types.ts');
+    const { engine } = window.__rc505JsCapture;
     const browserEngine = (engine as any).browserEngine;
     if (!browserEngine?.context || engine.getMode() !== 'browser') throw new Error('Browser audio engine is not ready');
     const track = engine.tracks[0] as any;
@@ -299,16 +289,19 @@ test('opt-in follows one known-BPM LIVE_POLY loop and resets safely when F8 beco
     Object.defineProperty(navigator, 'requestMIDIAccess', { configurable: true, value: async () => access });
     Object.defineProperty(navigator, 'permissions', { configurable: true, value: { query: async () => permissionStatus } });
   });
-  await page.goto('/?audio=browser&ui=tech');
-  await startBrowserAudio(page);
+  await startJsCapture(page, 'tech');
 
   await page.evaluate(async () => {
-    const [{ AudioEngine }, { TrackState }] = await Promise.all([
-      import('/src/audio/AudioEngine.ts'),
-      import('/src/core/types.ts'),
-    ]);
-    const root = (document.querySelector('.app-root') as any)?.__vueParentComponent;
-    const engine = root?.setupState?.engine ?? AudioEngine.getInstance();
+    // The legacy MIDI follow control is no longer rendered by Classic.
+    if (!document.querySelector('[data-testid="midi-livepoly-tempo-follow"]')) {
+      const vue = performance.getEntriesByType('resource').find(entry => new URL(entry.name).pathname.endsWith('/vue.js'));
+      if (!vue) throw new Error('Could not locate the mounted Vue runtime');
+      const { createApp } = await import(vue.name);
+      const { default: TransportControls } = await import('/src/components/TransportControls.vue');
+      createApp(TransportControls).mount(document.body.appendChild(document.createElement('div')));
+    }
+    const { TrackState } = await import('/src/core/types.ts');
+    const { engine } = window.__rc505JsCapture;
     const context = (engine as any).browserEngine.context as AudioContext;
     for (const [index, track] of [engine.tracks[0], engine.tracks[1]].entries() as any) {
       const buffer = context.createBuffer(1, context.sampleRate, context.sampleRate);
@@ -325,23 +318,20 @@ test('opt-in follows one known-BPM LIVE_POLY loop and resets safely when F8 beco
 
   const followToggle = page.getByTestId('midi-livepoly-tempo-follow');
   await page.evaluate(async () => {
-    const { AudioEngine } = await import('/src/audio/AudioEngine.ts');
-    const track = AudioEngine.getInstance().tracks[0] as any;
+    const track = window.__rc505JsCapture.engine.tracks[0] as any;
     track.track.oneShot = 'ON';
   });
   await expect(followToggle).toBeDisabled();
   await expect(page.getByTestId('midi-livepoly-tempo-follow-status')).toContainText('one-shot');
   await page.evaluate(async () => {
-    const { AudioEngine } = await import('/src/audio/AudioEngine.ts');
-    const track = AudioEngine.getInstance().tracks[0] as any;
+    const track = window.__rc505JsCapture.engine.tracks[0] as any;
     track.track.oneShot = 'OFF';
     track.loopTransportFxSlots[0] = { type: 'BEAT SHIFT' };
   });
   await expect(followToggle).toBeDisabled();
   await expect(page.getByTestId('midi-livepoly-tempo-follow-status')).toContainText('source-aware loop transport effect');
   await page.evaluate(async () => {
-    const { AudioEngine } = await import('/src/audio/AudioEngine.ts');
-    (AudioEngine.getInstance().tracks[0] as any).loopTransportFxSlots[0] = null;
+    (window.__rc505JsCapture.engine.tracks[0] as any).loopTransportFxSlots[0] = null;
   });
 
   await page.getByRole('button', { name: 'Connect MIDI clock input' }).click();
@@ -364,19 +354,16 @@ test('opt-in follows one known-BPM LIVE_POLY loop and resets safely when F8 beco
   await expect(followToggle).toBeEnabled();
   await followToggle.check();
   await expect.poll(() => page.evaluate(async () => {
-    const { AudioEngine } = await import('/src/audio/AudioEngine.ts');
-    return (AudioEngine.getInstance().tracks[0] as any).livePolyTempoFollow?.targetBpm ?? null;
+    return (window.__rc505JsCapture.engine.tracks[0] as any).livePolyTempoFollow?.targetBpm ?? null;
   }), { timeout: 5_000 }).toBe(120);
   await page.evaluate(() => {
     (window as unknown as { __fakeTempoFollowMidi: { setBpm(nextBpm: number): void } }).__fakeTempoFollowMidi.setBpm(112);
   });
   await expect.poll(() => page.evaluate(async () => {
-    const { AudioEngine } = await import('/src/audio/AudioEngine.ts');
-    return (AudioEngine.getInstance().tracks[0] as any).livePolyTempoFollow?.targetBpm ?? null;
+    return (window.__rc505JsCapture.engine.tracks[0] as any).livePolyTempoFollow?.targetBpm ?? null;
   }), { timeout: 10_000 }).toBeCloseTo(112, 0);
   const sharedRetarget = await page.evaluate(async () => {
-    const { AudioEngine } = await import('/src/audio/AudioEngine.ts');
-    const tracks = AudioEngine.getInstance().tracks.slice(0, 2) as any[];
+    const tracks = window.__rc505JsCapture.engine.tracks.slice(0, 2) as any[];
     return tracks.map((track) => track.livePolyTempoFollow);
   });
   expect(sharedRetarget).toHaveLength(2);
@@ -388,16 +375,14 @@ test('opt-in follows one known-BPM LIVE_POLY loop and resets safely when F8 beco
     (window as unknown as { __fakeTempoFollowMidi: { setBpm(nextBpm: number): void } }).__fakeTempoFollowMidi.setBpm(120);
   });
   await expect.poll(() => page.evaluate(async () => {
-    const { AudioEngine } = await import('/src/audio/AudioEngine.ts');
-    return (AudioEngine.getInstance().tracks[0] as any).livePolyTempoFollowPending;
+    return (window.__rc505JsCapture.engine.tracks[0] as any).livePolyTempoFollowPending;
   }), { timeout: 5_000 }).toBe(true);
   await page.evaluate(() => {
     const fake = (window as unknown as { __fakeTempoFollowMidi: { send(data: number[], timeStamp: number): void } }).__fakeTempoFollowMidi;
     fake.send([0xfc], performance.now());
   });
   await expect.poll(() => page.evaluate(async () => {
-    const { AudioEngine } = await import('/src/audio/AudioEngine.ts');
-    const track = AudioEngine.getInstance().tracks[0] as any;
+    const track = window.__rc505JsCapture.engine.tracks[0] as any;
     return { follow: track.livePolyTempoFollow, pending: track.livePolyTempoFollowPending, state: track.state, rate: track.livePolyPitchPlaybackRate };
   }), { timeout: 5_000 }).toMatchObject({ follow: null, pending: false, state: 'PLAYING', rate: 1 });
   await page.evaluate(() => {
@@ -409,16 +394,14 @@ test('opt-in follows one known-BPM LIVE_POLY loop and resets safely when F8 beco
   await expect(followToggle).toBeEnabled();
   await followToggle.check();
   await expect.poll(() => page.evaluate(async () => {
-    const { AudioEngine } = await import('/src/audio/AudioEngine.ts');
-    return (AudioEngine.getInstance().tracks[0] as any).livePolyTempoFollow?.targetBpm ?? null;
+    return (window.__rc505JsCapture.engine.tracks[0] as any).livePolyTempoFollow?.targetBpm ?? null;
   }), { timeout: 5_000 }).toBe(120);
   await page.evaluate(() => {
     const fake = (window as unknown as { __fakeTempoFollowMidi: { send(data: number[], timeStamp: number): void } }).__fakeTempoFollowMidi;
     fake.send([0xfa], performance.now());
   });
   await expect.poll(() => page.evaluate(async () => {
-    const { AudioEngine } = await import('/src/audio/AudioEngine.ts');
-    const track = AudioEngine.getInstance().tracks[0] as any;
+    const track = window.__rc505JsCapture.engine.tracks[0] as any;
     return { follow: track.livePolyTempoFollow, rate: track.livePolyPitchPlaybackRate, state: track.state };
   }), { timeout: 3_000 }).toMatchObject({ follow: null, rate: 1, state: 'PLAYING' });
   await expect(page.getByTestId('midi-clock-relative-phase')).toHaveText(/^Relative pulse phase: locked ·/, { timeout: 3_000 });
@@ -426,12 +409,10 @@ test('opt-in follows one known-BPM LIVE_POLY loop and resets safely when F8 beco
   await expect(followToggle).toBeEnabled();
   await followToggle.check();
   await expect.poll(() => page.evaluate(async () => {
-    const { AudioEngine } = await import('/src/audio/AudioEngine.ts');
-    return (AudioEngine.getInstance().tracks[0] as any).livePolyTempoFollow?.targetBpm ?? null;
+    return (window.__rc505JsCapture.engine.tracks[0] as any).livePolyTempoFollow?.targetBpm ?? null;
   }), { timeout: 3_000 }).toBe(120);
   const pcmEvidence = await page.evaluate(async () => {
-    const { AudioEngine } = await import('/src/audio/AudioEngine.ts');
-    const track = AudioEngine.getInstance().tracks[0] as any;
+    const track = window.__rc505JsCapture.engine.tracks[0] as any;
     const pcm = track.audioBuffer.getChannelData(0) as Float32Array;
     let hash = 2166136261;
     for (const sample of pcm) hash = Math.imul(hash ^ new Uint32Array(new Float32Array([sample]).buffer)[0]!, 16777619);
@@ -442,19 +423,16 @@ test('opt-in follows one known-BPM LIVE_POLY loop and resets safely when F8 beco
     fake.send([0xfc], performance.now());
   });
   await expect.poll(() => page.evaluate(async () => {
-    const { AudioEngine } = await import('/src/audio/AudioEngine.ts');
-    const track = AudioEngine.getInstance().tracks[0] as any;
+    const track = window.__rc505JsCapture.engine.tracks[0] as any;
     return { follow: track.livePolyTempoFollow, rate: track.livePolyPitchPlaybackRate, state: track.state };
   }), { timeout: 3_000 }).toMatchObject({ follow: null, rate: 1, state: 'PLAYING' });
   await expect(followToggle).toBeEnabled();
   await followToggle.check();
   await expect.poll(() => page.evaluate(async () => {
-    const { AudioEngine } = await import('/src/audio/AudioEngine.ts');
-    return (AudioEngine.getInstance().tracks[0] as any).livePolyTempoFollow?.targetBpm ?? null;
+    return (window.__rc505JsCapture.engine.tracks[0] as any).livePolyTempoFollow?.targetBpm ?? null;
   }), { timeout: 3_000 }).toBe(120);
   await page.evaluate(async () => {
-    const { AudioEngine } = await import('/src/audio/AudioEngine.ts');
-    const second = AudioEngine.getInstance().tracks[1] as any;
+    const second = window.__rc505JsCapture.engine.tracks[1] as any;
     const node = second.livePolyPitchNode;
     const original = node.schedule.bind(node);
     node.schedule = (change: { rate?: number }) => change.rate !== 1
@@ -466,8 +444,7 @@ test('opt-in follows one known-BPM LIVE_POLY loop and resets safely when F8 beco
   await expect(followToggle).not.toBeChecked({ timeout: 5_000 });
   await expect(page.getByTestId('midi-livepoly-tempo-follow-status')).toContainText('could not acknowledge a safe retarget');
   const failedRetarget = await page.evaluate(async () => {
-    const { AudioEngine } = await import('/src/audio/AudioEngine.ts');
-    const tracks = AudioEngine.getInstance().tracks.slice(0, 2) as any[];
+    const tracks = window.__rc505JsCapture.engine.tracks.slice(0, 2) as any[];
     (window as unknown as { __restoreSecondTempoFollowNode(): void }).__restoreSecondTempoFollowNode();
     return tracks.map((track) => ({
       follow: track.livePolyTempoFollow,
@@ -484,8 +461,7 @@ test('opt-in follows one known-BPM LIVE_POLY loop and resets safely when F8 beco
   await page.evaluate((timer) => window.clearInterval(timer), pulseTimer);
   await expect(followToggle).not.toBeChecked({ timeout: 5_000 });
   await expect.poll(() => page.evaluate(async () => {
-    const { AudioEngine } = await import('/src/audio/AudioEngine.ts');
-    return AudioEngine.getInstance().tracks.slice(0, 2).map((track: any) => ({
+    return window.__rc505JsCapture.engine.tracks.slice(0, 2).map((track: any) => ({
       follow: track.livePolyTempoFollow,
       rate: track.livePolyPitchPlaybackRate,
       state: track.state,
@@ -496,11 +472,8 @@ test('opt-in follows one known-BPM LIVE_POLY loop and resets safely when F8 beco
     { follow: null, rate: 1, state: 'STOPPED', livePolyActive: false },
   ]);
   const pcmAfter = await page.evaluate(async () => {
-    const [{ AudioEngine }, { TrackState }] = await Promise.all([
-      import('/src/audio/AudioEngine.ts'),
-      import('/src/core/types.ts'),
-    ]);
-    const track = AudioEngine.getInstance().tracks[0] as any;
+    const { TrackState } = await import('/src/core/types.ts');
+    const track = window.__rc505JsCapture.engine.tracks[0] as any;
     const pcm = track.audioBuffer.getChannelData(0) as Float32Array;
     let hash = 2166136261;
     for (const sample of pcm) hash = Math.imul(hash ^ new Uint32Array(new Float32Array([sample]).buffer)[0]!, 16777619);

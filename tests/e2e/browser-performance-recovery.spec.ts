@@ -1,11 +1,9 @@
 import { expect, test, type Page } from '@playwright/test';
-import { startBrowserAudio } from './uiHelpers';
+import { startJsCapture } from './jsCaptureFixture';
 
 async function readWav(page: Page) {
   return page.evaluate(async () => {
-    const path = '/src/audio/AudioEngine.ts';
-    const { AudioEngine } = await import(path);
-    const bytes = await (await AudioEngine.getInstance().exportPerformanceWav()).arrayBuffer();
+    const bytes = await (await window.__rc505JsCapture.engine.exportPerformanceWav()).arrayBuffer();
     const header = new DataView(bytes);
     const samples = new Int16Array(bytes, 44);
     const peak = samples.reduce((highest, sample) => Math.max(highest, Math.abs(sample)), 0);
@@ -15,23 +13,18 @@ async function readWav(page: Page) {
 }
 
 test('a closed Browser graph retains the rendered rhythm take across recovery and suspended output', async ({ page }) => {
-  await page.goto('/?audio=browser&ui=classic');
-  await startBrowserAudio(page);
+  await startJsCapture(page);
   await page.evaluate(async () => {
-    const path = '/src/audio/AudioEngine.ts';
-    const { AudioEngine } = await import(path);
-    const engine = AudioEngine.getInstance();
+    const engine = window.__rc505JsCapture.engine;
     await engine.startPerformanceRecording();
     engine.rhythmEngine.start();
   });
   const readStatus = () => page.evaluate(async () => {
-    const path = '/src/audio/AudioEngine.ts';
-    return (await import(path)).AudioEngine.getInstance().getPerformanceRecordingStatus();
+    return window.__rc505JsCapture.engine.getPerformanceRecordingStatus();
   });
   await expect.poll(async () => (await readStatus()).durationSeconds).toBeGreaterThan(1);
   await page.evaluate(async () => {
-    const path = '/src/audio/AudioEngine.ts';
-    await (await import(path)).AudioEngine.getInstance().tracks[0].engine.context.close();
+    await (window.__rc505JsCapture.engine.tracks[0] as any).engine.context.close();
   });
   await expect.poll(readStatus).toMatchObject({ state: 'ready', canExport: true, hasUnsavedTake: true });
   const closed = await readStatus();

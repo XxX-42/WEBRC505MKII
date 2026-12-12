@@ -7,8 +7,8 @@ import {
   openTrackLcd,
   selectEnhancedEnum,
   setEnhancedNumber,
-  startBrowserAudio,
 } from './uiHelpers';
+import { startJsCapture } from './jsCaptureFixture';
 
 function readPcm24(buffer: Buffer, offset: number): number {
   let sample = buffer[offset]! | (buffer[offset + 1]! << 8) | (buffer[offset + 2]! << 16);
@@ -48,18 +48,11 @@ test('records, plays and overdubs distinct stereo through all five Browser track
       return synthetic.stream as MediaStream;
     };
   });
-  await page.goto('/?audio=browser');
-  await startBrowserAudio(page);
+  await startJsCapture(page);
 
   const result = await page.evaluate(async () => {
-    const loadModule = (specifier: string) =>
-      (new Function('specifier', 'return import(specifier)') as (value: string) => Promise<any>)(specifier);
-    const [{ AudioEngine }, { TrackState }] = await Promise.all([
-      loadModule('/src/audio/AudioEngine.ts'),
-      loadModule('/src/core/types.ts'),
-    ]);
-    const appRoot = document.querySelector('.app-root') as (HTMLElement & { __vueParentComponent?: any }) | null;
-    const engine = appRoot?.__vueParentComponent?.setupState?.engine ?? AudioEngine.getInstance();
+    const { TrackState } = await import('/src/core/types.ts');
+    const { engine } = window.__rc505JsCapture;
     const tracks = engine.tracks as Array<any>;
     if (engine.getMode() !== 'browser' || tracks.length !== 5) {
       throw new Error(`Expected five Browser TrackAudio instances; got mode=${engine.getMode()} tracks=${tracks.length}`);
@@ -205,7 +198,11 @@ test('records, plays and overdubs distinct stereo through all five Browser track
         leftAnalyser.connect(silentSink);
         rightAnalyser.connect(silentSink);
         silentSink.connect(context.destination);
-        await sleep(100);
+        // Wait for a complete stereo analysis window on the actual render
+        // clock. A wall-clock delay can expire before the first audio block.
+        const meterStart = context.currentTime;
+        await waitFor(() => context.currentTime - meterStart >= 2 * leftAnalyser.fftSize / context.sampleRate,
+          `Track ${index + 1} stereo playback render`);
         const leftRendered = new Float32Array(leftAnalyser.fftSize);
         const rightRendered = new Float32Array(rightAnalyser.fftSize);
         leftAnalyser.getFloatTimeDomainData(leftRendered);
@@ -213,7 +210,11 @@ test('records, plays and overdubs distinct stereo through all five Browser track
         const stereo = analyze(leftRendered, rightRendered);
         splitter.disconnect(); leftAnalyser.disconnect(); rightAnalyser.disconnect(); silentSink.disconnect();
         if (stereo.leftRms < 0.03 || stereo.rightRms < 0.02 || Math.abs(stereo.correlation) > 0.25) {
-          throw new Error(`Track ${index + 1} rendered playback lost stereo distinction: ${JSON.stringify(stereo)}`);
+          throw new Error(`Track ${index + 1} rendered playback lost stereo distinction: ${JSON.stringify({
+            ...stereo, level: track.track.playLevel, gain: track.gainNode.gain.value, pan: track.panNode.pan.value,
+            frames: sourceBuffer.length, state: track.state, offset: track.startOffset,
+            renderedSeconds: context.currentTime - meterStart, route: track.getPostFaderPreSharedTrackFxMeter(),
+          })}`);
         }
         playbackChannels.push(sourceBuffer.numberOfChannels);
       }

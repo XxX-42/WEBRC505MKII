@@ -1,17 +1,14 @@
+import { startJsCapture } from './jsCaptureFixture';
 import { expect, test } from '@playwright/test';
-import { startBrowserAudio } from './uiHelpers';
 
 test('real Chromium quantized capture follows master frames exactly and cancellation keeps prior PCM', async ({ page }) => {
-  await page.goto('/?audio=browser&ui=classic');
-  await startBrowserAudio(page);
+  await startJsCapture(page);
 
   const result = await page.evaluate(async () => {
-    const { AudioEngine } = await import('/src/audio/AudioEngine.ts');
-    const { Transport } = await import('/src/core/Transport.ts');
-    const engine = AudioEngine.getInstance();
+    const engine = window.__rc505JsCapture.engine;
     const browser = (engine as any).browser;
     const context = browser.context as AudioContext;
-    const transport = Transport.getInstance();
+    const transport = window.__rc505JsCapture.transport;
     const [master, slave] = engine.tracks as any[];
     let diagnosticRequestFrame: number | null = null;
     let diagnosticTargetFrame: number | null = null;
@@ -190,12 +187,10 @@ test('real Chromium quantized capture follows master frames exactly and cancella
 });
 
 test('real Chromium Rhythm AudioWorklet phase schedules LOOP SYNC capture; internal Memory API preserves PCM on rejection', async ({ page }) => {
-  await page.goto('/?audio=browser&ui=classic');
-  await startBrowserAudio(page);
+  await startJsCapture(page);
 
   const result = await page.evaluate(async () => {
-    const { AudioEngine } = await import('/src/audio/AudioEngine.ts');
-    const engine = AudioEngine.getInstance();
+    const engine = window.__rc505JsCapture.engine;
     const browser = (engine as any).browser;
     const context = browser.context as AudioContext;
     const [track] = engine.tracks as any[];
@@ -233,7 +228,7 @@ test('real Chromium Rhythm AudioWorklet phase schedules LOOP SYNC capture; inter
       throw new Error(`Expected live Chromium shared input worklet; state=${context.state}, ready=${browser.inputCaptureReady}`);
     }
     await engine.setRecordPlaySettings({ recAction: 'REC->PLAY', quantize: 'MEASURE' });
-    const transport = (await import('/src/core/Transport.ts')).Transport.getInstance();
+    const transport = window.__rc505JsCapture.transport;
     transport.resetMasterTrack();
     track.track.loopSyncSw = 'ON'; track.updateSettings();
 
@@ -318,7 +313,7 @@ test('real Chromium Rhythm AudioWorklet phase schedules LOOP SYNC capture; inter
       throw new Error(`QUANTIZE OFF loop has ${offRecordedFrames} frames; measure-adjusted capture length should be ${expectedLoopFrames} (capture ${offCapturedFrames})`);
     }
     track.stop();
-    (await import('/src/core/Transport.ts')).Transport.getInstance().stop();
+    transport.stop();
     browser.inputCaptureRawSource.connect(captureNode, 0, 0);
     browser.inputFxChain.output.connect(captureNode, 0, 1);
     browser.rhythmEngine.stop();

@@ -1,4 +1,12 @@
 (() => {
+  // This fixture implements the legacy JS worklet message protocol. The
+  // real WASM specs use Chromium's AudioWorklet and never install this mock.
+  const url = new URL(window.location.href);
+  if (url.protocol === 'http:' || url.protocol === 'https:') {
+    if (!url.searchParams.has('transport')) url.searchParams.set('transport', 'js');
+    if (!url.searchParams.has('dsp')) url.searchParams.set('dsp', 'js');
+    history.replaceState(history.state, '', url);
+  }
   class MockAudioParam {
     constructor(value = 0) {
       this.value = value;

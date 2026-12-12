@@ -395,6 +395,13 @@ for (const root of ['menu', 'loop'] as const) {
           await expect(control).toHaveAttribute('aria-disabled', 'false');
           await control.press('Enter');
           await expect(screen).toHaveAttribute('data-classic-screen', item.target === 'mixer' ? 'mixer-inputs' : `editor-${item.id}`);
+          if (item.id === 'midi') {
+            const dialog = page.getByTestId('midi-sync');
+            await expect(dialog).toBeVisible();
+            await dialog.getByRole('button', { name: 'Close', exact: true }).click();
+            await expect(dialog).toHaveCount(0);
+            await expect(screen).toHaveAttribute('data-classic-screen', 'editor-midi');
+          }
           await exit(page).click();
           await expect(screen).toHaveAttribute('data-classic-screen', `${root}-root`);
         }
