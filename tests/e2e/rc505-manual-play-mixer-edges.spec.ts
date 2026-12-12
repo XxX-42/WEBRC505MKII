@@ -78,12 +78,17 @@ test('Mixer supported track and MAIN encoders update their own readback; unavail
   await expect(capture).toHaveAttribute('aria-disabled', 'false');
   await expect(capture).toHaveAttribute('aria-label', 'AUDIO screen control');
   await expect(input).toHaveAttribute('data-input-muted', 'false');
+  const trim = Number(await capture.getAttribute('aria-valuenow'));
+  const adjusted = trim < 200 ? trim + 1 : trim - 1;
+  await capture.press(trim < 200 ? 'ArrowUp' : 'ArrowDown');
+  await expect(capture).toHaveAttribute('aria-valuenow', String(adjusted));
+  await expect(input.locator('.lcd-mixer-gain')).toHaveText(String(adjusted));
   await capture.press('Enter');
   await expect(input).toHaveAttribute('data-input-muted', 'true');
-  await expect(capture).toHaveAttribute('aria-valuenow', '1');
+  await expect(capture).toHaveAttribute('aria-valuenow', String(adjusted));
   await capture.press('Enter');
   await expect(input).toHaveAttribute('data-input-muted', 'false');
-  await expect(capture).toHaveAttribute('aria-valuenow', '0');
+  await expect(capture).toHaveAttribute('aria-valuenow', String(adjusted));
   for (let i = 2; i <= 4; i++) await expect(control(page, `screen-encoder-${i}`)).toHaveAttribute('aria-disabled', 'true');
   await click(page, 'page-next');
   async function changeEncoder(index: number) {

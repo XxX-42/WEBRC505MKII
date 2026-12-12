@@ -11,6 +11,7 @@
 #include <condition_variable>
 #include <cstddef>
 #include <cstdint>
+#include <cstdlib>
 #include <mutex>
 #include <string>
 #include <thread>
@@ -134,6 +135,10 @@ public:
             using namespace webrc::native::test_support;
             std::lock_guard<std::mutex> gateLock(simulationGateMutex);
             callbackThread_ = std::thread([this] {
+                // Only the MIDI fixture needs the audio and virtual port clocks
+                // to advance at the same nominal rate. Route fixtures run fast.
+                const bool paced = sampleRate_ && std::getenv("WEBRC_SIMULATION_PACE_CLOCK") != nullptr;
+                const auto epoch = std::chrono::steady_clock::now();
                 while (streamRunning_.load(std::memory_order_acquire)) {
                     waitForSimulationGate(streamRunning_);
                     if (!streamRunning_.load(std::memory_order_acquire)) break;
@@ -164,7 +169,12 @@ public:
                     }
                     // Intentionally synthetic cadence for route tests only;
                     // never use this shim to measure callback deadlines.
-                    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+                    if (paced) {
+                        std::this_thread::sleep_until(epoch + std::chrono::duration<double>(
+                            static_cast<double>(frameCursor_) / static_cast<double>(sampleRate_)));
+                    } else {
+                        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+                    }
                 }
                 std::lock_guard<std::mutex> lock(simulationGateMutex);
                 --simulationWorkers;

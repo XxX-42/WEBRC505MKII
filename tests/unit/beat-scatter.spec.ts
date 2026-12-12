@@ -125,7 +125,7 @@ describe('Browser BEAT SCATTER (catalog source ID 50)', () => {
     fx.setParam('mix', 25);
 
     expect(node.port.postMessage).toHaveBeenCalledWith({ type: 'set-bypass', value: false, rampFrames: 128 });
-    expect(node.port.postMessage).toHaveBeenCalledWith({ type: 'configure', parameters: { bpm: 120, mix: 0.5 } });
+    expect(node.port.postMessage).toHaveBeenCalledWith({ type: 'configure', parameters: { quarterNotesPerMeasure: 4, bpm: 120, mix: 0.5 } });
     expect(node.port.postMessage).toHaveBeenCalledWith({ type: 'configure', parameters: { beatScatterSliceBeats: 0.5 } });
     expect(node.port.postMessage).toHaveBeenCalledWith({ type: 'configure', parameters: { beatScatterScatterPercent: 75 } });
     expect(node.port.postMessage).toHaveBeenCalledWith({ type: 'configure', parameters: { beatScatterPitchSemitones: -12 } });

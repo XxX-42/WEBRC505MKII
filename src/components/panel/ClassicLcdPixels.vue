@@ -4,7 +4,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, inject, onBeforeUnmount, onMounted, ref, watch } from 'vue';
+import { inject, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import { RC505_LCD_WIDTH, RC505_LCD_HEIGHT, Rc505LcdRaster } from '../../ui/rc505/Rc505LcdRaster';
 import { Rc505LcdProjection } from '../../ui/rc505/Rc505LcdProjection';
 import { drawRc505Lcd, type Rc505LcdScene } from '../../ui/rc505/Rc505LcdScene';
@@ -14,9 +14,6 @@ const props = defineProps<{ scene: Rc505LcdScene }>();
 const canvas = ref<HTMLCanvasElement | null>(null);
 const painted = ref(false);
 const settings = inject(rc505LcdDisplaySettings, null);
-const resolution = computed(() => settings?.resolution.value ?? 1);
-const renderWidth = computed(() => RC505_LCD_WIDTH * resolution.value);
-const renderHeight = computed(() => RC505_LCD_HEIGHT * resolution.value);
 const off = [39, 39, 106] as const;
 const on = [238, 240, 255] as const;
 const strokeCoverage = .22;
@@ -35,8 +32,8 @@ function paint(): void {
   if (!target || !context) return;
 
   let recreateProjection = false;
-  if (!raster || raster.width !== renderWidth.value || raster.height !== renderHeight.value) {
-    raster = new Rc505LcdRaster(renderWidth.value, renderHeight.value);
+  if (!raster) {
+    raster = new Rc505LcdRaster(RC505_LCD_WIDTH, RC505_LCD_HEIGHT);
     lastSignature = undefined;
     recreateProjection = true;
   }
@@ -68,7 +65,7 @@ function paint(): void {
 
   const signature = JSON.stringify(props.scene);
   if (signature !== lastSignature) {
-    drawRc505Lcd(raster, props.scene, resolution.value);
+    drawRc505Lcd(raster, props.scene);
     lastSignature = signature;
   } else if (!recreateProjection) return;
 
@@ -100,7 +97,7 @@ onMounted(() => {
   window.addEventListener('resize', scheduleMeasurement);
 });
 
-watch([resolution, () => props.scene], schedule, { flush: 'post' });
+watch(() => props.scene, schedule, { flush: 'post' });
 watch(() => settings?.faceplateZoom.value, scheduleMeasurement, { flush: 'post' });
 
 onBeforeUnmount(() => {

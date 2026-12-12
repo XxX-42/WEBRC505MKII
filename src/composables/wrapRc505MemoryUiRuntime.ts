@@ -1,4 +1,5 @@
 import { panelMemory, panelRevision, adoptPanelMemory, readPanelMemory } from './useRc505PanelBindings';
+import { memorySections, memoryWiring, parseWiring } from './rc505MemoryWiring';
 import { Rc505MemoryCommittedError, rc505MemoryContentKey, type Rc505Json, type Rc505MemoryDocument, type Rc505MemoryRuntime } from '../audio/Rc505Memory';
 import { nativeCatalogEffectId, nativeCatalogMacroParameters, nativeFilterAmount } from '../audio/nativeFxCatalog';
 import { FX_PRESET_BANK_IDS, fxPresetBankStorageKey, parseFxPresetBankDocument,
@@ -148,10 +149,12 @@ export function wrapRc505MemoryUiRuntime(base: Rc505MemoryRuntime, runtime: FxPr
   if (afterCommit) { const callbacks = afterCommitCallbacks.get(base) ?? new Map(); callbacks.set(runtime, afterCommit); afterCommitCallbacks.set(base, callbacks); }
   const cache = wrapped.get(base) ?? new Map(); wrapped.set(base, cache);
   const existing = cache.get(runtime); if (existing) return existing;
+  const wiring = memoryWiring[runtime];
+  const sections = memorySections[runtime];
   const uiRevision = () => JSON.stringify([locations.map((location) =>
     [...(bankPorts.get(keyFor(runtime, location)) ?? [])].map(port => port.revision())),
     switchPorts.get(runtime)?.revision() ?? 'uninitialized', panelRevision(runtime)]);
-  const revision = () => JSON.stringify([base.revision(), uiRevision()]);
+  const revision = () => JSON.stringify([base.revision(), uiRevision(), wiring.revision, sections.revision]);
   const captureUi = (): UiSnapshot => {
     const ports = requirePorts(runtime);
     const banks = Object.fromEntries(locations.map((location) => {
@@ -173,7 +176,7 @@ export function wrapRc505MemoryUiRuntime(base: Rc505MemoryRuntime, runtime: FxPr
         // Keep the last confirmed sidecar if a panel is absent or awaiting an acknowledgement.
       }
     }
-    return JSON.stringify([base.contentRevision?.() ?? base.revision(), lastUiContent]);
+    return JSON.stringify([base.contentRevision?.() ?? base.revision(), lastUiContent, wiring.signature, sections.signature]);
   };
   const checkReadiness = (exportOnly: boolean) => {
     const readiness = (exportOnly ? base.canExport?.() : undefined) ?? base.canSwitch();
@@ -191,11 +194,17 @@ export function wrapRc505MemoryUiRuntime(base: Rc505MemoryRuntime, runtime: FxPr
   };
   const result: Rc505MemoryRuntime = {
     hostId: base.hostId,
+    selectEmpty: () => {
+      sections.prepare(undefined)();
+      wiring.adopt([]);
+    },
     revision,
     contentRevision,
     isPristine: () => {
       const pristine = base.isPristine?.();
       if (pristine !== true) return pristine ?? null;
+      // A patch or ASSIGN edited in preview must survive START AUDIO.
+      if (wiring.edited || sections.edited) return false;
       try { captureUi(); return true; } catch { return null; }
     },
     canSwitch: () => checkReadiness(false),
@@ -205,13 +214,15 @@ export function wrapRc505MemoryUiRuntime(base: Rc505MemoryRuntime, runtime: FxPr
       const document = await (exportOnly ? base.capture(true) : base.capture());
       if (before !== revision()) throw new Error('FX UI changed during Memory capture.');
       validateActiveProfiles(ui, document);
-      return { ...document, extensions: { WEBRC: { ...document.extensions.WEBRC, [sidecarKey]: ui as unknown as Rc505Json,
+      return { ...document, extensions: { WEBRC: { ...document.extensions.WEBRC, wiringV1: wiring.capture(), deskV1: sections.capture(), [sidecarKey]: ui as unknown as Rc505Json,
         rc505Panel: structuredClone(panelMemory(runtime)) as unknown as Rc505Json } } };
     },
     prepare: async (document, expectedRevision, source) => {
       if (expectedRevision !== revision()) throw new Error('Memory FX UI candidate is stale.');
       const ports = requirePorts(runtime);
       const panel = readPanelMemory(document.extensions.WEBRC.rc505Panel);
+      const links = parseWiring(document.extensions.WEBRC.wiringV1);
+      const publishSections = sections.prepare(document.extensions.WEBRC.deskV1);
       const partial = document.extensions.WEBRC[sidecarKey] === undefined;
       const ui = partial ? captureUi() : validateSnapshot(document.extensions.WEBRC[sidecarKey], runtime);
       if (partial) for (const location of locations) ui.banks[location].activeBank = null;
@@ -232,6 +243,8 @@ export function wrapRc505MemoryUiRuntime(base: Rc505MemoryRuntime, runtime: FxPr
           catch (error) { if (!(error instanceof Rc505MemoryCommittedError)) throw error; committedFailure = error; }
           committed = true;
           adoptPanelMemory(runtime, panel);
+          publishSections();
+          wiring.adopt(links);
           let storageError = '';
           try { for (const [key, value] of writes) localStorage.setItem(key, value); }
           catch {

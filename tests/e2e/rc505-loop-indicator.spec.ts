@@ -213,7 +213,7 @@ test('Classic keeps overdub on the playback arc and uses a red stopped lamp', as
   const strip = page.locator('[data-track-id="1"]');
   const rec = strip.locator('[data-panel-control="record-play"]');
   const ring = strip.locator('.loop-halo-container');
-  await expect(strip.locator('.fader-input')).toHaveValue('200');
+  await expect(strip.locator('.fader-input')).toHaveValue('100');
   await rec.click();
   await expect(ring).toHaveAttribute('data-indicator-pattern', 'tempo-blink');
   await rec.click();

@@ -68,9 +68,9 @@ function createClassicPanelPreview() {
     return { canUndo: available && !undone, canRedo: available && undone, busy: false };
   }
 
-  function pressRecord(trackId: number): void {
+  function pressRecord(trackId: number, historyOnly = undoLayer.value): void {
     const model = tracks[trackId - 1]!;
-    if (undoLayer.value) {
+    if (historyOnly) {
       const step = history(trackId);
       if (!step.canUndo && !step.canRedo) return;
       model.undone = !model.undone;

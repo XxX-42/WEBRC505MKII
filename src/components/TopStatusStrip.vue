@@ -1,6 +1,7 @@
 <template>
   <div class="top-status-strip" data-panel="status">
     <header class="control-cluster">
+      <div id="rc505-view-controls"></div>
       <button class="status-action start-action" data-testid="start-audio" type="button" :disabled="isInitialized && (audioModeLabel !== 'BROWSER' || uiStatus.inputReady)" @click="activateAudio">
         {{ primaryAudioLabel }}
       </button>
@@ -18,6 +19,15 @@
               <option value="zh-CN">{{ t('Simplified Chinese') }}</option>
             </select>
           </div>
+          <template v-if="wiring">
+            <div class="menu-setting">
+              <label for="power-light">{{ t('Power light') }}</label>
+              <select id="power-light" v-model="powerLight">
+                <option value="symbol">{{ t('Green symbol') }}</option>
+                <option value="ring">{{ t('Green ring') }}</option>
+              </select>
+            </div>
+          </template>
           <label class="menu-setting quick-clear-setting">
             <input type="checkbox" :checked="controls.state.quickClear" aria-describedby="quick-clear-help" @change="changeQuickClear">
             <span>{{ t('QUICK CLEAR') }}</span>
@@ -70,6 +80,9 @@ import type { AudioUiStatus } from '../audio/AudioEngine';
 import { useUiLanguage } from '../composables/useUiLanguage';
 import UiDiagnosticText from './UiDiagnosticText.vue';
 
+import { powerLight } from '../composables/panelPreferences';
+
+const wiring = new URLSearchParams(window.location.search).get('wiring') === '1';
 const { preference, setLanguage, t, feedback } = useUiLanguage();
 const controls = useRc505Controls();
 const quickClearError = ref(false);
@@ -207,7 +220,7 @@ function activateAudio(): void {
 .start-action:not(:disabled) { border-color: #b92d44; }
 .app-menu { position: relative; }
 .app-menu summary { list-style: none; display: flex; align-items: center; cursor: pointer; }
-.menu-items { position: absolute; right: 0; top: calc(100% + 8px); min-width: 230px; padding: 10px; display: grid; gap: 8px; background: #17191f; border: 1px solid #535563; border-radius: 10px; box-shadow: 0 12px 30px #0009; }
+.menu-items { max-height: calc(100dvh - 78px); overflow-y: auto; white-space: normal; position: absolute; right: 0; top: calc(100% + 8px); min-width: 230px; padding: 10px; display: grid; gap: 8px; background: #17191f; border: 1px solid #535563; border-radius: 10px; box-shadow: 0 12px 30px #0009; }
 
 .menu-setting {
   display: flex;
@@ -232,14 +245,31 @@ function activateAudio(): void {
   order: 0;
   flex: 0 0 auto;
   z-index: 300;
-  padding: 8px 16px;
+  padding: 8px 14px;
   border-bottom: 1px solid var(--shell-divider);
   background: var(--shell-status-background);
   display: flex;
   align-items: center;
   gap: 10px;
-  flex-wrap: wrap;
-  justify-content: flex-end;
+  white-space: nowrap;
+}
+
+#rc505-view-controls {
+  display: flex;
+  align-items: center;
+  flex: 1;
+  min-width: 0;
+  gap: 12px;
+  padding-right: 12px;
+  border-right: 1px solid var(--shell-divider);
+}
+
+.control-cluster > .status-action, .app-menu summary {
+  min-height: 32px;
+  padding: 0 12px;
+  border-radius: 6px;
+  font-size: 12px;
+  letter-spacing: .05em;
 }
 
 .status-action {
@@ -258,7 +288,20 @@ function activateAudio(): void {
   opacity: 1;
 }
 
-@media (max-width: 900px) {
-
+@media (max-width: 1550px) {
+  .control-cluster { padding-inline: 10px; gap: 6px; }
+  #rc505-view-controls { gap: 7px; padding-right: 8px; }
+  .control-cluster > .status-action, .app-menu summary { padding-inline: 8px; letter-spacing: normal; }
+}
+@media (max-width: 700px) {
+  .control-cluster { padding: 5px; gap: 4px; }
+  #rc505-view-controls { gap: 4px; padding-right: 4px; }
+  .control-cluster > .status-action, .app-menu summary {
+    padding-inline: 5px;
+    font-size: 11px;
+    white-space: normal;
+    max-width: 25vw;
+    line-height: 1.15;
+  }
 }
 </style>

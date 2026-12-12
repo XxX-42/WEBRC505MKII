@@ -6,14 +6,14 @@
     data-testid="rc505-physical-face"
     :data-boot-frame="bootFrame"
     :data-preview="preview ? 'true' : undefined"
-    aria-label="BOSS RC-505mkII top control panel"
+    aria-label="OnlineRC RC-505mkII top control panel"
     @pointerdown.capture="setPointerModality"
     @pointermove.passive="updatePointerLight"
     @pointerleave="resetPointerLight"
     @pointercancel="resetPointerLight"
   >
-    <Rc505RearPanel :wiring="wiring" v-model:power-on="powerOn" />
-    <header class="face-branding" aria-label="BOSS RC-505mkII">
+    <Rc505RearPanel :wiring="wiring" :supplied="dcConnected" v-model:power-on="powerOn" />
+    <header class="face-branding" aria-label="OnlineRC RC-505mkII">
       <div v-if="wiring" class="connection-legends wired-legends" aria-hidden="true">
         <span v-for="mark in wiredMarks" :key="mark.label" class="port-legend"
           :style="{ left: mark.center, width: mark.span }">
@@ -30,7 +30,7 @@
         <span v-for="[label, x] in portLegends" :key="label" class="port-legend" :data-port="label" :style="{ left: x + 'px' }">{{ label }}</span>
         <span v-for="group in portGroups" :key="group.label" class="port-group" :style="{ left: group.x + 'px', width: group.width + 'px' }">{{ group.label }}</span>
       </div>
-      <div class="boss-mark">BOSS</div>
+      <div class="boss-mark">OnlineRC</div>
       <div class="model-mark">
         <span class="model-name">RC-505mkII</span>
         <span class="model-subtitle">LOOP STATION</span>
@@ -437,7 +437,7 @@ function setTrackFxParameter(group: string, key: string, value: number): void {
 }
 .face-branding::after { content: ''; position: absolute; left: 140px; right: 141px; top: calc(43px - var(--header-trim)); height: 22px; z-index: 1; background: #df2635; clip-path: polygon(0 0,100% 0,100% 9%,73% 9%,69% 100%,31% 100%,27% 9%,0 9%); pointer-events: none; }
 .wired-face .face-branding::after { clip-path: polygon(27% 8%,73% 8%,69% 100%,31% 100%); }
-.boss-mark { position: absolute; z-index: 6; top: calc(54px - var(--header-trim)); left: 225px; display: flex; align-items: center; gap: 5px; color: #d4d7df; font: 900 28px/1 Arial,sans-serif; letter-spacing: -.07em; text-shadow: 0 1px #08090b; pointer-events: none; }
+.boss-mark { text-transform: none; white-space: nowrap; position: absolute; z-index: 6; top: calc(54px - var(--header-trim)); left: 225px; display: flex; align-items: center; gap: 5px; color: #d4d7df; font: 900 28px/1 Arial,sans-serif; letter-spacing: -.07em; text-shadow: 0 1px #08090b; pointer-events: none; }
 .boss-mark::before { content: ''; width: 20px; height: 22px; border: 2px solid #c7cbd4; background: linear-gradient(90deg,transparent 40%,#c7cbd4 41% 51%,transparent 52%),linear-gradient(0deg,transparent 45%,#c7cbd4 46% 55%,transparent 56%); box-shadow: inset 0 0 0 3px #24252a; }
 .model-mark { position: absolute; z-index: 2; left: 50%; top: 44px; text-transform: none; transform: translateX(-50%) scaleX(1.38); gap: 7px; white-space: nowrap; line-height: 17px; }
 .wired-face .model-mark { position: absolute; z-index: 2; left: 50%; top: calc(46px - var(--header-trim)); text-transform: none; transform: translateX(-50%) scaleX(1.34); gap: 7px; white-space: nowrap; line-height: 17px; }

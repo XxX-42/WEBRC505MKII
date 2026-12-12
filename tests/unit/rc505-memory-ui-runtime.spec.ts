@@ -1,4 +1,6 @@
 import { adoptPanelMemory, editAssignment, panelMemory, readPanelMemory } from '../../src/composables/useRc505PanelBindings';
+import { deskOverrides, memoryWiring, memorySections, midiMemory, parseWiring } from '../../src/composables/rc505MemoryWiring';
+import { deskMixerGain, readDeskMixer, readPreference, setPreference, updateDeskMixer } from '../../src/composables/useRc505Preferences';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { Rc505MemoryCommittedError, type Rc505MemoryDocument, type Rc505MemoryRuntime } from '../../src/audio/Rc505Memory';
 import { createFxPresetBankDocument, createEmptyFxPresetSlots, fxPresetBankStorageKey, type FxPresetLocation, type FxPresetRuntime } from '../../src/ui/rc505/Rc505FxBankStore';
@@ -49,6 +51,100 @@ describe('semantic Memory UI sidecars', () => {
       await expect(h.runtime.prepare(invalid, h.runtime.revision())).rejects.toThrow(/Invalid Memory panel/);
       expect(h.base.prepare).toHaveBeenCalledOnce();
     } finally { adoptPanelMemory(mode, readPanelMemory()); }
+  });
+  it.each(['browser', 'native'] as const)('recalls %s desk endpoints, overrides, assignments and scoped levels only after commit', async mode => {
+    const { runtime } = harness(mode);
+    cleanups.push(() => {
+      runtime.selectEmpty?.();
+      setPreference('MIC', 'SYSTEM');
+      updateDeskMixer(mode, 'MIC1', { level: 100 });
+    });
+    const patch = parseWiring([
+      { type: 'xlr', a: 'mic-1', b: 'desk-mic-1' },
+      { type: 'midi', a: 'desk-midi', b: 'midi-in' },
+      { type: 'usb', a: 'usb', b: 'desk-pc' },
+      { type: 'phones', a: 'phones', b: 'desk-phones' },
+    ]);
+    memoryWiring[mode].update(patch);
+    const devices = { 'desk-mic-1': { deviceId: 'test', channel: 3, channelCount: 1 as const } };
+    deskOverrides[mode].value = devices;
+    midiMemory[mode].value = midiMemory[mode].value.map((b, i) => i === 15 ? { ...b, enabled: true, number: 95 } : b);
+    setPreference('MIC', 'SYSTEM');
+    updateDeskMixer(mode, 'MIC1', { level: 125 });
+    setPreference('MIC', 'MEMORY');
+    updateDeskMixer(mode, 'MIC1', { level: 65 });
+    const document = await runtime.capture();
+    runtime.selectEmpty?.();
+    const candidate = await runtime.prepare(document, runtime.revision());
+    expect(memoryWiring[mode].capture()).toEqual([]);
+    expect(deskOverrides[mode].value).toEqual({});
+    expect(midiMemory[mode].value[15]?.enabled).toBe(false);
+    expect(deskMixerGain(mode, 'mic-1')).toBe(1);
+    await candidate.commit(); await candidate.dispose();
+    expect(memoryWiring[mode].capture()).toEqual(patch);
+    expect(deskOverrides[mode].value).toEqual(devices);
+    expect(midiMemory[mode].value[15]).toMatchObject({ enabled: true, number: 95 });
+    expect(deskMixerGain(mode, 'mic-1')).toBe(.65);
+    setPreference('MIC', 'SYSTEM');
+    expect(readDeskMixer(mode, 'MIC1').level).toBe(125);
+    delete document.extensions.WEBRC.deskV1;
+    const legacy = await runtime.prepare(document, runtime.revision());
+    await legacy.commit(); await legacy.dispose();
+    expect(readPreference('MIC')).toBe('SYSTEM');
+    expect(deskMixerGain(mode, 'mic-1')).toBe(1.25);
+    expect(memoryWiring[mode].capture()).toEqual(patch);
+    expect(deskOverrides[mode].value).toEqual({});
+    expect(midiMemory[mode].value[15]?.enabled).toBe(false);
+  });
+
+  it('rejects invalid endpoints, invalid routing, and global locks in Memory before preparing audio', async () => {
+    const h = harness();
+    const document = await h.runtime.capture();
+    const routing = document.extensions.WEBRC.deskV1 as any;
+    routing.audioOverrides = { 'desk-mic-1': { deviceId: 'test', channel: 0, channelCount: 2 } };
+    await expect(h.runtime.prepare(document, h.runtime.revision())).rejects.toThrow(/Invalid desk/);
+    routing.audioOverrides = {};
+    routing.midiBindings[1].locked = true;
+    await expect(h.runtime.prepare(document, h.runtime.revision())).rejects.toThrow(/MIDI/);
+    routing.midiBindings[1].locked = false;
+    document.extensions.WEBRC.wiringV1 = [{ type: 'midi', a: 'desk-midi', b: 'midi-out' }];
+    await expect(h.runtime.prepare(document, h.runtime.revision())).rejects.toThrow(/Invalid Memory wiring/);
+    expect(h.base.prepare).not.toHaveBeenCalled();
+  });
+
+  it('detects desk edit-and-revert during pending audio transactions', async () => {
+    const h = harness();
+    const document = await h.runtime.capture();
+    const before = memorySections.browser.signature;
+    const candidate = await h.runtime.prepare(document, h.runtime.revision());
+    deskOverrides.browser.value = { 'desk-phones': { deviceId: 'test', channel: 1, channelCount: 2 } };
+    deskOverrides.browser.value = {};
+    expect(memorySections.browser.signature).toBe(before);
+    await expect(candidate.commit()).rejects.toThrow(/changed/);
+    expect(h.commit).not.toHaveBeenCalled();
+    await candidate.dispose();
+  });
+
+  it.each(['browser', 'native'] as const)('publishes %s connections on commit and rejects power cables in Memory', async (mode) => {
+    const h = harness(mode);
+    const wiring = memoryWiring[mode];
+    cleanups.push(() => wiring.adopt([]));
+    const patch = [
+      { type: 'ts' as const, a: 'inst-1-l', b: 'main-l' },
+      { type: 'ts' as const, a: 'inst-1-r', b: 'main-r' },
+    ];
+    wiring.update(patch);
+    const doc = await h.runtime.capture();
+    expect(doc.extensions.WEBRC.wiringV1).toEqual(patch);
+    h.runtime.selectEmpty?.();
+    const candidate = await h.runtime.prepare(doc, h.runtime.revision());
+    expect(wiring.capture()).toEqual([]);
+    await candidate.commit();
+    await candidate.dispose();
+    expect(wiring.capture()).toEqual(patch);
+    doc.extensions.WEBRC.wiringV1 = [{ type: 'dc', a: 'dc-in', b: 'ac-1' }];
+    await expect(h.runtime.prepare(doc, h.runtime.revision())).rejects.toThrow(/Invalid Memory cable/);
+    expect(h.commit).toHaveBeenCalledOnce();
   });
 
   it.each(['browser', 'native'] as const)('captures and recalls all four banks and switch profiles for %s after audio publication', async (mode) => {

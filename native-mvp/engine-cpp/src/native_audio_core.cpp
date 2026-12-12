@@ -1,4 +1,5 @@
 #include "native_audio_core.hpp"
+#include "native_route_streams.hpp"
 #include "native_official_fx.hpp"
 #include "native_hrm_auto_processor.hpp"
 
@@ -280,6 +281,15 @@ bool NativeAudioCore::setMixerLevel(unsigned int channel, unsigned int percent, 
     return true;
 }
 
+bool NativeAudioCore::setTrackFaderLevel(unsigned int trackId, unsigned int percent, std::string& error) {
+    if (trackId < 1U || trackId > kNativeTrackCount || percent > 100U) {
+        error = "Track ID must be 1..5 and fader level 0..100.";
+        return false;
+    }
+    trackFaderLevels_[trackId - 1U].store(percent, std::memory_order_release);
+    return true;
+}
+
 NativeTrackPhaseProvenance NativeAudioCore::readTrackPhaseProvenance(std::size_t trackIndex) const noexcept {
     NativeTrackPhaseProvenance value{};
     if (trackIndex >= kNativeTrackCount) return value;
@@ -398,8 +408,13 @@ EngineStatus NativeAudioCore::getStatus() const {
     status.mixerLoopLevel = mixerLoopLevel_.load(std::memory_order_acquire);
     status.mixerInputLevel = mixerInputLevel_.load(std::memory_order_acquire);
     for (std::size_t i = 0U; i < mixerLevels_.size(); ++i) status.mixerLevels[i] = mixerLevels_[i].load(std::memory_order_acquire);
+    for (std::size_t i = 0U; i < kNativeTrackCount; ++i) status.trackFaderLevels[i] = trackFaderLevels_[i].load(std::memory_order_acquire);
     status.engineRunning = engineRunning_.load(std::memory_order_acquire);
     if (currentConfig_) {
+        status.audioRoutes = currentConfig_->audioRoutes;
+        if (deskStreams_) status.audioRouteStatus = deskStreams_->status();
+        else if (status.audioRoutes) for (const auto& route : *status.audioRoutes)
+            status.audioRouteStatus.push_back({route.portId, false, 0.0f, 0, 0, 0.0, {}});
         status.backend = currentConfig_->backend;
         status.outputBackend = currentConfig_->outputBackend;
         status.inputChannel = currentConfig_->inputChannel;
@@ -765,6 +780,8 @@ EngineStatus NativeAudioCore::getStatus() const {
     }
     if (audio_ && audio_->isStreamOpen()) {
         status.streamTimeSeconds = audio_->getStreamTime();
+    } else if (deskStreams_ && currentConfig_ && currentConfig_->sampleRate) {
+        status.streamTimeSeconds = static_cast<double>(publishedCallbackFrameCursor_.load()) / currentConfig_->sampleRate;
     } else if (captureAudio_ && captureAudio_->isStreamOpen()) {
         status.streamTimeSeconds = captureAudio_->getStreamTime();
     }
@@ -932,6 +949,26 @@ bool NativeAudioCore::applyConfig(const EngineConfig& config, std::string& error
         error = "A Native project import is pending; wait for its generation status before changing the audio configuration.";
         updateLastErrorLocked(error);
         return false;
+    }
+    // A cable gate or track send on an existing stream may change during
+    // recording. Never reopen hardware for these changes.
+    if (currentConfig_ && deskStreams_ && config.audioRoutes &&
+        config.sampleRate == currentConfig_->sampleRate &&
+        config.bufferFrames == currentConfig_->bufferFrames &&
+        config.nativeLooperStorageBudgetBytes == currentConfig_->nativeLooperStorageBudgetBytes &&
+        config.monitoringEnabled == currentConfig_->monitoringEnabled &&
+        config.inputDeviceId == currentConfig_->inputDeviceId && config.outputDeviceId == currentConfig_->outputDeviceId &&
+        config.backend == currentConfig_->backend && config.outputBackend == currentConfig_->outputBackend &&
+        config.inputChannel == currentConfig_->inputChannel && config.inputChannelCount == currentConfig_->inputChannelCount &&
+        config.outputChannel == currentConfig_->outputChannel && config.outputChannelCount == currentConfig_->outputChannelCount) {
+        auto checked = config;
+        if (!validateConfigLocked(checked, error)) return false;
+        if (deskStreams_->update(*checked.audioRoutes, deskFx_,
+            [&](DeskRouteFx& fx) { return prepareDeskFx(*checked.audioRoutes, fx); })) {
+            currentConfig_ = std::move(checked);
+            lastError_.clear();
+            return true;
+        }
     }
     if (hasActiveSynchronizedRecordingLocked()) {
         error = "Audio reconfiguration is blocked during a Native LOOP SYNC recording; finish it with measure STOP or PCM-preserving emergency STOP first.";
@@ -3631,6 +3668,18 @@ NativeSharedFxBankResult NativeAudioCore::setNativeSharedFxBank(NativeCatalogFxP
     if (running) {
         // Keep the graph readers and other FX control writers out through the
         // callback handoff. The callback neither waits nor frees processors.
+        if (deskFx_) {
+            const auto* pattern = nativeRhythmPatternByIndex(nativeRhythmConfig_.patternIndex);
+            const auto quarters = pattern ? static_cast<float>(pattern->meterNumerator) * 4.0f /
+                static_cast<float>(pattern->meterDenominator) : 4.0f;
+            prepared.candidateRoutes = std::make_unique<DeskRouteFx>();
+            prepared.candidateRoutes->configure(*currentConfig_->audioRoutes);
+            if (!prepared.candidateRoutes->prepare(index, normalized, rate,
+                    static_cast<float>(nativeRhythmConfig_.bpm), quarters, &prepared.changed)) {
+                error = "Unable to prepare the route FX bank.";
+                return Result::Rejected;
+            }
+        }
         nativePendingSharedFxBank_.store(&prepared, std::memory_order_release);
         const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(400);
         while (!prepared.applied.load(std::memory_order_acquire)) {
@@ -3824,6 +3873,19 @@ bool NativeAudioCore::queueNativeCatalogMidiEvent(
             ? oscVocProcessor->queueNoteOn(channel - 1, note, velocity, absoluteFrame)
             : oscVocProcessor->queueNoteOff(channel - 1, note, absoluteFrame))
         : hrmAutoProcessor->queueMidiEvent(noteOn, channel, note, velocity, absoluteFrame);
+    if (queued && deskFx_ && trackId == 0U) {
+        bool accepted = true;
+        deskFx_->visit(path == NativeCatalogFxPath::Input ? 0U : 1U, [&](NativeEffectBank& group) {
+            auto* clone = group.processor(slot);
+            if (auto* voc = dynamic_cast<NativeOscVocProcessor*>(clone))
+                accepted &= noteOn ? voc->queueNoteOn(channel - 1, note, velocity, absoluteFrame)
+                                   : voc->queueNoteOff(channel - 1, note, absoluteFrame);
+            else if (auto* hrm = dynamic_cast<NativeHrmAutoProcessor*>(clone))
+                accepted &= hrm->queueMidiEvent(noteOn, channel, note, velocity, absoluteFrame);
+            else accepted = false;
+        });
+        if (!accepted) { error = "A Native route MIDI processor rejected the event."; return false; }
+    }
     if (!queued) {
         const auto statusFrame = currentProcessorFrame();
         if (lateCount() != lateBefore || absoluteFrame < statusFrame ||
@@ -5289,6 +5351,17 @@ bool NativeAudioCore::beginProjectArchiveImport(
                     if (!candidate.setBypassed(slot, saved.bypassed, 0U)) { error = "Invalid Memory FX bypass."; return false; }
                 }
             }
+            if (deskFx_) {
+                transaction->candidateRoutes = std::make_unique<DeskRouteFx>();
+                auto& candidate = *transaction->candidateRoutes;
+                candidate.configure(*currentConfig_->audioRoutes);
+                const float quarterNotes = static_cast<float>(archive.transport.timeSignatureNumerator) * 4.0f /
+                    static_cast<float>(archive.transport.timeSignatureDenominator);
+                for (unsigned path = 0; path < 2; ++path)
+                    if (!candidate.prepare(path, memory->banks[path], sampleRate, static_cast<float>(archive.bpm), quarterNotes)) {
+                        error = "Unable to prepare Memory route effects."; return false;
+                    }
+            }
         } catch (const std::exception&) {
             error = "Unable to allocate complete Memory FX candidate; incumbent retained.";
             return false;
@@ -5625,7 +5698,54 @@ bool NativeAudioCore::ensureAudioInstanceLocked(std::unique_ptr<RtAudio>& instan
     return true;
 }
 
+bool NativeAudioCore::prepareDeskFx(const std::vector<DeskAudioRoute>& routes, DeskRouteFx& graph) {
+    graph.configure(routes);
+    const auto* pattern = nativeRhythmPatternByIndex(nativeRhythmConfig_.patternIndex);
+    const auto quarters = pattern ? static_cast<float>(pattern->meterNumerator) * 4.0f /
+        static_cast<float>(pattern->meterDenominator) : 4.0f;
+    for (unsigned path = 0; path < 2; ++path) {
+        const auto& bank = path ? outputStage_->trackFxBank() : nativeInputFxBank_;
+        NativeSharedFxBankSlots slots;
+        for (std::size_t i = 0; i < slots.size(); ++i) {
+            auto& slot = slots[i];
+            slot.effectId = bank.effectId(static_cast<NativeEffectSlot>(i));
+            slot.parameters = nativeCatalogAuthoredParameters_[path][i];
+            slot.bypassed = path ? nativeCatalogSlotBypassed_[i] : nativeInputCatalogSlotBypassed_[i];
+        }
+        if (!graph.prepare(path, slots, currentConfig_->sampleRate, static_cast<float>(nativeRhythmConfig_.bpm), quarters))
+            return false;
+    }
+    return true;
+}
+
 bool NativeAudioCore::validateConfigLocked(EngineConfig& config, std::string& error) const {
+    if (config.audioRoutes) {
+        if (config.sampleRate < 8000U || config.sampleRate > LooperCore::kMaximumSampleRate ||
+            config.bufferFrames > kMaxCallbackFrames || config.audioRoutes->size() > 32U) {
+            error = "Invalid audio route format or count."; return false;
+        }
+        std::string asio;
+        std::vector<std::string> ports;
+        for (const auto& r : *config.audioRoutes) {
+            unsigned id = 0U;
+            if (r.portId.empty() || std::find(ports.begin(), ports.end(), r.portId) != ports.end() ||
+                (r.backend != "ASIO" && r.backend != "WASAPI") ||
+                !parseDeviceId(r.deviceId, id) || makeDeviceId(r.backend, id) != r.deviceId ||
+                r.channel < 1U || r.channel > 1024U || (r.channelCount != 1U && r.channelCount != 2U) ||
+                !std::isfinite(r.gain) || r.gain < 0.0f || r.gain > 2.0f ||
+                r.sides == 0U || r.sides > 3U || r.tracks > 31U) {
+                error = "Invalid audio route for port " + r.portId; return false;
+            }
+            ports.push_back(r.portId);
+            if (r.connected && r.backend == "ASIO") {
+                if (!asio.empty() && asio != r.deviceId) {
+                    error = "ASIO routes must share one driver. Additional WASAPI devices are supported."; return false;
+                }
+                asio = r.deviceId;
+            }
+        }
+        return true;
+    }
     const auto backendKey = backendToString(config.backend);
     const auto inputsIt = deviceCatalog_.inputsByBackend.find(backendKey);
     const auto outputBackend = config.outputBackend.value_or(config.backend);
@@ -5719,8 +5839,8 @@ bool NativeAudioCore::openStreamLocked(std::string& error) {
 
     unsigned int inputDeviceId = 0;
     unsigned int outputDeviceId = 0;
-    if (!parseDeviceId(currentConfig_->inputDeviceId, inputDeviceId) ||
-        !parseDeviceId(currentConfig_->outputDeviceId, outputDeviceId)) {
+    if (!currentConfig_->audioRoutes && (!parseDeviceId(currentConfig_->inputDeviceId, inputDeviceId) ||
+        !parseDeviceId(currentConfig_->outputDeviceId, outputDeviceId))) {
         error = "Invalid device id.";
         return false;
     }
@@ -5817,6 +5937,29 @@ bool NativeAudioCore::openStreamLocked(std::string& error) {
     }
     resetRuntimeStateLocked();
 
+    if (currentConfig_->audioRoutes) {
+        inputChannels_ = deviceOutputChannels_ = 2U;
+        callbackExecutionState_.store(0U, std::memory_order_release);
+        try {
+            deskStreams_ = std::make_unique<NativeRouteStreams>();
+            deskMatrix_ = &deskStreams_->matrix;
+            deskFx_ = std::make_unique<DeskRouteFx>();
+            if (!prepareDeskFx(*currentConfig_->audioRoutes, *deskFx_)) {
+                error = "Unable to prepare Native route effects.";
+                closeStreamLocked();
+                return false;
+            }
+            if (!deskStreams_->start(*currentConfig_, &NativeAudioCore::audioCallback, this, error)) {
+                closeStreamLocked(); return false;
+            }
+            inputBufferFrames_ = outputBufferFrames_ = deskStreams_->quantum();
+            if (deskStreams_->hasHardware()) markHardwareStreamOpened();
+        } catch (const std::exception& e) {
+            error = e.what(); closeStreamLocked(); return false;
+        }
+        engineRunning_.store(true, std::memory_order_release);
+        return true;
+    }
     if (split) {
         if (!ensureAudioInstanceLocked(audio_, outputBackend, error) ||
             !ensureAudioInstanceLocked(captureAudio_, currentConfig_->backend, error)) {
@@ -5968,6 +6111,9 @@ bool NativeAudioCore::openStreamLocked(std::string& error) {
 
 void NativeAudioCore::closeStreamLocked() noexcept {
     callbackExecutionState_.fetch_or(kCallbackGateClosed, std::memory_order_acq_rel);
+    deskStreams_.reset();
+    deskMatrix_ = nullptr;
+    deskFx_.reset();
     const auto closeDevice = [](RtAudio* stream) noexcept {
         if (!stream) return;
         // RtAudio's ASIO stop and abort both wait indefinitely for drain
@@ -6167,27 +6313,34 @@ void NativeAudioCore::applyNativeCatalogFxCommands() noexcept {
         bool applied = processor != nullptr;
         if (processor != nullptr && command.type == NativeCatalogFxCommand::Type::SetBypassed) {
             processor->setBypassed(command.value >= 0.5f);
+            if (deskFx_ && command.trackId == 0) deskFx_->visit(command.path == NativeCatalogFxPath::Input ? 0U : 1U,
+                [&](NativeEffectBank& copy) { applied &= copy.setBypassed(command.slot, command.value >= 0.5f); });
             published.appliedBypassed.store(processor->isBypassed(), std::memory_order_release);
             if (published.controlFaultRevision.load(std::memory_order_relaxed) != command.revision) {
                 published.appliedRevision.store(command.revision, std::memory_order_release);
             }
         } else if (processor != nullptr && command.type == NativeCatalogFxCommand::Type::SetParameter) {
             const auto* descriptor = findNativeEffectDescriptor(processor->stableId());
+            const auto set = [&](std::string_view id) {
+                bool ok = processor->setParameter(id, command.value);
+                if (deskFx_ && command.trackId == 0) deskFx_->visit(command.path == NativeCatalogFxPath::Input ? 0U : 1U,
+                    [&](NativeEffectBank& copy) { ok &= copy.setParameter(command.slot, id, command.value); });
+                return ok;
+            };
             if (command.parameterIndex == kLegacyFilterQParameterIndex) {
                 applied = descriptor != nullptr && findNativeEffectLegacyParameter(processor->stableId(), "q") != nullptr &&
-                    processor->setParameter("q", command.value);
+                    set("q");
             } else if (command.parameterIndex == kOfficialTempoParameterIndex) {
-                applied = processor->setParameter("official_bpm", command.value);
+                applied = set("official_bpm");
             } else if (command.parameterIndex == kOfficialMeterParameterIndex) {
-                applied = processor->setParameter("official_quarter_notes_per_measure", command.value);
+                applied = set("official_quarter_notes_per_measure");
             } else {
                 std::size_t officialCount = 0U;
                 const auto* officialParameters = nativeEffectOfficialParameters(processor->stableId(), officialCount);
                 if (descriptor != nullptr && command.parameterIndex < descriptor->parameterCount) {
-                    applied = processor->setParameter(descriptor->parameters[command.parameterIndex].id, command.value);
+                    applied = set(descriptor->parameters[command.parameterIndex].id);
                 } else if (descriptor != nullptr && command.parameterIndex - descriptor->parameterCount < officialCount) {
-                    applied = processor->setParameter(officialParameters[command.parameterIndex - descriptor->parameterCount].id,
-                        command.value);
+                    applied = set(officialParameters[command.parameterIndex - descriptor->parameterCount].id);
                 } else applied = false;
             }
         } else {
@@ -6207,6 +6360,7 @@ void NativeAudioCore::applyNativeSharedFxBankAtCallback() noexcept {
     const auto index = change->path == NativeCatalogFxPath::Input ? 0U : 1U;
     auto& bank = index == 0U ? nativeInputFxBank_ : outputStage_->trackFxBank();
     bank.swapPreparedSlots(change->candidate, change->changed);
+    if (change->candidateRoutes) deskFx_->swapSlots(index, *change->candidateRoutes, change->changed);
     for (std::size_t slot = 0; slot < change->changed.size(); ++slot) {
         if (change->changed[slot]) nativeSharedFxPublished_[index][slot].processingFaulted.store(false, std::memory_order_relaxed);
     }
@@ -6440,6 +6594,7 @@ void NativeAudioCore::prepareVocoderCarriers(unsigned int frames) noexcept {
         };
         visitBank(nativeInputFxBank_); visitBank(outputStage_->trackFxBank());
         for (auto& bank : nativePerTrackFxBanks_) visitBank(bank);
+        if (deskFx_) for (unsigned path = 0; path < 2; ++path) deskFx_->visit(path, visitBank);
     };
     visitProcessors([&](NativeEffectProcessor& processor) {
         const auto track = processor.vocoderCarrierTrack();
@@ -6582,6 +6737,10 @@ ProcessStats NativeAudioCore::processNativeTracksForCallback(
         synchronizeOscVocSlotClocks(bank, callbackFrameCursor_);
         synchronizeHrmAutoSlotClocks(bank, callbackFrameCursor_);
     }
+    if (deskFx_) for (unsigned path = 0; path < 2; ++path) deskFx_->visit(path, [&](NativeEffectBank& bank) {
+        synchronizeOscVocSlotClocks(bank, callbackFrameCursor_);
+        synchronizeHrmAutoSlotClocks(bank, callbackFrameCursor_);
+    });
     NativeEffectBank* const trackFx = &outputStage_->trackFxBank();
     const bool trackFxActive = trackFx->hasEffects();
     NativePitchProcessor* const monoProcessor = nativePitchRuntimeMode_ == NativePitchMode::LivePolyPhaseVocoder
@@ -6596,6 +6755,9 @@ ProcessStats NativeAudioCore::processNativeTracksForCallback(
 
     std::array<float, 7> mixerGain{};
     for (std::size_t i = 0U; i < mixerGain.size(); ++i) mixerGain[i] = mixerLevels_[i].load(std::memory_order_acquire) / 100.0f;
+    for (std::size_t track = 0U; track < kNativeTrackCount; ++track) {
+        mixerGain[track + 2U] *= trackFaderLevels_[track].load(std::memory_order_acquire) / 100.0f;
+    }
     const std::size_t sampleCount = static_cast<std::size_t>(frames) * outputChannels_;
     std::fill_n(outputInterleaved, sampleCount, 0.0f);
     if (playbackBufferAvailable) std::fill_n(playbackBus, sampleCount, 0.0f);
@@ -6661,7 +6823,8 @@ ProcessStats NativeAudioCore::processNativeTracksForCallback(
                     const auto offset = static_cast<std::size_t>(frame) * rawInputChannels;
                     float peak = 0.0f;
                     for (unsigned int channel = 0U; channel < rawInputChannels; ++channel) {
-                        const float sample = rawInputInterleaved[offset + channel];
+                        const float sample = deskMatrix_ && !inputMuted
+                            ? deskMatrix_->records[track][offset + channel] : rawInputInterleaved[offset + channel];
                         if (std::isfinite(sample)) peak = std::max(peak, std::fabs(sample));
                     }
                     if (peak >= threshold) {
@@ -6689,6 +6852,8 @@ ProcessStats NativeAudioCore::processNativeTracksForCallback(
                 ? rawInputInterleaved + static_cast<std::size_t>(segmentStart) * rawInputChannels : nullptr;
             unsigned int segmentProcessedChannels = rawInputChannels;
             const float* segmentProcessed = processInputFxForCallback(segmentRaw, segmentFrames, &segmentProcessedChannels);
+            if (deskFx_) deskFx_->processInputs(*deskMatrix_, static_cast<std::size_t>(segmentStart) * 2U,
+                segmentFrames, inputMuted);
             bool pitchRequested = false;
             std::uint64_t shortest = std::numeric_limits<std::uint64_t>::max();
             for (std::size_t track = 0U; track < kNativeTrackCount; ++track) {
@@ -6723,6 +6888,10 @@ ProcessStats NativeAudioCore::processNativeTracksForCallback(
                 const bool fxApply = nativeTrackFxApplyRuntime_[track];
                 const float* input = fxApply ? segmentProcessed : segmentRaw;
                 unsigned int channels = fxApply ? segmentProcessedChannels : rawInputChannels;
+                if (deskMatrix_ && !inputMuted && (deskMatrix_->distinct & (1U << track))) {
+                    input = deskFx_->input(*deskMatrix_, track, fxApply) + static_cast<std::size_t>(segmentStart) * 2U;
+                    channels = 2U;
+                }
                 std::uint8_t bounceMask = 0U;
                 const auto state = looperForTrack(track).state();
                 if (bouncePrepared && nativeBounceRuntime_.bounceIn[track] &&
@@ -6769,6 +6938,14 @@ ProcessStats NativeAudioCore::processNativeTracksForCallback(
             const auto segmentSamples = static_cast<std::size_t>(segmentFrames) * outputChannels_;
             const auto segmentOffset = static_cast<std::size_t>(segmentStart) * outputChannels_;
             float* const segmentOutput = outputInterleaved + segmentOffset;
+            if (deskMatrix_ && !inputMuted && looper_.monitoringEnabled()) {
+                const auto* live = deskMatrix_->customThru
+                    ? deskFx_->input(*deskMatrix_, 5U, true) + segmentOffset : segmentProcessed;
+                if (live) for (std::size_t i = 0; i < segmentSamples; ++i) {
+                    segmentOutput[i] = live[i];
+                    deskMatrix_->monitor[segmentOffset + i] = live[i] * mixerGain[1U];
+                }
+            }
             if (playbackBufferAvailable) {
                 std::fill_n(playbackBus, segmentSamples, 0.0f);
                 std::fill_n(nativeTrackDryPlaybackScratch_.data(), segmentSamples, 0.0f);
@@ -6794,7 +6971,7 @@ ProcessStats NativeAudioCore::processNativeTracksForCallback(
                 if (historyPinSuppressesPlayback(track)) continue;
                 const auto* mix = nativeSegmentBuffers_->mix[track].data() + segmentOffset;
                 auto* playback = nativeSegmentBuffers_->playback[track].data() + segmentOffset;
-                for (std::size_t sample = 0U; sample < segmentSamples; ++sample)
+                if (!deskMatrix_) for (std::size_t sample = 0U; sample < segmentSamples; ++sample)
                     segmentOutput[sample] += mix[sample] - (playbackBufferAvailable ? playback[sample] : 0.0f);
                 if (playbackBufferAvailable && nativePitchRuntimeTrackId_ == track + 1U) processPitch(playback);
                 auto& bank = nativePerTrackFxBanks_[track];
@@ -6809,6 +6986,10 @@ ProcessStats NativeAudioCore::processNativeTracksForCallback(
                         for (std::size_t sample = 0U; sample < segmentSamples; sample += 2U) {
                             const float l = playback[sample] * gain, r = playback[sample + 1U] * gain;
                             const auto [left, right] = dsp::panStereo(l, r, pan < 0, c, sn);
+                            if (deskMatrix_) {
+                                deskMatrix_->stems[track][segmentOffset + sample] = left;
+                                deskMatrix_->stems[track][segmentOffset + sample + 1U] = right;
+                            }
                             segmentTrackPeaks[track] = std::max(segmentTrackPeaks[track], std::fabs(left));
                             segmentTrackSquares[track] += static_cast<double>(left) * left;
                             observe(5U + track, sample, left);
@@ -6821,6 +7002,7 @@ ProcessStats NativeAudioCore::processNativeTracksForCallback(
                     } else {
                         for (std::size_t sample = 0U; sample < segmentSamples; ++sample) {
                             const float value = playback[sample] * mixerGain[track + 2U];
+                            if (deskMatrix_) deskMatrix_->stems[track][segmentOffset + sample] = value;
                             segmentTrackPeaks[track] = std::max(segmentTrackPeaks[track], std::fabs(value));
                             segmentTrackSquares[track] += static_cast<double>(value) * value;
                             observe(5U + track, sample, value);
@@ -6830,6 +7012,8 @@ ProcessStats NativeAudioCore::processNativeTracksForCallback(
                 }
             }
             if (playbackBufferAvailable) {
+                if (deskFx_) deskFx_->processOutputs(*deskMatrix_, segmentOffset, segmentFrames,
+                    nativeTrackFxApplyRuntime_, mixerGain[0U] * mixerGain[1U]);
                 if (trackFxActive) trackFx->processInPlaceNoPeak(playbackBus, segmentFrames, outputChannels_);
                 for (std::size_t sample = 0U; sample < segmentSamples; ++sample)
                     playbackBus[sample] = (playbackBus[sample] + nativeTrackDryPlaybackScratch_[sample]) * loopGain;
@@ -6840,6 +7024,10 @@ ProcessStats NativeAudioCore::processNativeTracksForCallback(
             for (std::size_t sample = 0U; sample < segmentSamples; ++sample) {
                 const float loop = playbackBufferAvailable ? playbackBus[sample] : 0.0f;
                 const float rhythm = nativeTrackMixScratch_[sample];
+                if (deskMatrix_) {
+                    deskMatrix_->loop[segmentOffset + sample] = loop * mixerGain[0U] * mixerGain[1U];
+                    deskMatrix_->rhythm[segmentOffset + sample] = rhythm * mixerGain[0U] * mixerGain[1U];
+                }
                 observe(1, sample, loop);
                 observe(2, sample, (loop + rhythm) * mixerGain[0U]);
                 observe(3, sample, rhythm);
@@ -7319,6 +7507,7 @@ bool NativeAudioCore::applyProjectImportAtCallback() noexcept {
             recordActionAppliedRevision_.fetch_add(1U, std::memory_order_acq_rel);
         }
         nativeInputFxBank_.swapPrepared(transaction->candidateFxBanks[0U]);
+        if (transaction->candidateRoutes) deskFx_.swap(transaction->candidateRoutes);
         outputStage_.swap(transaction->candidateOutputStage);
         nativePitchProcessor_.swap(transaction->candidatePitch);
         nativePolyPitchProcessor_.swap(transaction->candidatePolyPitch);

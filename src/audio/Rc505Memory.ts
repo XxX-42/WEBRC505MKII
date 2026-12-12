@@ -102,19 +102,24 @@ export async function encodeRc505Memory(document: Rc505MemoryDocument): Promise<
   result.set(bytes, HEADER_BYTES); result.set(archive, HEADER_BYTES + bytes.length);
   return result;
 }
-export async function decodeRc505Memory(bytes: Uint8Array): Promise<Rc505MemoryDocument> {
+export function readMemoryMetadata(bytes: Uint8Array) {
   if (bytes.byteLength < HEADER_BYTES || bytes.byteLength > MAX_RC505_PROJECT_FILE_BYTES
     || !MAGIC.every((v, i) => bytes[i] === v)) throw new Error('Not a supported RC505 semantic Memory envelope.');
   const length = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength).getUint32(8, true);
   if (length < 1 || length > META_LIMIT || HEADER_BYTES + length >= bytes.byteLength) throw new Error('Invalid Memory envelope length.');
   const metadata: unknown = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes.subarray(HEADER_BYTES, HEADER_BYTES + length)));
   validateRc505MemoryMetadata(metadata);
-  const document = { ...metadata, archive: bytes.slice(HEADER_BYTES + length) };
+  return { metadata, archiveOffset: HEADER_BYTES + length };
+}
+export async function decodeRc505Memory(bytes: Uint8Array): Promise<Rc505MemoryDocument> {
+  const { metadata, archiveOffset } = readMemoryMetadata(bytes);
+  const document = { ...metadata, archive: bytes.slice(archiveOffset) };
   await validateArchive(document);
   return document;
 }
 
 export interface Rc505MemoryRuntime {
+  selectEmpty?(): void;
   hostId?(): string | undefined;
   /** Changes on every PCM, transport or semantic edit, including edit-and-revert. */
   revision(): string;
@@ -322,7 +327,7 @@ export class Rc505Memory {
           timeSignatureDenominator: live.transport.timeSignatureDenominator },
       }, { version: live.version });
       document = { ...incumbent, name, memoryNumber: options.slot, archive: empty,
-        extensions: { WEBRC: { ...incumbent.extensions.WEBRC, pcmManifestSha256: await projectArchiveManifestSha256(empty) } } };
+        extensions: { WEBRC: { ...incumbent.extensions.WEBRC, wiringV1: [], deskV1: {}, pcmManifestSha256: await projectArchiveManifestSha256(empty) } } };
     }
     if (archive && bytes) {
       // Legacy files carry PCM/transport only. Keep the incumbent authored configuration.
@@ -353,7 +358,10 @@ export class Rc505Memory {
       } else await this.store.recovery(recovery);
     }
     this.assertRevision(revision, 'Memory changed before recovery was secured.');
-    if (alreadyEmpty && options.slot !== undefined) return this.selectEmpty(options.slot);
+    if (alreadyEmpty && options.slot !== undefined) {
+      this.runtime.selectEmpty?.();
+      return this.selectEmpty(options.slot);
+    }
     await this.install(document, revision, options.slot ?? null, !options.draft && (options.slot !== undefined || (options.importFile === true && !legacy)));
     if (!bytes) this.writableSlot = null;
   }

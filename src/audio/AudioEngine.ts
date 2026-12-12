@@ -1,7 +1,7 @@
 import type { TrackAudio } from './TrackAudio';
 import type { Rc505MemoryRuntime } from './Rc505Memory';
 import { fenceRc505MemoryRuntime } from './Rc505MemoryRuntimeFence';
-import type { MixerChannel, MixerState } from './Mixer';
+import { assertTrackFader, type MixerChannel, type MixerState } from './Mixer';
 import type { RecordPlaySettings, RecordPlaySettingsPatch } from './RecordPlaySettings';
 import type { BrowserMidiSyncMode } from './AudioEngineInterface';
 import type { BrowserAutoRecSettings } from './BrowserAutoRecSettings';
@@ -370,10 +370,10 @@ export class AudioEngine {
     return (this.activeEngine as { monitoringEnabled?: boolean }).monitoringEnabled ?? false;
   }
 
-  public async init() {
+  public async init(options?: { restoreAuthorizedInput: boolean }) {
     if (this.currentMode === 'browser') {
       const browser = this.browser;
-      await browser.init();
+      await browser.init(options);
       this.applyRecoveredBrowserOutputGain(browser);
       return;
     }
@@ -517,6 +517,11 @@ export class AudioEngine {
         historyBudgetBytes: sourceSnapshot.pcmHistoryBudget.limitBytes,
       });
       await replacement.restoreRecoverySnapshot(runtime.snapshot);
+      for (const [index, track] of oldEngine.tracks.entries()) {
+        if (track.physicalFader != null && track.physicalFader !== 100) {
+          replacement.tracks[index]!.setPhysicalFader(track.physicalFader);
+        }
+      }
       this.adoptRecoveredBrowserEngine(oldEngine, sourceSnapshot, replacement, runtime.snapshot);
     } catch (error) {
       if (runtime) {
@@ -618,6 +623,14 @@ export class AudioEngine {
 
   public async setInputDevice(deviceId: string) {
     await this.activeEngine.setInputDevice(deviceId);
+  }
+
+  public async applyRoutingGraph(graph: import('./DeskRouting').RoutingGraph | null) {
+    return this.activeEngine.applyRoutingGraph(graph);
+  }
+
+  public getRoutingStatus(): import('./DeskRouting').RoutingStatus[] {
+    return this.activeEngine.getRoutingStatus();
   }
 
   public getNativeAudioRoutes() {
@@ -989,6 +1002,18 @@ export class AudioEngine {
   }
 
   public getMixerState(): MixerState { return this.activeEngine.getMixerState(); }
+  public supportsTrackFader(): boolean {
+    return this.currentMode === 'browser' || this.nativeEngine.supportsTrackFader();
+  }
+  public getTrackFader(trackId: number): number {
+    return this.currentMode === 'native' ? this.nativeEngine.getTrackFader(trackId)
+      : this.browser.tracks[trackId - 1]?.physicalFader ?? 100;
+  }
+  public async setTrackFader(trackId: number, percent: number): Promise<void> {
+    assertTrackFader(trackId, percent);
+    if (this.currentMode === 'native') return this.nativeEngine.setTrackFader(trackId, percent);
+    this.browser.tracks[trackId - 1]!.setPhysicalFader(percent);
+  }
   public getTrackControlIdentity(): string {
     if (this.currentMode === 'native') return `${this.modeGeneration}:native`;
     const context = this.browser.context;
@@ -1397,6 +1422,10 @@ export class AudioEngine {
       );
     }
     return this.nativeMidiInput.connect();
+  }
+
+  public dispatchDeskMidiNote(event: MidiNoteEvent): void {
+    if (this.currentMode === 'browser') this.browserEngine?.dispatchDeskMidiNote(event);
   }
 
   public disconnectMidiInput(): void {

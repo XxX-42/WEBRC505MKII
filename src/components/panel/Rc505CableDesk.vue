@@ -1,35 +1,49 @@
 <template>
   <div ref="scene" class="cable-scene" data-testid="wiring-scene"
-    @pointermove="movePointer" @pointerup="releasePointer" @pointercancel="cancelPointer" @lostpointercapture="cancelPointer">
-    <section class="cable-table" :style="{ height: deskHeight + 'px', '--desk': 'url(' + assetRoot + 'graphite-desk.png)' }" :aria-label="words.table">
-      <div class="table-toolbar" :class="{ collapsed }">
-        <div v-show="!collapsed">
+    @pointermove="movePointer" @pointerup="releasePointer" @pointercancel="cancelPointer" @lostpointercapture.self="cancelPointer">
+    <section id="rc505-cable-table" class="cable-table" :style="{ '--strip-height': stripHeight + 'px', height: deskHeight + 'px', '--desk': 'url(' + assetRoot + 'graphite-desk.png)' }" :aria-label="words.table">
+      <button data-testid="wiring-toggle" class="desk-reveal" type="button"
+        aria-controls="rc505-cable-table" :aria-expanded="!collapsed" @click="toggleDesk">
+        <span>{{ collapsed ? words.expand : words.collapse }}
+          <svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true">
+            <path d="m3 6 5 5 5-5" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" />
+          </svg>
+        </span>
+      </button>
+      <div v-show="!collapsed" class="table-toolbar">
+        <div>
           <h2>{{ words.table }}</h2>
           <p class="wiring-status" role="status" aria-live="polite">{{ message || words.instructions }}</p>
         </div>
-        <form v-show="!collapsed" class="cable-stock" @submit.prevent="addCable">
+        <nav class="routing-buttons" :aria-label="isChinese ? '设备设置' : 'Device settings'">
+          <button type="button" data-testid="desk-audio" @click="emit('configure','audio')">{{ isChinese ? '音频路由' : 'Audio routing' }}</button>
+          <button type="button" data-testid="desk-midi" @click="emit('configure','midi')">MIDI</button>
+        </nav>
+        <form class="cable-stock" @submit.prevent="addCable">
           <select v-model="selectedType" :aria-label="words.type">
             <option v-for="type in typeIds" :key="type" :value="type">{{ cableLabel(type) }}</option>
           </select>
           <button type="submit">{{ words.add }}</button>
         </form>
-        <button class="desk-toggle" data-testid="wiring-toggle" type="button"
-          :aria-expanded="!collapsed" @click="toggleDesk">
-          {{ collapsed ? words.expand : words.collapse }}
-        </button>
       </div>
-      <span v-for="(cable,index) in cables" :key="cable.id" v-show="!collapsed && !cable.ends.some(tip => tip.portId)" class="stock-label"
+      <Rc505PowerStrip v-show="!collapsed" :enabled="mains" :zh="isChinese"
+        :picking="!!drag && activeCable?.type === 'dc'" :connected="adapterConnected"
+        @toggle="toggleMains" @plug="plugAdapter" />
+      <Rc505DeskDevices v-show="!collapsed" :zh="isChinese" :occupied="occupied"
+        :pedal-connected="pedalConnected" :collapsed="collapsed"
+        :endpoint-state="endpointState" @configure="emit('configure',$event)" @grab="fromDevice" />
+      <span v-for="(cable,index) in visibleCables" :key="cable.id" v-show="!collapsed && !cable.ends.some(tip => tip.portId)" class="stock-label"
         :style="{left: (index % 4 * 375 + 205) + 'px', top: labelTop(index) + 'px', lineHeight: labelHeight + 'px'}">
         {{ cableLabel(cable.type) }}
       </span>
     </section>
-    <slot :dc-connected="dcConnected" />
+    <slot :dc-connected="supplied" />
     <canvas ref="shadowCanvas" class="cable-shadows" :width="panelWidth" :height="Math.ceil(deskHeight + 138)" aria-hidden="true"></canvas>
     <canvas ref="wireCanvas" class="cable-bodies" :width="panelWidth * density" :height="Math.ceil((deskHeight + 138) * density)" aria-hidden="true"></canvas>
 
-    <template v-for="(cable,index) in cables" :key="cable.id">
+    <template v-for="(cable,index) in visibleCables" :key="cable.id">
       <button v-for="end in endIndexes" :key="end" class="plug-tip"
-        v-show="!collapsed || cable.ends[end].portId" :disabled="collapsed"
+        v-show="!collapsed || rearConnected(cable,end)" :disabled="collapsed"
         :class="{ moving: isMoving(cable,end), engaged: poseName(cable,end)==='inserted' }"
         :data-cable="cable.type" :data-cable-id="cable.id" :data-end="end"
         :data-connected-port="cable.ends[end].portId || undefined"
@@ -45,36 +59,41 @@
     </template>
 
     <template v-if="drag">
-      <button v-for="port in rearPorts" :key="port.id" type="button" class="desk-port"
+      <button v-for="port in targets" :key="port.id" type="button" class="desk-port"
         :class="{ target: hovered?.id === port.id, invalid: portIssue(port), keyboard: drag.pointerId === null }"
         :data-wiring-port="port.id" :data-port-issue="portIssue(port) || undefined"
-        :aria-label="port.label + (portIssue(port) ? ' · ' + words[portIssue(port)!] : '')"
-        :style="{left: port.x + 'px',top: (deskHeight + port.y) + 'px',width: port.radius * 2 + 'px',height: port.radius * 2 + 'px'}"
+        :aria-label="localizedPort(port) + (portIssue(port) ? ' · ' + words[portIssue(port)!] : '')"
+        :style="{left: port.x + 'px',top: portY(port) + 'px',width: port.radius * 2 + 'px',height: port.radius * 2 + 'px'}"
         @focus="keyboardPort = port.id" @click="connectFromKeyboard(port)" @keydown.left.prevent="stepPort(port,-1)"
-        @keydown.right.prevent="stepPort(port,1)" />
+        @keydown.right.prevent="stepPort(port,1)" @keydown.up.prevent="changeSide(true)" @keydown.down.prevent="changeSide(false)" />
     </template>
   </div>
 </template>
 
 <script setup lang="ts">
-import { computed, nextTick, onMounted, onUnmounted, ref, watchEffect } from 'vue';
+import { computed, nextTick, onMounted, onUnmounted, ref, watch, watchEffect } from 'vue';
+import { AudioEngine } from '../../audio/AudioEngine';
+import { connectedLinks, memoryWiring, restoreCables } from '../../composables/rc505MemoryWiring';
+import { previewMemoryWiring, useRc505Memory } from '../../composables/useRc505Memory';
+import Rc505PowerStrip from './Rc505PowerStrip.vue';
+import Rc505DeskDevices from './Rc505DeskDevices.vue';
+import { outlets, powerPatch, restorePower, readPower, savePower } from './rc505PowerStrip';
 import { useUiLanguage } from '../../composables/useUiLanguage';
 import seatedArtwork from './rc505SeatedArtwork.json';
-import { cableRowHeight, cableType, cableTypes, connectionIssue, createCable, paintCable, panelWidth, plugDimensions, rearPorts,
-  type CableTypeId, type DeskCable, type EndIndex, type PlugPose, type Point, type Port } from './rc505CableDesk';
+import { cableRowHeight, cableType, cableTypes, connectionIssue, createCable, paintCable, panelWidth, plugDimensions, patchPorts,
+  isDeskPort, peripheralHeight,
+  type CableTypeId, type DeskCable, type EndIndex, type PlugPose, type Point, type Port, type EndpointState } from './rc505CableDesk';
 
 const { language } = useUiLanguage();
 const copy = {
   zh: {
-    collapse: '收起桌面', expand: '展开桌面',
-    table: '桌面接线', instructions: '拖动线头接线。键盘用空格拾取、方向键选接口、Enter 插入、Delete 拔出、Esc 取消。',
+    expand: '展开接线', collapse: '收起接线', table: '桌面接线', instructions: '点击设备设置，拖动插孔或线头接线。空格拾取，方向键选口，Enter 插入，Delete 拔出，Esc 取消。',
     type: '线材类型', add: '添加线材', wrong: '插头与接口不匹配', occupied: '接口已占用',
     direction: '请选择另一方向的接口', ready: '松手插入', unplugged: '已拔出', cancelled: '已取消接线', picked: '选择插口或放回桌面',
     end: '端', seated: '已插入', onDesk: '桌面',
   },
   en: {
-    collapse: 'Collapse desk', expand: 'Expand desk',
-    table: 'Wiring desk', instructions: 'Drag a plug to connect. Space picks up, arrows select a jack, Enter connects, Delete unplugs, and Esc cancels.',
+    expand: 'Expand wiring desk', collapse: 'Collapse wiring desk', table: 'Wiring desk', instructions: 'Click gear to configure. Drag a socket or plug. Space picks up, arrows select, Enter connects, Delete unplugs, Esc cancels.',
     type: 'Cable type', add: 'Add cable', wrong: 'Plug does not fit', occupied: 'Jack is occupied',
     direction: 'Use a jack with the opposite direction', ready: 'Ready to connect', unplugged: 'Disconnected', cancelled: 'Wiring cancelled', picked: 'Choose a jack or return to the desk',
     end: 'end', seated: 'Connected', onDesk: 'On desk',
@@ -93,15 +112,41 @@ const scene = ref<HTMLElement | null>(null);
 const wireCanvas = ref<HTMLCanvasElement | null>(null);
 const shadowCanvas = ref<HTMLCanvasElement | null>(null);
 const density = Math.min(2, Math.ceil(window.devicePixelRatio));
-const cables = ref(typeIds.map((type,index) => createCable(type,index+1,index)));
-const dcConnected = computed(() => cables.value.some(cable => cable.type === 'dc' && cable.ends[0].portId === 'dc-in'));
+const mode = AudioEngine.getInstance().getMode();
+const wiring = memoryWiring[mode];
+const initialPower = readPower();
+const mains = ref(initialPower.enabled);
+const cables = ref(restorePower(restoreCables(wiring.capture()), initialPower));
+const power = computed(() => powerPatch(cables.value, mains.value));
+const supplied = computed(() => mains.value && power.value.leads.some(lead => lead.dc && lead.outlet));
+const adapterConnected = computed(() => power.value.leads.some(lead => lead.outlet));
+watch(power, (value, previous) => {
+  if (JSON.stringify(value) !== JSON.stringify(previous)) savePower(value);
+}, { flush: 'sync' });
+const occupied = computed(() => new Set(cables.value.flatMap(c => c.ends.flatMap(e => e.portId ? [e.portId] : []))));
 const selectedType = ref<CableTypeId>('ts');
-const collapsed = ref(false);
-const labelTop = (index: number) => Math.floor(index / 4) * cableRowHeight + 229;
+const emit = defineEmits<{ toggle: []; configure: [id: string]; links: [value: ReturnType<typeof connectedLinks>] }>();
+const props = defineProps<{ collapsed: boolean; endpointState?: Record<string, EndpointState> }>();
+const links = computed(() => connectedLinks(cables.value));
+const pedalConnected = computed(() => links.value.some(({type,a,b}) => type === 'control'
+  && ((a === 'ctl-exp' && b === 'desk-pedal') || (a === 'desk-pedal' && b === 'ctl-exp'))));
+watch(links, wiring.update, { flush: 'sync' });
+watch(links, next => emit('links', next), { immediate: true });
+const collapsed = computed(() => props.collapsed);
+const labelTop = (index: number) => Math.floor(index / 4) * cableRowHeight + 229 + peripheralHeight;
 const labelHeight = 17;
+const stripHeight = 52 / 3;
 const deskBottomGap = 24.5;
-const fullHeight = computed(() => labelTop(cables.value.length - 1) + labelHeight + deskBottomGap);
-const deskHeight = computed(() => collapsed.value ? 52 : fullHeight.value);
+// A direct patch can require a second cable of the same kind. Fully connected
+// cables use no shelf space, so their arrival must not push the sockets away.
+const fullHeight = computed(() => {
+  let last = typeIds.length - 1;
+  cables.value.forEach((cable, index) => {
+    if (cable.ends.some(end => !end.portId)) last = Math.max(last, index);
+  });
+  return labelTop(last) + labelHeight + deskBottomGap;
+});
+const deskHeight = computed(() => collapsed.value ? stripHeight : fullHeight.value);
 const lastMessage = ref('');
 const keyboardPort = ref<string | null>(null);
 const textures = new Map<string,HTMLImageElement>();
@@ -114,24 +159,59 @@ interface Drag {
   origin: Point;
   point: Point;
   moved: boolean;
+  preview?: DeskCable;
+  source?: Port;
 }
 
 const drag = ref<Drag | null>(null);
-const activeCable = computed(() => cables.value.find(cable=>cable.id===drag.value?.cableId));
+const visibleCables = computed(() => {
+  const preview = drag.value?.preview;
+  if (!preview) return cables.value;
+  const result = [...cables.value];
+  result[preview.id - 1] = preview;
+  return result;
+});
+const activeCable = computed(() => visibleCables.value.find(cable=>cable.id===drag.value?.cableId));
+const isAdapter = (cable: DeskCable, end: EndIndex) => cable.type === 'dc' && end === 1;
+const rearConnected = (cable: DeskCable, end: EndIndex) => !!cable.ends[end].portId && !isDeskPort(cable.ends[end].portId) && !isAdapter(cable,end);
+const targets = computed(() => activeCable.value && drag.value && isAdapter(activeCable.value, drag.value.end) ? outlets : patchPorts);
+const portY = (port: Port) => port.type === 'mains' || isDeskPort(port.id)
+  ? port.y + (collapsed.value ? deskHeight.value - fullHeight.value : 0) : deskHeight.value + port.y;
+const lookupPort = (id: string | null) => (id?.startsWith('ac-') ? outlets : patchPorts).find(p => p.id === id);
+const localizedPort = (port: Port) => isChinese.value && port.zhLabel ? port.zhLabel : port.label;
+function reportPower(): void {
+  const [zh,en] = !mains.value ? ['插线板已关闭','Power strip off']
+    : supplied.value ? ['DC IN 已供电','DC IN powered']
+    : power.value.leads.some(lead => lead.dc) ? ['请将同一根电源线的适配器插入插线板','Connect the matching adapter to the power strip']
+    : ['请接入 DC IN','Connect DC IN'];
+  lastMessage.value = isChinese.value ? zh : en;
+}
+function toggleMains(): void {
+  mains.value = !mains.value;
+  reportPower();
+}
+function plugAdapter(port: Port): void {
+  if (drag.value) return;
+  const free = cables.value.filter(c => c.type === 'dc' && !c.ends[1].portId);
+  const cable = free.find(c => c.ends[0].portId) ?? free[0];
+  if (!cable || connectionIssue(cables.value, cable, 1, port)) return;
+  cable.ends[1].portId = port.id;
+  reportPower();
+}
 const hovered = computed(() => {
   const current = drag.value;
   if (!current) return;
-  if (current.pointerId === null) return rearPorts.find(port=>port.id===keyboardPort.value);
+  if (current.pointerId === null) return targets.value.find(port=>port.id===keyboardPort.value);
   if (!current.moved) return;
-  const distance = (port: Port) => Math.hypot(port.x-current.point.x,port.y+deskHeight.value-current.point.y);
-  return rearPorts.reduce<Port | undefined>((nearest,port) =>
+  const distance = (port: Port) => Math.hypot(port.x-current.point.x,portY(port)-current.point.y);
+  return targets.value.reduce<Port | undefined>((nearest,port) =>
     distance(port) <= port.radius+5 && (!nearest || distance(port)<distance(nearest)) ? port : nearest,undefined);
 });
 
 const message = computed(() => {
   const port = hovered.value;
   const issue = port && portIssue(port);
-  if (port) return port.label + ' · ' + (issue ? words.value[issue] : words.value.ready);
+  if (port) return localizedPort(port) + ' · ' + (issue ? words.value[issue] : words.value.ready);
   return drag.value ? words.value.picked : lastMessage.value;
 });
 
@@ -146,8 +226,8 @@ function isMoving(cable:DeskCable,end:EndIndex): boolean {
   return drag.value?.cableId===cable.id && drag.value.end===end;
 }
 function headLabel(cable:DeskCable,end:EndIndex): string {
-  const port=rearPorts.find(target=>target.id===cable.ends[end].portId);
-  return [cableLabel(cable.type),end===0?'A':'B',words.value.end,port ? port.label : words.value.onDesk].join(' ');
+  const port=lookupPort(cable.ends[end].portId);
+  return [cableLabel(cable.type),end===0?'A':'B',words.value.end,port ? localizedPort(port) : words.value.onDesk].join(' ');
 }
 function poseName(cable:DeskCable,end:EndIndex): string {
   if (isMoving(cable,end) && (drag.value?.moved || drag.value?.pointerId===null)) {
@@ -160,8 +240,14 @@ function pose(cable:DeskCable,end:EndIndex): PlugPose {
   const {width,height}=plugDimensions(cable,end);
   const freeArt={width,height,anchor:height,artwork:cableType(cable.type).plugs[end]};
   const state=poseName(cable,end);
+  if (isAdapter(cable,end) && (state === 'inserted' || state === 'aligning')) {
+    const port = state === 'aligning' ? hovered.value! : lookupPort(cable.ends[end].portId)!;
+    const y = port.y + (collapsed.value ? deskHeight.value - fullHeight.value : 0);
+    return {width:60, height:80, anchor:46, artwork:'power-strip/adapter', x:port.x, y, angle:180};
+  }
   if (state==='aligning' && hovered.value) {
     const target=hovered.value;
+    if (isDeskPort(target.id)) return {...freeArt,x:target.x,y:portY(target)+6,angle:180};
     return {...freeArt,x:target.x,y:deskHeight.value+target.y-Math.max(7,target.radius*0.38),angle:0};
   }
   if (isMoving(cable,end) && drag.value?.moved) {
@@ -170,20 +256,22 @@ function pose(cable:DeskCable,end:EndIndex): PlugPose {
   // Keep loose ends in desk coordinates. Folding only clips the existing curves.
   const stored=cable.ends[end];
   const tip=collapsed.value ? {...stored, y:stored.y + deskHeight.value - fullHeight.value} : stored;
-  const port=tip.portId && rearPorts.find(candidate=>candidate.id===tip.portId);
+  const port=lookupPort(tip.portId);
   if (state==='inserted' && port) {
     const artwork=seatedKinds[cable.type];
-    const { diameter, rise } = seatedArtwork[artwork];
+    const onPeripheral=isDeskPort(port.id);
+    const diameter=onPeripheral ? port.radius * (cable.type === 'phones' ? 1.32 : 1.85) : seatedArtwork[artwork].diameter;
+    const rise=onPeripheral ? 23 : seatedArtwork[artwork].rise;
     return {
       width:diameter, height:diameter, anchor:diameter / 2, rise,
-      artwork:seatedRoot+artwork, x:port.x, y:deskHeight.value+port.y, angle:0,
+      artwork:seatedRoot+artwork, x:port.x, y:portY(port), angle:0, onPeripheral,
     };
   }
   const otherPort = cable.ends[end === 0 ? 1 : 0].portId;
-  const other = otherPort && rearPorts.find(candidate => candidate.id === otherPort);
+  const other = lookupPort(otherPort);
   if (other) {
     const dx = other.x - tip.x;
-    const dy = deskHeight.value + other.y - 125 - tip.y;
+    const dy = portY(other) - (other.type === 'mains' || isDeskPort(other.id) ? -72 : 125) - tip.y;
     // Leave slack when the plug is too close to turn directly toward the socket.
     const angle = Math.hypot(dx,dy) > height + 78
       ? Math.atan2(dx, -dy) * 180 / Math.PI
@@ -193,7 +281,7 @@ function pose(cable:DeskCable,end:EndIndex): PlugPose {
   return {...freeArt,...tip};
 }
 
-const poses=computed(()=>cables.value.map(cable=>[pose(cable,0),pose(cable,1)] as const));
+const poses=computed(()=>visibleCables.value.map(cable=>[pose(cable,0),pose(cable,1)] as const));
 
 function headStyle(pose:PlugPose) {
   return {
@@ -216,15 +304,67 @@ function grabPointer(event:PointerEvent,cable:DeskCable,end:EndIndex):void {
   scene.value.setPointerCapture(event.pointerId);
 }
 
+// Preview a direct device-to-panel drag without writing transient links to
+// Memory or opening a device. Commit both tips together on a valid drop.
+function fromDevice(event:PointerEvent|null,port:Port):void {
+  if ((event && event.button !== 0) || drag.value || occupied.value.has(port.id) || !scene.value) return;
+  const type = typeIds.find(id=>cableType(id).ports[1].includes(port.type) && (port.type !== 'audio-in' || id==='trs'));
+  if (!type) return;
+  const free = cables.value.find(c=>c.type===type && c.ends.every(t=>!t.portId));
+  const preview = createCable(type, free?.id ?? cables.value.length+1, (free?.id ?? cables.value.length+1)-1);
+  preview.ends[1].portId=port.id;
+  const point = event ? localPoint(event) : {x:port.x,y:port.y};
+  drag.value={cableId:preview.id,end:0,pointerId:event?.pointerId ?? null,point,origin:point,moved:false,source:port,preview};
+  if (event) scene.value.setPointerCapture(event.pointerId);
+  else {
+    const first = targets.value.find(candidate=>!portIssue(candidate));
+    if (first) focusPort(first);
+    else { finish(); lastMessage.value=words.value.occupied; }
+  }
+}
+
+let panFrame:number | undefined;
+function stopPanning() {
+  if (panFrame !== undefined) cancelAnimationFrame(panFrame);
+  panFrame=undefined;
+}
+
+// Keep the far socket reachable even with the desk zoomed beyond the viewport.
+function panAtEdge(event: PointerEvent) {
+  stopPanning();
+  const viewport = scene.value?.closest<HTMLElement>('.classic-viewport');
+  if (!viewport) return;
+  const box = viewport.getBoundingClientRect();
+  const step = (n:number, min:number, max:number) =>
+    n < min+30 ? -12 : n > max-30 ? 12 : 0;
+  const dx = step(event.clientX,box.left,box.right);
+  const dy = step(event.clientY,box.top,box.bottom);
+  if (!dx && !dy) return;
+  const pan = () => {
+    const current = drag.value;
+    if (!current || current.pointerId!==event.pointerId || !scene.value) return;
+    const x = viewport.scrollLeft, y = viewport.scrollTop;
+    viewport.scrollBy(dx,dy);
+    if (x === viewport.scrollLeft && y === viewport.scrollTop) return;
+    drag.value={ ...current, point:localPoint(event) };
+    panFrame=requestAnimationFrame(pan);
+  };
+  panFrame=requestAnimationFrame(pan);
+}
+
 function movePointer(event:PointerEvent):void {
   const current=drag.value;
   if (!current || current.pointerId!==event.pointerId) return;
   const point=localPoint(event);
   const moved=current.moved || Math.hypot(point.x-current.origin.x,point.y-current.origin.y)>4;
-  if (moved) drag.value={...current,point,moved};
+  if (moved) {
+    drag.value={...current,point,moved};
+    if (event.type==='pointermove') panAtEdge(event);
+  }
 }
 
 function finish():void {
+  stopPanning();
   const pointerId=drag.value?.pointerId;
   drag.value=null;
   keyboardPort.value=null;
@@ -239,8 +379,12 @@ function connect(port:Port):void {
   const current=drag.value, cable=activeCable.value;
   if(!current || !cable) return;
   const issue=portIssue(port);
-  if(!issue) cable.ends[current.end].portId=port.id;
-  lastMessage.value=port.label+' · '+(issue ? words.value[issue] : words.value.seated);
+  if(!issue) {
+    cable.ends[current.end].portId=port.id;
+    if (current.preview) cables.value[cable.id-1]=cable;
+  }
+  lastMessage.value=localizedPort(port)+' · '+(issue ? words.value[issue] : words.value.seated);
+  if (!issue && cable.type === 'dc') reportPower();
   finish();
   if(current.pointerId===null) returnFocus(current.cableId,current.end);
 }
@@ -249,11 +393,15 @@ function releasePointer(event:PointerEvent):void {
   const current=drag.value, cable=activeCable.value;
   if(!current || !cable || current.pointerId!==event.pointerId) return;
   movePointer(event);
-  if (!drag.value?.moved) {finish();return;}
+  if (!drag.value?.moved) {
+    finish();
+    if (current.source) fromDevice(null,current.source);
+    return;
+  }
   const target=hovered.value;
   if (target) {connect(target);return;}
   const {x,y}=localPoint(event);
-  if(x>=0 && x<=panelWidth && y>=102 && y<=deskHeight.value){
+  if(!current.preview && x>=0 && x<=panelWidth && y>=102+peripheralHeight && y<=deskHeight.value){
     const tip=cable.ends[current.end];
     Object.assign(tip,{x:Math.max(46,Math.min(panelWidth-46,x)),y:Math.max(150,y),angle:current.end===0?68:-72,portId:null});
     lastMessage.value=words.value.unplugged;
@@ -273,7 +421,7 @@ function grabKeyboard(event:MouseEvent,cable:DeskCable,end:EndIndex):void {
   if(event.detail!==0 || drag.value) return;
   const point=pose(cable,end);
   drag.value={cableId:cable.id,end,pointerId:null,origin:point,point,moved:false};
-  const port=rearPorts.find(port=>!portIssue(port)) ?? rearPorts[0]!;
+  const port=targets.value.find(port=>!portIssue(port)) ?? targets.value[0]!;
   focusPort(port);
 }
 
@@ -284,7 +432,14 @@ function focusPort(port:Port):void {
 
 function stepPort(port:Port,delta:number):void {
   if(drag.value?.pointerId!==null) return;
-  focusPort(rearPorts[(rearPorts.indexOf(port)+delta+rearPorts.length)%rearPorts.length]!);
+  const ports = targets.value;
+  focusPort(ports[(ports.indexOf(port)+delta+ports.length)%ports.length]!);
+}
+
+function changeSide(external:boolean):void {
+  if (drag.value?.pointerId!==null) return;
+  const port=targets.value.find(item=>isDeskPort(item.id)===external && !portIssue(item));
+  if(port) focusPort(port);
 }
 
 function connectFromKeyboard(port:Port):void {
@@ -304,7 +459,8 @@ function onEscape(event:KeyboardEvent):void {
   event.preventDefault();
   lastMessage.value=words.value.cancelled;
   finish();
-  if(current.pointerId===null) returnFocus(current.cableId,current.end);
+  if(current.source) scene.value?.querySelector<HTMLElement>('[data-desk-port="'+current.source.id+'"]')?.focus();
+  else if(current.pointerId===null) returnFocus(current.cableId,current.end);
 }
 
 function onBlur():void {
@@ -313,10 +469,18 @@ function onBlur():void {
   finish();
 }
 
-function toggleDesk():void {
-  if (drag.value) onBlur();
-  collapsed.value = !collapsed.value;
+async function toggleDesk(event: MouseEvent): Promise<void> {
+  const opening = collapsed.value;
+  emit('toggle');
+  if (opening && event.detail === 0) {
+    await nextTick();
+    scene.value?.querySelector<HTMLSelectElement>('.cable-stock select')?.focus();
+  }
 }
+
+watch(collapsed, hidden => {
+  if (hidden) onBlur();
+});
 
 async function addCable():Promise<void> {
   if(drag.value) return;
@@ -337,15 +501,32 @@ function redraw():void {
     ctx.setTransform(density,0,0,density,0,0);
     ctx.clearRect(0,0,panelWidth,deskHeight.value+138);
     poses.value.forEach(([a,b],index)=>{
-      const cable=cables.value[index]!;
-      if (collapsed.value && !cable.ends.some(end=>end.portId)) return;
+      const cable=visibleCables.value[index]!;
+      if (collapsed.value && !endIndexes.some(end => rearConnected(cable,end))) return;
       paintCable(ctx,shadows,cable,a,b,textures,!cable.ends.some(end=>end.portId) && drag.value?.cableId!==cable.id);
     });
   });
 }
 
 watchEffect(()=>{ poses.value; deskHeight.value; if(wireCanvas.value) redraw(); },{flush:'post'});
+// The runtime adopts the patch before FX hydration and slot persistence
+// finish. Present the recalled cables only once that transaction settles.
+const memory = useRc505Memory();
+let pendingPatch: typeof wiring.recalled.value | undefined;
+function displayPatch() {
+  if (!pendingPatch || memory.state.busy) return;
+  const links = pendingPatch;
+  pendingPatch = undefined;
+  finish();
+  lastMessage.value = '';
+  cables.value = restorePower(restoreCables(links), power.value);
+}
+watch(wiring.recalled, links => { pendingPatch = links; displayPatch(); }, { flush: 'sync' });
+watch(() => memory.state.busy, displayPatch, { flush: 'sync' });
+
 onMounted(()=>{
+  void previewMemoryWiring(mode);
+  new Image().src = assetRoot + 'power-strip/adapter.png';
   for(const asset of Object.keys(seatedArtwork)) new Image().src=assetRoot+seatedRoot+asset+'.png';
   for(const style of ['braid','blue','digital','power']) {
     const image=new Image();
@@ -357,6 +538,7 @@ onMounted(()=>{
   window.addEventListener('blur',onBlur);
 });
 onUnmounted(()=>{
+  stopPanning();
   if(frame!==null) cancelAnimationFrame(frame);
   textures.forEach(image=>{image.onload=null;});
   window.removeEventListener('keydown',onEscape,true);
@@ -374,6 +556,38 @@ onUnmounted(()=>{
   background: radial-gradient(ellipse at 28% 8%, #b7c7de1a, #0c101926 75%), var(--desk) center / cover #292a2e;
   box-shadow: inset 0 1px 1px #787f8f55, inset 0 -12px 24px #11141a90;
 }
+.desk-reveal {
+  position: absolute;
+  inset: 0 0 auto;
+  border-radius: inherit;
+  height: var(--strip-height);
+  z-index: 6;
+  display: grid;
+  place-items: center;
+  width: 100%;
+  padding: 0;
+  border: 0;
+  background: linear-gradient(180deg, #83c9ff18, #83c9ff06);
+  box-shadow: inset 0 1px #a4d5ff66;
+  color: #e4f2ff;
+  font: 600 13px/1 var(--font-hardware);
+  cursor: pointer;
+  opacity: .5;
+}
+.desk-reveal[aria-expanded="true"] svg { transform: rotate(180deg); }
+.desk-reveal span {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding-inline: 20px;
+  background: linear-gradient(90deg, transparent, #101820ed 18% 82%, transparent);
+  text-shadow: 0 1px 2px #000;
+}
+.desk-reveal:is(:hover, :focus-visible, :active) { opacity: 1; }
+.desk-reveal:focus-visible { outline: 2px solid #79caff; outline-offset: -2px; }
+@media (prefers-reduced-motion: no-preference) {
+  .desk-reveal { transition: opacity 130ms ease-out; }
+}
 .table-toolbar {
   position: relative;
   z-index: 5;
@@ -381,14 +595,15 @@ onUnmounted(()=>{
   align-items: center;
   justify-content: flex-end;
   padding: 18px 34px 0;
+  pointer-events:none;
   gap: 9px;
 }
-.table-toolbar > div { margin-right: auto; }
-.table-toolbar.collapsed { padding-top: 9px; }
+.table-toolbar > div { margin-right: auto; max-width:600px; }
 .table-toolbar h2 { font-size: 21px; margin: 0 0 5px; }
-.table-toolbar p { margin: 0; color: #bdc6d8; font-size: 13px; }
-.cable-stock { display:flex; align-items:center; gap: 9px; }
-.cable-stock :is(button,select), .desk-toggle {
+.table-toolbar p { margin: 0; color: #bdc6d8; font-size: 13px; line-height: 16px; }
+.cable-stock, .routing-buttons { pointer-events:auto; display:flex; align-items:center; gap: 9px; }
+.routing-buttons { padding-right:13px; margin-right:4px; border-right:1px solid #81889988; }
+.cable-stock :is(button,select), .routing-buttons button {
   display: inline-block;
   border: 1px solid #6f7889;
   border-radius: 5px;
@@ -399,7 +614,8 @@ onUnmounted(()=>{
   font-size: 13px;
   text-decoration: none;
 }
-.cable-stock button, .desk-toggle { cursor:pointer; }
+.cable-stock button, .routing-buttons button { cursor:pointer; }
+.cable-stock button:hover, .routing-buttons button:hover { color:#d7f0ff; background:#354354; }
 .stock-label {
   position: absolute;
   z-index: 5;
@@ -425,6 +641,8 @@ onUnmounted(()=>{
   cursor: grab;
   filter: drop-shadow(1px 2px 2px #0a0b10aa);
 }
+.plug-tip[data-cable="dc"][data-end="1"]:is(.engaged,[data-plug-pose="aligning"]) { z-index:5; }
+.plug-tip[data-cable="dc"][data-end="1"]:is(.engaged,[data-plug-pose="aligning"]) img { rotate:180deg; }
 .plug-tip.moving { z-index: 8; cursor:grabbing; }
 .plug-tip:disabled { opacity: 1; cursor: default; }
 .plug-tip.engaged {

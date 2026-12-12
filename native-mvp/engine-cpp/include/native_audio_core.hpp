@@ -10,6 +10,8 @@
 #include "native_poly_pitch_processor.hpp"
 #include "native_rhythm_engine.hpp"
 #include "native_loop_frame_scheduler.hpp"
+#include "native_route_matrix.hpp"
+#include "native_route_fx.hpp"
 #include "project_archive_codec.hpp"
 
 #include <array>
@@ -183,6 +185,7 @@ struct EngineConfig {
     unsigned int outputChannelCount = 0U;
     std::string inputDeviceName{};
     std::string outputDeviceName{};
+    std::optional<std::vector<DeskAudioRoute>> audioRoutes{};
 };
 
 struct EngineStatus {
@@ -192,6 +195,8 @@ struct EngineStatus {
     std::array<int, kNativeTrackCount> rc505PendingStopMode{};
     std::array<std::uint64_t, kNativeTrackCount> rc505PendingFrame{};
     std::array<std::uint64_t, kNativeTrackCount> rc505NextStartFrame{};
+    std::optional<std::vector<DeskAudioRoute>> audioRoutes{};
+    std::vector<DeskRouteStatus> audioRouteStatus{};
     bool nativeAutoRecAvailable = true;
     bool nativeAutoRecEnabled = false;
     unsigned int nativeAutoRecSensitivity = 50U;
@@ -234,6 +239,7 @@ struct EngineStatus {
     std::array<unsigned int, 7> mixerLevels{100U, 100U, 100U, 100U, 100U, 100U, 100U};
     unsigned int mixerLoopLevel = 100U;
     unsigned int mixerInputLevel = 100U;
+    std::array<unsigned int, kNativeTrackCount> trackFaderLevels{{100U, 100U, 100U, 100U, 100U}};
     bool bridgeHealthy = true;
     bool engineRunning = false;
     Backend backend = Backend::Wasapi;
@@ -656,6 +662,7 @@ public:
     bool setPanelValue(unsigned int index, int value, std::uint64_t expected, std::string& error);
     bool setMixerInputMute(bool muted, std::string& error);
     bool setMixerLevel(unsigned int channel, unsigned int percent, std::string& error);
+    bool setTrackFaderLevel(unsigned int trackId, unsigned int percent, std::string& error);
 
     bool applyConfig(const EngineConfig& config, std::string& error);
     bool start(std::string& error);
@@ -915,6 +922,7 @@ private:
         std::array<std::uint64_t, kNativeTrackCount> candidateOriginalTempoBits{};
         std::unique_ptr<NativeMemorySettings> memory;
         std::array<NativeEffectBank, 7U> candidateFxBanks{};
+        std::unique_ptr<DeskRouteFx> candidateRoutes;
         std::unique_ptr<NativeOutputStage> candidateOutputStage;
         std::unique_ptr<NativePitchProcessor> candidatePitch;
         std::unique_ptr<NativePolyPitchProcessor> candidatePolyPitch;
@@ -1092,6 +1100,10 @@ private:
     mutable std::string lastError_;
     std::unique_ptr<RtAudio> audio_;
     std::unique_ptr<RtAudio> captureAudio_;
+    std::unique_ptr<class NativeRouteStreams> deskStreams_;
+    DeskRouteMatrix* deskMatrix_ = nullptr;
+    std::unique_ptr<DeskRouteFx> deskFx_;
+    bool prepareDeskFx(const std::vector<DeskAudioRoute>& routes, DeskRouteFx& graph);
     static constexpr unsigned int kCallbackGateClosed = 1U << 31U;
     static constexpr unsigned int kCallbackGateCountMask = kCallbackGateClosed - 1U;
     std::atomic<unsigned int> callbackExecutionState_{0U};
@@ -1335,6 +1347,7 @@ private:
     std::array<std::array<std::uint64_t, NativeEffectBank::kSlotCount>, 2U> nativeSharedSlotRevision_{};
     struct NativePreparedSharedFxBank {
         NativeEffectBank candidate;
+        std::unique_ptr<DeskRouteFx> candidateRoutes;
         std::array<bool, NativeEffectBank::kSlotCount> changed{};
         NativeCatalogFxPath path = NativeCatalogFxPath::Input;
         std::atomic<bool> applied{false};
@@ -1374,6 +1387,8 @@ private:
     std::atomic<unsigned int> mixerLoopLevel_{100U};
     std::atomic<unsigned int> mixerInputLevel_{100U};
     std::array<std::atomic<unsigned int>, 7> mixerLevels_{{100U, 100U, 100U, 100U, 100U, 100U, 100U}};
+    // Physical faders belong to this host session and survive Memory recalls.
+    std::array<std::atomic<unsigned int>, kNativeTrackCount> trackFaderLevels_{{100U, 100U, 100U, 100U, 100U}};
     NativeRhythmConfig nativeRhythmConfig_{};
     std::uint64_t nativeTempoRequestedRevision_ = 0U;
     std::uint64_t nativeTempoIntentHigh_ = 0U;

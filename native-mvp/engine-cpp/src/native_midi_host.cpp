@@ -420,14 +420,30 @@ void NativeMidiHost::registerRoutes(httplib::Server& server, const std::string& 
             respond(response, 400, {{"error", "Invalid MIDI simulation input."}});
             return;
         }
-        std::lock_guard<std::mutex> lock(impl_->mutex);
+        std::unique_lock<std::mutex> lock(impl_->mutex);
         if (!impl_->input) {
             respond(response, 409, {{"error", "No simulated MIDI input selected."}});
             return;
         }
-        auto time = nowMs() - static_cast<double>(bytes.size()) * interval;
-        for (const auto& byte : bytes) impl_->input->push({byte.get<std::uint8_t>(), time += interval});
-        impl_->wake.notify_one();
+        // Pace the virtual port like a real MIDI source. Backdating a whole
+        // beat against one pre-lock audio snapshot creates a false phase error.
+        const auto revision = impl_->revision;
+        const auto start = std::chrono::steady_clock::now();
+        for (std::size_t i = 0; i < bytes.size(); ++i) {
+            const auto offset = std::chrono::duration<double, std::milli>(interval * static_cast<double>(i));
+            if (i && interval > 0.) {
+                lock.unlock();
+                std::this_thread::sleep_until(start + offset);
+                lock.lock();
+                if (!impl_->input || impl_->revision != revision) {
+                    respond(response, 409, {{"error", "Simulated MIDI input changed."}});
+                    return;
+                }
+            }
+            const auto time = std::chrono::duration<double, std::milli>(start.time_since_epoch() + offset).count();
+            impl_->input->push({bytes.at(i).get<std::uint8_t>(), time});
+            impl_->wake.notify_one();
+        }
         respond(response, 200, {{"accepted", bytes.size()}});
     });
     server.Get("/v1/test/simulation/midi", [this](const httplib::Request&, httplib::Response& response) {

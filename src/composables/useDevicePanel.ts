@@ -130,6 +130,11 @@ export function useDevicePanel() {
 
   function classicDispatch(action: Rc505DisplayAction) {
     classicDisplayState.value = reduceRc505DisplayState(classicDisplayState.value, action);
+    // Nested encoder actions open a new category without changing the panel page.
+    const view = classicDisplayState.value.view;
+    if (action.type === 'OPEN_EDITOR' && view.kind === 'editor' && view.target === devicePanelState.page) {
+      setEditorPageIndex(view.pageIndex);
+    }
     return classicDisplayState.value;
   }
 

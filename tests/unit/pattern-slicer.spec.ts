@@ -202,7 +202,7 @@ describe('Browser PATTERN SLICER (catalog source ID 34)', () => {
     fx.setParam('edge', 5);
     fx.setParam('bpm', 90);
     expect(MockWorkletNode.instances[0]?.port.postMessage).toHaveBeenCalledWith({ type: 'set-bypass', value: false, rampFrames: 128 });
-    expect(MockWorkletNode.instances[0]?.port.postMessage).toHaveBeenCalledWith({ type: 'configure', parameters: { bpm: 120, patternSlicerDepthPercent: 75 } });
+    expect(MockWorkletNode.instances[0]?.port.postMessage).toHaveBeenCalledWith({ type: 'configure', parameters: { quarterNotesPerMeasure: 4, bpm: 120, patternSlicerDepthPercent: 75 } });
     expect(MockWorkletNode.instances[0]?.port.postMessage).toHaveBeenCalledWith({ type: 'configure', parameters: { patternSlicerPattern: 4 } });
     expect(MockWorkletNode.instances[0]?.port.postMessage).toHaveBeenCalledWith({ type: 'configure', parameters: { patternSlicerRateBeats: 0.5 } });
     expect(MockWorkletNode.instances[0]?.port.postMessage).toHaveBeenCalledWith({ type: 'configure', parameters: { patternSlicerDepthPercent: 60 } });

@@ -2,6 +2,7 @@ import rearLayers from './rc505RearLayers.json';
 
 export const panelWidth = 1520;
 export const cableRowHeight = 192;
+export const peripheralHeight = 174;
 const rearScale = 1518 / 1576;
 
 export const plugs = {
@@ -18,7 +19,9 @@ export const plugs = {
 } as const;
 
 type Plug = keyof typeof plugs;
-type PortClass = 'mic' | 'instrument' | 'line' | 'phones' | 'control' | 'midi-in' | 'midi-out' | 'usb' | 'power';
+type PortClass = 'mic' | 'instrument' | 'line' | 'phones' | 'control' | 'midi-in' | 'midi-out' | 'usb' | 'power' | 'mains';
+type ExternalClass = 'xlr-out' | 'audio-out' | 'audio-in' | 'headphones' | 'pedal' | 'usb-host';
+type Socket = PortClass | ExternalClass;
 type Jacket = 'braid' | 'blue' | 'digital' | 'power';
 export type Point = { x: number; y: number };
 export type EndIndex = 0 | 1;
@@ -26,24 +29,24 @@ export type EndIndex = 0 | 1;
 interface CableType {
   label: readonly [string, string];
   plugs: readonly [Plug, Plug];
-  ports: readonly [readonly PortClass[], readonly PortClass[]];
+  ports: readonly [readonly Socket[], readonly Socket[]];
   jacket: Jacket;
   thickness: number;
 }
 
 export const cableTypes = {
-  xlr: { label: ['XLR 麦克风线', 'XLR mic cable'], plugs: ['xlr-male','xlr-female'], ports: [['mic'],[]], jacket: 'braid', thickness: 7 },
-  ts: { label: ['6.35 mm 单声道线', '6.35 mm TS'], plugs: ['ts','ts'], ports: [['instrument','line'],['instrument','line']], jacket: 'blue', thickness: 6 },
-  trs: { label: ['6.35 mm 双声道线', '6.35 mm TRS'], plugs: ['trs','trs'], ports: [['instrument','line'],['instrument','line']], jacket: 'digital', thickness: 6 },
-  phones: { label: ['耳机线', 'Headphone lead'], plugs: ['trs','mini-trs'], ports: [['phones'],[]], jacket: 'digital', thickness: 4 },
-  control: { label: ['控制／表情踏板线', 'Control / expression cable'], plugs: ['trs','trs'], ports: [['control'],[]], jacket: 'blue', thickness: 5 },
+  xlr: { label: ['XLR 麦克风线', 'XLR mic cable'], plugs: ['xlr-male','xlr-female'], ports: [['mic'],['xlr-out']], jacket: 'braid', thickness: 7 },
+  ts: { label: ['6.35 mm 单声道线', '6.35 mm TS'], plugs: ['ts','ts'], ports: [['instrument','line','audio-out','audio-in'],['instrument','line','audio-out','audio-in']], jacket: 'blue', thickness: 6 },
+  trs: { label: ['6.35 mm 双声道线', '6.35 mm TRS'], plugs: ['trs','trs'], ports: [['instrument','line','audio-out','audio-in'],['instrument','line','audio-out','audio-in']], jacket: 'digital', thickness: 6 },
+  phones: { label: ['耳机线', 'Headphone lead'], plugs: ['trs','mini-trs'], ports: [['phones'],['headphones']], jacket: 'digital', thickness: 4 },
+  control: { label: ['控制／表情踏板线', 'Control / expression cable'], plugs: ['trs','trs'], ports: [['control','pedal'],['control','pedal']], jacket: 'blue', thickness: 5 },
   midi: { label: ['五针 MIDI 线', '5-pin MIDI cable'], plugs: ['din','din'], ports: [['midi-in','midi-out'],['midi-in','midi-out']], jacket: 'digital', thickness: 5 },
-  usb: { label: ['USB-A 转 USB-B 线', 'USB-A to USB-B'], plugs: ['usb-b','usb-a'], ports: [['usb'],[]], jacket: 'digital', thickness: 5 },
-  dc: { label: ['DC 电源线', 'DC power lead'], plugs: ['dc','adapter'], ports: [['power'],[]], jacket: 'power', thickness: 4 },
+  usb: { label: ['USB-A 转 USB-B 线', 'USB-A to USB-B'], plugs: ['usb-b','usb-a'], ports: [['usb'],['usb-host']], jacket: 'digital', thickness: 5 },
+  dc: { label: ['DC 电源线', 'DC power lead'], plugs: ['dc','adapter'], ports: [['power'],['mains']], jacket: 'power', thickness: 4 },
 } satisfies Record<string, CableType>;
 
 export type CableTypeId = keyof typeof cableTypes;
-export type Port = Point & { id:string; label:string; type:PortClass; radius:number };
+export type Port = Point & { id:string; label:string; type:Socket; radius:number; zhLabel?:string };
 export type End = Point & { angle:number; portId:string | null };
 export interface DeskCable {
   id: number;
@@ -76,9 +79,46 @@ export const rearPorts: readonly Port[] = rearLayers
     radius: Math.min(23, layer.width * rearScale * 0.44),
   }));
 
+export interface EndpointState {
+  label?: string;
+  state?: 'online' | 'offline' | 'pending' | 'idle';
+  level?: number;
+}
+
+// The visible jack, drag target, keyboard target and seated plug all use this
+// coordinate. External IDs describe the virtual device, never an OS device ID.
+const peripherals = [
+  ['mic-1', '麦克风 1', 'Mic 1', 'xlr-out', 0, false],
+  ['mic-2', '麦克风 2', 'Mic 2', 'xlr-out', 0, false],
+  ['guitar', '吉他', 'Guitar', 'audio-out', 1, false],
+  ['keys', '键盘', 'Keys', 'audio-out', 2, true],
+  ['main', '主音箱', 'Main speakers', 'audio-in', 7, true],
+  ['sub-1', '辅助输出 1', 'Sub output 1', 'audio-in', 8, true],
+  ['sub-2', '辅助输出 2', 'Sub output 2', 'audio-in', 8, true],
+  ['phones', '耳机', 'Headphones', 'headphones', 6, false],
+  ['pedal', '踏板', 'Pedal', 'pedal', 5, false],
+  ['midi', 'MIDI 控制器', 'MIDI controller', 'midi-out', 4, false],
+  ['pc', '电脑', 'Computer', 'usb-host', 3, false],
+] as const;
+
+export const deskDevices = peripherals.map(([name, zh, en, type, sprite, stereo], index) => {
+  const x = 22 + (index + 0.5) * (panelWidth - 44) / peripherals.length;
+  const ports: Port[] = (stereo ? ['L','R'] : ['']).map(side => ({
+    id: 'desk-' + name + (side ? '-' + side.toLowerCase() : ''),
+    label: (en + ' ' + side).trim(),
+    zhLabel: (zh + ' ' + side).trim(),
+    type, x: x + (side === 'L' ? -27 : side === 'R' ? 27 : 0), y: 219,
+    radius: 17,
+  }));
+  return { id: ports[0]!.id, x, ports, sprite, label: [zh, en] as const };
+});
+export const deskPorts: readonly Port[] = deskDevices.flatMap(device => device.ports);
+export const patchPorts: readonly Port[] = [...rearPorts, ...deskPorts];
+export const isDeskPort = (id: string | null) => !!id?.startsWith('desk-');
+
 export function createCable(type: CableTypeId, id: number, slot: number): DeskCable {
   const x = (slot % 4) * 375 + 36;
-  const y = Math.floor(slot / 4) * cableRowHeight + 211;
+  const y = Math.floor(slot / 4) * cableRowHeight + 211 + peripheralHeight;
   return { id, type, ends: [
     { x: x + 27, y, angle: 68, portId: null },
     { x: x + 310, y: y - 6, angle: -72, portId: null },
@@ -96,10 +136,12 @@ export function plugDimensions(cable: DeskCable, end: EndIndex) {
 export function connectionIssue(cables: readonly DeskCable[], cable: DeskCable, end: EndIndex, port: Port): 'wrong' | 'occupied' | 'direction' | null {
   if (!cableType(cable.type).ports[end].includes(port.type)) return 'wrong';
   if (cables.some(item => item.ends.some((tip, index) => tip.portId === port.id && (item.id !== cable.id || index !== end)))) return 'occupied';
-  const other = rearPorts.find(candidate => candidate.id === cable.ends[end === 0 ? 1 : 0].portId);
+  const other = patchPorts.find(candidate => candidate.id === cable.ends[end === 0 ? 1 : 0].portId);
+  if (other && isDeskPort(other.id) && isDeskPort(port.id)) return 'direction';
+  const audioSource = (socket: Socket) => socket === 'line' || socket === 'audio-out';
   if (other && (
     (cable.type === 'midi' && other.type === port.type)
-    || ((cable.type === 'ts' || cable.type === 'trs') && other.type === port.type)
+    || ((cable.type === 'ts' || cable.type === 'trs') && audioSource(other.type) === audioSource(port.type))
   )) return 'direction';
   return null;
 }
@@ -120,6 +162,7 @@ export interface PlugPose extends Point {
   anchor: number;
   /** Height above the horizontal patch panel, used for shadows only. */
   rise?: number;
+  onPeripheral?: boolean;
   artwork: string;
 }
 
@@ -148,13 +191,16 @@ function cableLead(plug: PlugPose, opposite: PlugPose): Lead {
   // Straight overhead, the cable gland and the original socket share a center.
   const rise = plug.rise;
   const outlet = { x: plug.x, y: plug.y };
-  const paired = opposite.rise !== undefined;
+  const paired = opposite.rise !== undefined && !!opposite.onPeripheral === !!plug.onPeripheral;
   const far = paired ? opposite : pointBehind(opposite, opposite.anchor);
   const dx = far.x - plug.x;
   const direction = paired ? -Math.sign(dx) : Math.sign(dx) || 1;
   const spread = paired ? 48 : Math.min(125, Math.abs(dx) * 0.35 + 36);
   const bend = Math.max(35 - plug.x, Math.min(panelWidth - 35 - plug.x, direction * spread));
-  const drop = paired ? 165 : Math.max(105, Math.min(189, (plug.y - far.y) * 0.51));
+  // External sockets face down towards the cables. Rear sockets face up.
+  const drop = paired ? 165 : plug.onPeripheral
+    ? -Math.max(48, Math.min(128, (far.y - plug.y) * .38))
+    : Math.max(105, Math.min(189, (plug.y - far.y) * 0.51));
   const contact = { x: plug.x + bend, y: outlet.y - drop };
   const neck = { x: outlet.x + bend * 0.69, y: outlet.y - drop * 0.19 };
   const sweep = paired ? 0 : Math.max(-45, Math.min(45, (far.x - contact.x) * 0.18));

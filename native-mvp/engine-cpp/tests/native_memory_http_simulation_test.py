@@ -59,6 +59,14 @@ def main():
         require(code == 200, status)
         status_code, source_status = request('/v1/status')
         require(status_code == 200, source_status)
+        require(source_status['trackFaderLevels'] == [100] * 5, 'unexpected initial fader positions')
+        for track_id, percent in [(0, 50), (6, 50), (1, 101), (2, -1), (2, 2.5), (2**32 + 1, 0)]:
+            code, _ = request('/v1/mixer/fader', 'POST', {'trackId': track_id, 'percent': percent})
+            require(code == 400, (track_id, percent, code))
+        code, moved = request('/v1/mixer/fader', 'POST', {'trackId': 5, 'percent': 37})
+        require(code == 200 and moved['trackFaderLevels'] == [100, 100, 100, 100, 37], moved)
+        require(moved['mixerLevels'] == source_status['mixerLevels'], 'fader altered stored mixer level')
+        require(moved['projectContentRevision'] == source_status['projectContentRevision'], 'fader dirtied Memory')
         saved_transport = source_status['nativeMemory']['loopTransports'][1]
         transport_modes = {0: 'off', 1: 'beatShift', 2: 'vinylFlick'}
         source_transport = dict(saved_transport)
@@ -198,6 +206,7 @@ def main():
             and track['dubMode']['requestedRevision'] == track['dubMode']['appliedRevision'] for track in after['nativeTracks']), after['nativeTracks'])
         require(after['nativeRecordPlay']['recAction'] == 'REC->DUB' and after['nativeRecordPlay']['requestedRevision'] == after['nativeRecordPlay']['appliedRevision'], after['nativeRecordPlay'])
         require(after['mixerLevels'] == [80, 90, 100, 110, 120, 130, 140], after['mixerLevels'])
+        require(after['trackFaderLevels'] == [100, 100, 100, 100, 37], 'Memory changed physical faders')
         revision = after['projectContentRevision']
         code, rejected = request_project_archive(f'/v1/project/import?expectedContentRevision={revision}', 'POST',
             envelope(after, invalid=True), 'application/octet-stream')

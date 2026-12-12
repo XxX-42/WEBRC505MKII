@@ -9,6 +9,7 @@
           </div>
 
           <div class="modal-content">
+            <DeskRouteSummary v-if="deskEnabled" native @close="close" />
 
             <div v-for="direction in directions" :key="direction.id" class="setting-row route-row">
               <div class="setting-group half">
@@ -125,6 +126,8 @@
 
 
 <script setup lang="ts">
+import DeskRouteSummary from './DeskRouteSummary.vue';
+import { deskEnabled, deskRefresh, deskNativeGraph } from '../composables/deskSettings';
 import { computed, onMounted, onUnmounted, reactive, ref, watch } from 'vue';
 import { AudioEngine } from '../audio/AudioEngine';
 import type { NativeAudioInterface, NativeAudioRouteCatalog, NativeStatus } from '../audio/NativeBridgeClient';
@@ -273,6 +276,20 @@ async function loadDevices(preserveDraft = false) {
       lastError.value = status.value.lastError || '';
       if (catalog.status === 'fulfilled' && (!preserveDraft || (!deviceIds.input && !deviceIds.output)) && !draftEdited.value) {
         adoptConfirmedRoute(status.value);
+        if (deskEnabled && !status.value.engineRunning && deskNativeGraph.value) {
+          for (const { id } of directions) {
+            if (deviceIds[id]) continue;
+            const candidates = deskNativeGraph.value.audioRoutes.filter(r => r.direction === id);
+            const route = candidates.find(r => r.connected) ?? candidates[0];
+            if (!route) continue;
+            const device = devices[id].find(d => d.deviceId === route.deviceId && d.backend === route.backend);
+            const channel = route.channel + ':' + route.channelCount;
+            if (device && ports(device).some(p => p.id === channel)) {
+              deviceIds[id] = device.id;
+              channelIds[id] = channel;
+            }
+          }
+        }
       }
     }
     const failure = status.status === 'rejected' ? status : catalog.status === 'rejected' ? catalog : null;
@@ -330,6 +347,7 @@ async function applyDeviceSettings() {
   applying.value = true;
   try {
     const status = await engine.configureNativeDeviceStream({
+      ...(deskEnabled && deskNativeGraph.value ? { audioRoutes: deskNativeGraph.value.audioRoutes } : {}),
       backend: input.backend, outputBackend: output.backend,
       inputDeviceId: input.deviceId, inputDeviceName: input.name,
       inputChannel: inputChannel.first, inputChannelCount: inputChannel.count,
@@ -339,6 +357,7 @@ async function applyDeviceSettings() {
       nativeLooperStorageBudgetBytes: selectedLoopStorageBudget.value,
     });
     adoptConfirmedRoute(status);
+    if (deskEnabled) deskRefresh.value++;
     draftEdited.value = false;
   } catch (error) {
     configurationError.value = error instanceof Error ? error.message : String(error);

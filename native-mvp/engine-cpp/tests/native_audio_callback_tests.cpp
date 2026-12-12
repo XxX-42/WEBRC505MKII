@@ -3250,6 +3250,20 @@ void testMixerIndependentPcmGains() {
     assert(baseline > 0.1f);
     assert(core.setMixerLevel(2U, 50U, error));
     assert(std::fabs(peak() - baseline * 0.5f) < 0.001f);
+    assert((core.getStatus().trackFaderLevels == std::array<unsigned int, 5>{{100U, 100U, 100U, 100U, 100U}}));
+    const auto revision = core.getStatus().projectContentRevision;
+    assert(core.setTrackFaderLevel(1U, 50U, error));
+    assert(std::fabs(peak() - baseline * 0.25f) < 0.001f);
+    assert(core.setTrackFaderLevel(1U, 0U, error));
+    assert(peak() == 0.0f);
+    assert(core.setTrackFaderLevel(1U, 100U, error));
+    assert(core.setTrackFaderLevel(5U, 0U, error));
+    assert(std::fabs(peak() - baseline * 0.5f) < 0.001f);
+    assert(!core.setTrackFaderLevel(0U, 50U, error));
+    assert(!core.setTrackFaderLevel(6U, 50U, error));
+    assert(!core.setTrackFaderLevel(1U, 101U, error));
+    assert(core.getStatus().mixerLevels[2U] == 50U);
+    assert(core.getStatus().projectContentRevision == revision);
     assert(core.setMixerLevel(0U, 50U, error));
     assert(std::fabs(peak() - baseline * 0.25f) < 0.001f);
     assert(core.setMixerLevel(1U, 50U, error));
@@ -3270,6 +3284,7 @@ void testMixerIndependentPcmGains() {
     NativeAudioCore monitor;
     NativeAudioCoreTestAccess::prepareWithoutDevice(monitor);
     NativeAudioCoreTestAccess::command(monitor, CommandType::SetMonitoring, true);
+    for (unsigned int id = 1U; id <= kNativeTrackCount; ++id) assert(monitor.setTrackFaderLevel(id, 0U, error));
     assert(monitor.setMixerLevel(0U, 0U, error));
     std::vector<float> input(256U, 0.2f);
     assert(NativeAudioCoreTestAccess::callback(monitor, input.data(), output.data(), 256U) == 0);
@@ -3535,6 +3550,7 @@ void testNativeWholeMemoryPreparedBanksCommitAndControlAck() {
     assert(generation == 0U && error.find("peak estimate") != std::string::npos);
     (void)NativeAudioCoreTestAccess::setMemoryBudgetEstimate(core, oldEstimate);
     assert(core.beginProjectArchiveImport(makeArchive(), 256U, baseline, generation, error, makeMemory()));
+    assert(core.setTrackFaderLevel(5U, 37U, error));
     assert(core.getProjectArchiveImportStatus(generation).state == NativeProjectImportState::Prepared);
     assert(NativeAudioCoreTestAccess::callback(core, nullptr, output.data(), 64U) == 0);
     assert(NativeAudioCoreTestAccess::memoryProcessor(core, 1U) == incumbent);
@@ -3580,6 +3596,7 @@ void testNativeWholeMemoryPreparedBanksCommitAndControlAck() {
         assert(status.nativeTrackFxApply[track].appliedRevision == status.nativeTrackFxApply[track].requestedRevision);
     }
     assert((status.mixerLevels == std::array<unsigned int, 7U>{{80U, 90U, 100U, 110U, 120U, 130U, 140U}}));
+    assert((status.trackFaderLevels == std::array<unsigned int, 5U>{{100U, 100U, 100U, 100U, 37U}}));
     const auto beforeAba = status.projectContentRevision;
     NativeRhythmConfig rhythm; rhythm.volume = 38U;
     assert(core.setNativeRhythmConfig(rhythm, error));

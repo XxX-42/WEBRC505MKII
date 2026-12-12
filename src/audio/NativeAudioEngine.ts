@@ -328,6 +328,15 @@ export class NativeAudioEngine {
     return NativeAudioEngine.instance;
   }
 
+  public async applyRoutingGraph(graph: import('./DeskRouting').RoutingGraph | null) {
+    await this.dispatchStatusRequest(() => this.bridge.applyDeskRoutes(graph));
+    return this.getRoutingStatus();
+  }
+
+  public getRoutingStatus() {
+    return this.latestStatus?.audioRouteStatus ?? [];
+  }
+
   public getAudioRoutes() {
     return this.bridge.getAudioRoutes();
   }
@@ -2120,6 +2129,18 @@ export class NativeAudioEngine {
   }
 
   public getMixerState(): MixerState { return mixerState(this.latestStatus?.mixerLevels, this.latestStatus?.mixerLoopLevel, this.latestStatus?.mixerInputLevel); }
+  public supportsTrackFader(): boolean {
+    const positions = this.latestStatus?.trackFaderLevels;
+    return Array.isArray(positions) && positions.length === 5 &&
+      positions.every(position => Number.isInteger(position) && position >= 0 && position <= 100);
+  }
+  public getTrackFader(trackId: number): number {
+    return this.supportsTrackFader() ? this.latestStatus?.trackFaderLevels?.[trackId - 1] ?? 100 : 100;
+  }
+  public async setTrackFader(trackId: number, percent: number): Promise<void> {
+    if (!this.supportsTrackFader()) throw new Error('Native host does not expose independent track faders.');
+    await this.dispatchStatusRequest(() => this.bridge.setTrackFader(trackId, percent));
+  }
 
   /** Host identity fences UI gestures; this is not a DSP or wire-protocol change. */
   public getMixerControlIdentity(): string {
@@ -3093,6 +3114,12 @@ export class NativeAudioEngine {
       this.nativeRhythmScheduleRecoveryBlocked = false;
       if (scheduleRecovery.terminalNotice) this.lastError = scheduleRecovery.terminalNotice;
       this.hydrateNativeCatalogFromStatus(status);
+      if (!status.engineRunning && !route && (status.standaloneAudio?.waitingForConfiguration ||
+          (typeof location !== 'undefined' && new URLSearchParams(location.search).get('wiring') === '1'))) {
+        // A new host needs an explicit interface pair, not the OS defaults.
+        this.emitAll();
+        return;
+      }
       if (status.engineRunning && route) {
         this.applyStatus(await this.bridge.applyConfig(route));
       } else if (status.engineRunning) {
@@ -3352,7 +3379,8 @@ export class NativeAudioEngine {
       bufferFrames: this.selectedBufferFrames,
       nativeLooperStorageBudgetBytes: this.nativeLooperStorageBudgetBytes,
     };
-    return { ...route, monitoringEnabled: this.inputThruForRoute(this.latestStatus, route) };
+    return { ...route, monitoringEnabled: this.inputThruForRoute(this.latestStatus, route),
+      ...(this.latestStatus?.audioRoutes ? { audioRoutes: this.latestStatus.audioRoutes } : {}) };
   }
 
   private async applyAndStart(route?: NativeConfig, liveDeviceEdit = false) {

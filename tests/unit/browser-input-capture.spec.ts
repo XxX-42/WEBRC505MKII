@@ -85,6 +85,30 @@ function createCapture(options: Record<string, number> = {}) {
 }
 
 describe('Browser shared input capture worklet', () => {
+  it('uses only the assigned desk lane for pre-roll, live samples and auto-record', () => {
+    const c = createCapture({trackCount: 3, deskRouting: 1});
+    const fill = (value: number) => new Float32Array(4).fill(value);
+    const run = (sample: number) => {
+      const inputs: Float32Array[][] = [[fill(88)], [fill(99)], [], [], [], [], [], [],
+        [fill(sample)], [fill(sample + 10), fill(sample + 20)],
+        [fill(0)], [fill(100)], [], []];
+      expect(c.processor.process(inputs, [[fill(0)]])).toBe(true);
+    };
+    run(1); run(2);
+    for (const trackIndex of [0,1,2]) c.processor.port.receive({
+      type: 'START_CAPTURE', trackIndex, sessionId: 1 + trackIndex, inputGeneration: 1,
+      startFrame: trackIndex === 1 ? 8 : 6, autoRecThreshold: trackIndex === 1 ? .5 : undefined,
+    });
+    run(3);
+    const chunks = c.messages('RECORD_CHUNK');
+    expect(chunks).toHaveLength(2);
+    expect(Array.from(chunks[0].channels[0])).toEqual([12,12,13,13]);
+    expect(Array.from(chunks[0].channels[1])).toEqual([22,22,23,23]);
+    expect(chunks[1].trackIndex).toBe(2);
+    expect(Array.from(chunks[1].channels[0])).toEqual([0,0,0,0]);
+    expect(c.messages('RECORD_CONFIGURED').some((m: any) => m.trackIndex === 1)).toBe(false);
+  });
+
   it('acknowledges a quantized start on the exact current input frame', () => {
     const capture = createCapture();
     capture.process([0, 1, 2, 3], undefined, 0);

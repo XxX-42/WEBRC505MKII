@@ -7,8 +7,13 @@
 #endif
 
 #include "native_audio_core.hpp"
+#include "native_midi_service.hpp"
 #include "native_audio_routes.hpp"
 #include "native_midi_host.hpp"
+#include "native_audio_profile.hpp"
+#if defined(_WIN32) && !defined(NATIVE_BRIDGE_SIMULATION_ONLY)
+#include "native_audio_tray.hpp"
+#endif
 #include "native_official_domains.hpp"
 #include "project_archive_codec.hpp"
 #include "rc505_settings.hpp"
@@ -1230,6 +1235,7 @@ json statusToJson(const EngineStatus& status) {
         {"panelDsp", {{"version", 1}, {"values", status.panelValues}, {"revision", status.panelRevision},
                       {"requested", status.panelRequested}}},
         {"mixerLevels", status.mixerLevels},
+        {"trackFaderLevels", status.trackFaderLevels},
         {"mixerLoopLevel", status.mixerLoopLevel},
         {"mixerInputLevel", status.mixerInputLevel},
         {"rc505Settings", rc505Pack(status.rc505Settings)},
@@ -1284,6 +1290,7 @@ json statusToJson(const EngineStatus& status) {
         {"monitoringEnabled", status.monitoringEnabled},
         {"outputBackend", backendToString(status.outputBackend.value_or(status.backend))},
         {"inputChannel", status.inputChannel}, {"inputChannelCount", status.inputChannelCount},
+        {"audioRoutes", deskRoutesJson(status)}, {"audioRouteStatus", deskRouteStatusJson(status)},
         {"outputChannel", status.outputChannel}, {"outputChannelCount", status.outputChannelCount},
         {"inputBufferFrames", status.inputBufferFrames}, {"outputBufferFrames", status.outputBufferFrames},
         {"requestedBufferFrames", status.requestedBufferFrames},
@@ -1651,7 +1658,8 @@ bool isAllowedUiOrigin(const std::string& origin) {
     return origin == "http://localhost:" WEBRC_NATIVE_UI_PORT_TEXT ||
         origin == "http://127.0.0.1:" WEBRC_NATIVE_UI_PORT_TEXT;
 #else
-    return origin == "http://localhost:5173" || origin == "http://127.0.0.1:5173" ||
+    return origin == "http://localhost:5190" || origin == "http://127.0.0.1:5190" ||
+        origin == "http://localhost:5173" || origin == "http://127.0.0.1:5173" ||
         origin == "http://localhost:4173" || origin == "http://127.0.0.1:4173" ||
         origin == "http://localhost:4174" || origin == "http://127.0.0.1:4174";
 #endif
@@ -1900,9 +1908,44 @@ bool wavSizeIsRepresentable(std::size_t frameCount, const std::string& format) {
 
 } // namespace
 
-int main() {
+int main(int argc, char** argv) {
+    std::filesystem::path profilePath;
+    std::atomic<bool> trayRegistered{false};
+    bool showTray = false;
+    unsigned int uiPort = 5190U;
+#if defined(WEBRC_NATIVE_DEFAULT_PORT)
+    unsigned int listenPort = WEBRC_NATIVE_DEFAULT_PORT;
+#else
+    unsigned int listenPort = 17755U;
+#endif
+    for (int i = 1; i < argc; ++i) {
+        const std::string_view arg(argv[i]);
+        if (arg == "--tray") showTray = true;
+        else if (arg == "--profile" && i + 1 < argc) profilePath = argv[++i];
+        else if ((arg == "--port" || arg == "--ui-port") && i + 1 < argc) {
+            const std::string_view value(argv[++i]);
+            auto& port = arg == "--port" ? listenPort : uiPort;
+            const auto parsed = std::from_chars(value.data(), value.data() + value.size(), port);
+            if (parsed.ec != std::errc{} || parsed.ptr != value.data() + value.size() ||
+                port == 0U || port > 65535U) return 2;
+        } else {
+            std::cerr << "Usage: native_bridge_host [--tray] [--profile PATH] [--port PORT] [--ui-port PORT]\n";
+            return 2;
+        }
+    }
+#if defined(_WIN32) && !defined(NATIVE_BRIDGE_SIMULATION_ONLY)
+    if (showTray && profilePath.empty()) {
+        try { profilePath = defaultNativeAudioProfilePath(); }
+        catch (const std::exception& e) { std::cerr << e.what() << std::endl; return 2; }
+    }
+#else
+    if (showTray) { std::cerr << "Tray requires the production Windows host.\n"; return 2; }
+#endif
+    NativeAudioProfile profile(std::move(profilePath));
+    std::mutex profileMutex;
     NativeStreamOwner streamOwner;
     auto& engine = streamOwner.engine();
+    midi::Service midiService(engine);
     auto routes = streamOwner.call([&] { return describeAudioRoutes(engine.getDeviceCatalog()); });
     httplib::Server server;
     std::mutex nativeHqRenderMutex;
@@ -1914,7 +1957,31 @@ int main() {
     NativeMidiHost midiHost(engine);
     midiHost.registerRoutes(server, hostIncarnationId());
 
+    server.Get("/v1/midi", [&](const httplib::Request&, httplib::Response& response) {
+        writeJson(response, midiService.status());
+    });
+    server.Post("/v1/midi", [&](const httplib::Request& request, httplib::Response& response) {
+        try {
+            auto body = json::parse(request.body);
+            std::lock_guard<std::mutex> lock(profileMutex);
+            const auto result = midiService.apply(body);
+            if (profile.enabled()) profile.confirmMidi(std::move(body));
+            writeJson(response, result);
+        } catch (const std::exception& e) {
+            response.status = 400;
+            writeError(response, e.what());
+        }
+    });
+
 #if defined(NATIVE_BRIDGE_SIMULATION_ONLY)
+    server.Post("/v1/test/simulation/desk-midi", [&](const httplib::Request& request, httplib::Response& response) {
+        try {
+            writeJson(response, midiService.simulate(json::parse(request.body)));
+        } catch (const std::exception& e) {
+            response.status = 400;
+            writeError(response, e.what());
+        }
+    });
     server.Get("/v1/test/simulation/callback-gate", [](const httplib::Request&, httplib::Response& response) {
         writeJson(response, json{{"ok", true},
             {"paused", webrc::native::test_support::isSimulationCallbackGateRequested()},
@@ -1986,11 +2053,12 @@ int main() {
     });
 #endif
 
-    server.Get("/health", [&engine](const httplib::Request&, httplib::Response& response) {
+    server.Get("/health", [&engine, &trayRegistered](const httplib::Request&, httplib::Response& response) {
         const auto status = engine.getStatus();
         writeJson(response, json{
             {"ok", true},
             {"version", "native-audio-core-mvp"},
+            {"trayRegistered", trayRegistered.load(std::memory_order_acquire)},
             {"engineRunning", status.engineRunning},
             {"backends", engine.getDeviceCatalog().backends},
             {"lastError", status.lastError},
@@ -2015,8 +2083,11 @@ int main() {
         writeJson(response, catalogToJson(engine.getDeviceCatalog()));
     });
 
-    server.Get("/v1/status", [&engine](const httplib::Request&, httplib::Response& response) {
-        writeJson(response, statusToJson(engine.getStatus()));
+    server.Get("/v1/status", [&](const httplib::Request&, httplib::Response& response) {
+        std::lock_guard<std::mutex> lock(profileMutex);
+        auto result = statusToJson(engine.getStatus());
+        if (profile.enabled()) result["standaloneAudio"] = profile.status();
+        writeJson(response, result);
     });
 
     server.Post("/v1/project/import", [&engine](const httplib::Request& request, httplib::Response& response,
@@ -2618,10 +2689,36 @@ int main() {
 #endif
     });
 
-    server.Post("/v1/config/apply", [&engine, &streamOwner](const httplib::Request& request, httplib::Response& response) {
+    const auto confirmAudio = [&] {
+        const auto status = engine.getStatus();
+        if (profile.enabled() && status.engineRunning) profile.confirm(status, engine.getDeviceCatalog());
+        return statusToJson(status);
+    };
+    server.Post("/v1/audio/routes", [&](const httplib::Request& request, httplib::Response& response) {
         try {
+            std::lock_guard<std::mutex> lock(profileMutex);
+            const auto body = json::parse(request.body);
+            const auto routes = parseDeskAudioRoutes(body.at("audioRoutes"));
+            std::string error;
+            if (!streamOwner.call([&] {
+                auto current = engine.getCurrentConfig();
+                if (!current) { error = "Configure the Native engine before applying audio routes."; return false; }
+                current->audioRoutes = routes;
+                return engine.applyConfig(*current, error);
+            })) {
+                response.status = 409; writeError(response, error); return;
+            }
+            writeJson(response, confirmAudio());
+        } catch (const std::exception& e) { response.status = 400; writeError(response, e.what()); }
+    });
+
+    server.Post("/v1/config/apply", [&](const httplib::Request& request, httplib::Response& response) {
+        try {
+            std::lock_guard<std::mutex> lock(profileMutex);
             const auto body = json::parse(request.body);
             auto config = parseBridgeEngineConfig(body);
+            if (profile.enabled() && !config.audioRoutes && (config.inputDeviceId.empty() || config.outputDeviceId.empty()))
+                throw std::invalid_argument("Choose the Native input and output devices first.");
             std::string error;
             if (!streamOwner.call([&] {
                 if (!body.contains("monitoringEnabled")) {
@@ -2633,23 +2730,29 @@ int main() {
                 writeError(response, error);
                 return;
             }
-            writeJson(response, statusToJson(engine.getStatus()));
+            writeJson(response, confirmAudio());
         } catch (const std::exception& error) {
             response.status = 400;
             writeError(response, error.what());
         }
     });
 
-    server.Post("/v1/engine/start", [&engine, &streamOwner](const httplib::Request&, httplib::Response& response) {
+    server.Post("/v1/engine/start", [&](const httplib::Request&, httplib::Response& response) {
+        std::lock_guard<std::mutex> lock(profileMutex);
+        if (profile.enabled() && !engine.getCurrentConfig()) {
+            response.status = 409; writeError(response, "Choose the Native input and output devices first."); return;
+        }
         std::string error;
         if (!streamOwner.call([&] { return engine.start(error); })) {
+            if (profile.enabled()) profile.setWaiting(error);
             writeError(response, error);
             return;
         }
-        writeJson(response, statusToJson(engine.getStatus()));
+        writeJson(response, confirmAudio());
     });
 
-    server.Post("/v1/engine/stop", [&engine, &streamOwner](const httplib::Request&, httplib::Response& response) {
+    server.Post("/v1/engine/stop", [&](const httplib::Request&, httplib::Response& response) {
+        std::lock_guard<std::mutex> lock(profileMutex);
         std::string error;
         if (!streamOwner.call([&] { return engine.stop(error); })) {
             response.status = 409;
@@ -3557,15 +3660,16 @@ int main() {
         } catch (const std::exception& error) { response.status = 400; writeError(response, error.what()); }
     });
 
-    server.Post("/v1/monitoring", [&engine](const httplib::Request& request, httplib::Response& response) {
+    server.Post("/v1/monitoring", [&](const httplib::Request& request, httplib::Response& response) {
         try {
+            std::lock_guard<std::mutex> lock(profileMutex);
             const auto body = json::parse(request.body);
             std::string error;
             if (!engine.setMonitoring(body.value("enabled", false), error)) {
                 writeError(response, error);
                 return;
             }
-            writeJson(response, statusToJson(engine.getStatus()));
+            writeJson(response, confirmAudio());
         } catch (const std::exception& error) {
             writeError(response, error.what());
         }
@@ -4909,6 +5013,22 @@ int main() {
             writeJson(response, statusToJson(engine.getStatus()));
         } catch (const std::exception& error) { response.status = 400; writeError(response, error.what()); }
     });
+    server.Post("/v1/mixer/fader", [&engine](const httplib::Request& request, httplib::Response& response) {
+        try {
+            const auto body = json::parse(request.body);
+            if (!body.is_object() || !body.contains("trackId") || !body.contains("percent") ||
+                !body["trackId"].is_number_unsigned() || !body["percent"].is_number_unsigned() ||
+                body["trackId"].get<std::uint64_t>() < 1U || body["trackId"].get<std::uint64_t>() > 5U ||
+                body["percent"].get<std::uint64_t>() > 100U) {
+                response.status = 400; writeError(response, "Expected trackId 1..5 and percent 0..100."); return;
+            }
+            std::string error;
+            if (!engine.setTrackFaderLevel(body["trackId"].get<unsigned int>(), body["percent"].get<unsigned int>(), error)) {
+                response.status = 400; writeError(response, error); return;
+            }
+            writeJson(response, statusToJson(engine.getStatus()));
+        } catch (const std::exception& error) { response.status = 400; writeError(response, error.what()); }
+    });
     server.Post("/v1/mixer/level", [&engine](const httplib::Request& request, httplib::Response& response) {
         try {
             const auto body = json::parse(request.body);
@@ -4925,11 +5045,6 @@ int main() {
         } catch (const std::exception& error) { response.status = 400; writeError(response, error.what()); }
     });
 
-#if defined(WEBRC_NATIVE_DEFAULT_PORT)
-    unsigned int listenPort = WEBRC_NATIVE_DEFAULT_PORT;
-#else
-    unsigned int listenPort = 17755U;
-#endif
 #if defined(NATIVE_BRIDGE_SIMULATION_ONLY)
 #if defined(_MSC_VER)
     char* configuredPort = nullptr;
@@ -4951,11 +5066,39 @@ int main() {
         }
     }
 #endif
-    std::cout << "native_bridge_host listening on http://127.0.0.1:" << listenPort << std::endl;
-    if (!server.listen("127.0.0.1", listenPort)) {
+    if (!server.bind_to_port("127.0.0.1", static_cast<int>(listenPort))) {
         std::cerr << "Failed to bind native_bridge_host on 127.0.0.1:" << listenPort << std::endl;
         return 1;
     }
-
-    return 0;
+    const auto startSaved = [&] {
+        std::lock_guard<std::mutex> lock(profileMutex);
+        streamOwner.call([&] { profile.startSaved(engine); });
+    };
+    if (profile.enabled()) {
+        startSaved();
+        if (const auto* saved = profile.midi()) {
+            try { midiService.apply(*saved); }
+            catch (const std::exception& e) { std::cerr << "Native MIDI profile: " << e.what() << std::endl; }
+        }
+    }
+    std::cout << "native_bridge_host listening on http://127.0.0.1:" << listenPort << std::endl;
+#if defined(_WIN32) && !defined(NATIVE_BRIDGE_SIMULATION_ONLY)
+    if (showTray) {
+        FreeConsole();
+        std::thread listener([&server] { server.listen_after_bind(); });
+        server.wait_until_ready();
+        const auto stopAudio = [&] {
+            std::lock_guard<std::mutex> lock(profileMutex);
+            std::string error;
+            if (!streamOwner.call([&] { return engine.stop(error); }))
+                MessageBoxA(nullptr, error.c_str(), "WEBRC505 Native Audio", MB_OK | MB_ICONWARNING);
+        };
+        NativeAudioTray tray(startSaved, stopAudio, listenPort, uiPort);
+        const auto result = tray.run([&] { trayRegistered.store(true, std::memory_order_release); });
+        server.stop();
+        listener.join();
+        return result ? 0 : 1;
+    }
+#endif
+    return server.listen_after_bind() ? 0 : 1;
 }

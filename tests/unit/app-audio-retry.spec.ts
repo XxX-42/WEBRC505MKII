@@ -14,11 +14,22 @@ vi.mock('../../src/composables/useRc505Memory', () => ({
 const getInstance = vi.hoisted(() => vi.fn());
 vi.mock('../../src/audio/AudioEngine', () => ({ AudioEngine: { getInstance, setPreferredMode: vi.fn() } }));
 
+
 describe('App audio startup', () => {
   let wrapper: VueWrapper | null = null;
+  const permissions = Object.getOwnPropertyDescriptor(navigator, 'permissions');
+  function mockMicrophone(state: PermissionState) {
+    const query = vi.fn(async () => ({ state }));
+    Object.defineProperty(navigator, 'permissions', { configurable: true, value: { query } });
+    return query;
+  }
   afterEach(() => {
     wrapper?.unmount(); wrapper = null;
     getInstance.mockReset();
+    if (permissions) Object.defineProperty(navigator, 'permissions', permissions);
+    else Reflect.deleteProperty(navigator, 'permissions');
+    localStorage.removeItem('audioInputDeviceId');
+    localStorage.removeItem('webrc505.browser-audio-ready.v1');
   });
 
   async function setup(mode = 'browser') {
@@ -35,7 +46,10 @@ describe('App audio startup', () => {
       resumeRecoveredBrowserOutputFromUserActivation: vi.fn(async () => undefined),
       getCapabilities: () => ({ modeSummary: 'TEST AUDIO CAPABILITIES' }),
       onStatusChange: (callback: typeof listener) => { listener = callback; return () => undefined; },
-      init: vi.fn(async () => { status.ready = true; status.engineRunning = true; status.message = mode.toUpperCase() + ' AUDIO READY'; listener?.({ ...status }); }),
+      init: vi.fn(async (options?: { restoreAuthorizedInput: boolean }) => {
+        if (options?.restoreAuthorizedInput) status.inputReady = true;
+        status.ready = true; status.engineRunning = true; status.message = mode.toUpperCase() + ' AUDIO READY'; listener?.({ ...status });
+      }),
       prepareInputFromUserActivation: vi.fn(async () => { status.inputReady = true; listener?.({ ...status }); }),
       resumeFromUserActivation: vi.fn(async () => undefined), hasUnsavedLoops: vi.fn(() => false),
       restartNativeAudio: vi.fn(async () => undefined),
@@ -52,6 +66,7 @@ describe('App audio startup', () => {
   }
 
   it('waits for a user gesture before Browser initialization and connects its input', async () => {
+    mockMicrophone('granted');
     const { engine } = await setup();
     expect(engine.init).not.toHaveBeenCalled();
     expect(wrapper!.get('[data-testid="start-audio"]').text()).toBe('START AUDIO');
@@ -61,7 +76,63 @@ describe('App audio startup', () => {
     expect(engine.prepareInputFromUserActivation).toHaveBeenCalledTimes(1);
     expect(wrapper!.get('[data-testid="start-audio"]').attributes('disabled')).toBeDefined();
     expect(wrapper!.get('[data-testid="input-status"]').text()).toContain('INPUT READY');
+    expect(localStorage.getItem('webrc505.browser-audio-ready.v1')).toBe('1');
   }, 15000);
+
+  it('restores a previously successful Browser input without a gesture', async () => {
+    localStorage.setItem('webrc505.browser-audio-ready.v1', '1');
+    const query = mockMicrophone('granted');
+    const { engine } = await setup();
+    expect(query).toHaveBeenCalledWith({ name: 'microphone' });
+    expect(engine.init).toHaveBeenCalledTimes(1);
+    expect(engine.init).toHaveBeenCalledWith({ restoreAuthorizedInput: true });
+    expect(engine.prepareInputFromUserActivation).not.toHaveBeenCalled();
+    expect(wrapper!.get('[data-testid="start-audio"]').text()).toBe('READY');
+  });
+
+  it.each(['prompt', 'denied'] as const)('does not reopen a saved input when permission is %s', async state => {
+    localStorage.setItem('audioInputDeviceId', 'previous-input');
+    mockMicrophone(state);
+    const { engine } = await setup();
+    expect(engine.init).not.toHaveBeenCalled();
+    expect(engine.prepareInputFromUserActivation).not.toHaveBeenCalled();
+  });
+
+  it('resumes an autoplay-blocked restore on the first trusted interaction without duplicating init', async () => {
+    localStorage.setItem('audioInputDeviceId', ''); // Legacy default input.
+    let grant!: () => void;
+    mockMicrophone('granted').mockImplementationOnce(() =>
+      new Promise(resolve => { grant = () => resolve({ state: 'granted' }); }));
+    const { engine } = await setup();
+    let resume!: () => void;
+    engine.init.mockImplementationOnce(() => new Promise(resolve => { resume = resolve; }));
+    const add = vi.spyOn(window, 'addEventListener');
+    grant();
+    await flushPromises();
+    // jsdom events are never trusted. Invoke the registered listener with a trusted click stub.
+    const click = add.mock.calls.find(([type, , capture]) => type === 'click' && capture)?.[1] as EventListener;
+    window.dispatchEvent(new MouseEvent('click'));
+    expect(engine.resumeFromUserActivation).not.toHaveBeenCalled();
+    click({ isTrusted: true } as MouseEvent);
+    expect(engine.resumeFromUserActivation).toHaveBeenCalledTimes(1);
+    expect(engine.init).toHaveBeenCalledTimes(1);
+    resume();
+    await flushPromises();
+    expect(engine.prepareInputFromUserActivation).not.toHaveBeenCalled();
+  });
+
+  it('ignores late permission results after a manual start', async () => {
+    localStorage.setItem('audioInputDeviceId', 'previous-input');
+    let grant!: () => void;
+    mockMicrophone('granted').mockImplementationOnce(() =>
+      new Promise(resolve => { grant = () => resolve({ state: 'granted' }); }));
+    const { engine } = await setup();
+    await wrapper!.get('[data-testid="start-audio"]').trigger('click');
+    grant();
+    await flushPromises();
+    expect(engine.init).toHaveBeenCalledTimes(1);
+    expect(engine.prepareInputFromUserActivation).toHaveBeenCalledTimes(1);
+  });
 
   it('resumes a pending initialization without starting a second initialization', async () => {
     const { engine } = await setup();
@@ -124,7 +195,10 @@ describe('App audio startup', () => {
   });
 
   it('initializes Native without requesting browser microphone access', async () => {
+    localStorage.setItem('audioInputDeviceId', 'previous-input');
+    const query = mockMicrophone('granted');
     const { engine } = await setup('native');
+    expect(query).not.toHaveBeenCalled();
     expect(engine.init).toHaveBeenCalledTimes(1);
     expect(engine.prepareInputFromUserActivation).not.toHaveBeenCalled();
   });

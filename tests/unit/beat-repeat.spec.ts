@@ -91,7 +91,7 @@ describe('Browser BEAT REPEAT (catalog ID 51)', () => {
     engine.setFxActive('track', 2, true);
     engine.setFxParam('track', 2, 50);
     expect(processor.port.postMessage).toHaveBeenCalledWith({ type: 'set-bypass', value: false, rampFrames: 128 });
-    expect(processor.port.postMessage).toHaveBeenCalledWith({ type: 'configure', parameters: { bpm: 120, mix: 0.5 } });
+    expect(processor.port.postMessage).toHaveBeenCalledWith({ type: 'configure', parameters: { quarterNotesPerMeasure: 4, bpm: 120, mix: 0.5 } });
     const trackEffects = (engine as unknown as { trackFxInstances: Array<{ setParam(key: string, value: number): void } | null> }).trackFxInstances;
     trackEffects[2]?.setParam('mix', 50);
     trackEffects[2]?.setParam('division', 0.25);

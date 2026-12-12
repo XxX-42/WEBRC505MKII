@@ -17,6 +17,7 @@ type Columns = Header & (
   | { kind: 'editor'; fields: readonly Field[]; selected: number; layout?: 'fx' }
   | { kind: 'root'; rows: readonly Row[]; groupFx: boolean; track: number }
   | { kind: 'mixer'; rows: readonly Row[]; suffix: string }
+  | { kind: 'reset'; executable: boolean; scope: string }
   | { kind: 'reset-setup'; executable: boolean }
   | { kind: 'bounce'; enabled: boolean | null; tracks: readonly boolean[]; focus: string }
   | { kind: 'routing'; selected: number; inputs: readonly { label: string; enabled: boolean | null }[] }
@@ -708,6 +709,19 @@ export function drawRc505Lcd(frame: Rc505LcdRaster, scene: Rc505LcdScene, resolu
         });
         text(raster, group.label, left, 53, 64, 'center');
         text(raster, 'TRACK', left, 59, 64, 'center');
+      });
+      break;
+    case 'reset':
+      if (scene.executable) {
+        text(raster, 'EXECUTE', 69, 10, 32);
+        text(raster, ':', 102, 10, 2);
+        text(raster, 'ENTER', 106, 10, 21);
+      } else text(raster, 'DISABLED', 1, 10, 124, 'right');
+      raster.fillRect(12, 28, 104, 13);
+      [...scene.scope.slice(0, 13)].forEach((char, index) => {
+        const glyph = lcdGlyphs.symbols['large-' + char];
+        if (glyph) paintLcdGlyph(raster, glyph, 12 + index * 8 - (index === scene.scope.length - 1 ? 1 : 0), 29, 0);
+        else text(raster, char, 12 + index * 8, 29, 8, 'center', 0, tempoTitle);
       });
       break;
     case 'reset-setup':

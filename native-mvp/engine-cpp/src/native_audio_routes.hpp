@@ -22,11 +22,77 @@
 
 namespace webrc::native {
 
+inline std::optional<std::vector<DeskAudioRoute>> parseDeskAudioRoutes(const nlohmann::json& list) {
+    if (list.is_null()) return std::nullopt;
+    if (!list.is_array() || list.size() > 32U) throw std::invalid_argument("Expected up to 32 audio routes.");
+    std::vector<DeskAudioRoute> routes;
+    for (const auto& item : list) {
+        DeskAudioRoute route;
+        route.portId = item.at("portId").get<std::string>();
+        route.rearPortId = item.value("rearPortId", "");
+        const auto dir = item.at("direction").get<std::string>();
+        if (dir != "input" && dir != "output") throw std::invalid_argument("Invalid route direction.");
+        route.input = dir == "input";
+        route.backend = item.at("backend").get<std::string>();
+        route.deviceId = item.at("deviceId").get<std::string>();
+        route.deviceName = item.value("deviceName", "");
+        auto positive = [](const nlohmann::json& value, unsigned limit) {
+            if (!value.is_number_integer() || value < 1 || value > limit)
+                throw std::invalid_argument("Invalid route channel or track.");
+            return value.get<unsigned>();
+        };
+        route.channel = positive(item.at("channel"), 1024U);
+        route.channelCount = positive(item.at("channelCount"), 2U);
+        route.connected = item.at("connected").get<bool>();
+        route.thru = item.value("thru", true);
+        route.rhythm = item.value("rhythm", true);
+        route.gain = item.value("gain", 1.0f);
+        const auto side = item.value("side", "");
+        if (side == "left") route.sides = 1U;
+        else if (side == "right") route.sides = 2U;
+        else if (!side.empty()) throw std::invalid_argument("Invalid stereo route side.");
+        if (item.contains("tracks")) {
+            const auto& tracks = item.at("tracks");
+            if (!tracks.is_array() || tracks.size() > 5U) throw std::invalid_argument("Invalid route tracks.");
+            route.tracks = 0U;
+            for (const auto& track : tracks) route.tracks |= 1U << (positive(track, 5U) - 1U);
+        }
+        routes.push_back(std::move(route));
+    }
+    return routes;
+}
+
+inline nlohmann::json deskRoutesJson(const EngineStatus& status) {
+    using Json = nlohmann::json;
+    if (!status.audioRoutes) return nullptr;
+    auto list = Json::array();
+    for (const auto& r : *status.audioRoutes) {
+        Json row{{"portId", r.portId}, {"direction", r.input ? "input" : "output"}, {"backend", r.backend},
+            {"deviceId", r.deviceId}, {"deviceName", r.deviceName}, {"channel", r.channel}, {"channelCount", r.channelCount},
+            {"connected", r.connected}, {"thru", r.thru}, {"rhythm", r.rhythm}, {"gain", r.gain}, {"tracks", Json::array()}};
+        if (!r.rearPortId.empty()) row["rearPortId"] = r.rearPortId;
+        if (r.sides != 3U) row["side"] = r.sides == 1U ? "left" : "right";
+        for (unsigned t = 0; t < 5U; ++t) if (r.tracks & (1U << t)) row["tracks"].push_back(t + 1U);
+        list.push_back(std::move(row));
+    }
+    return list;
+}
+
+inline nlohmann::json deskRouteStatusJson(const EngineStatus& status) {
+    auto list = nlohmann::json::array();
+    for (const auto& p : status.audioRouteStatus) {
+        list.push_back({{"portId", p.portId}, {"online", p.online}, {"level", p.level},
+            {"underruns", p.underruns}, {"overruns", p.overruns}, {"driftPpm", p.driftPpm}, {"error", p.error}});
+    }
+    return list;
+}
+
 inline EngineConfig parseBridgeEngineConfig(const nlohmann::json& body) {
     const auto backend = backendFromString(body.value("backend", "WASAPI"));
     if (!backend) throw std::invalid_argument("Unsupported backend.");
 
     EngineConfig config;
+    if (body.contains("audioRoutes")) config.audioRoutes = parseDeskAudioRoutes(body.at("audioRoutes"));
     config.backend = *backend;
     if (body.contains("outputBackend")) {
         config.outputBackend = backendFromString(body.at("outputBackend").get<std::string>());
@@ -44,7 +110,7 @@ inline EngineConfig parseBridgeEngineConfig(const nlohmann::json& body) {
     config.bufferFrames = body.value("bufferFrames", 128U);
     // Initial input routes default to INPUT THRU. The host preserves an existing
     // switch when a partial reconfiguration omits the field.
-    config.monitoringEnabled = body.value("monitoringEnabled", !config.inputDeviceId.empty());
+    config.monitoringEnabled = body.value("monitoringEnabled", config.audioRoutes.has_value() || !config.inputDeviceId.empty());
     config.nativeLooperStorageBudgetBytes = body.value(
         "nativeLooperStorageBudgetBytes", LooperCore::kDefaultAggregateLoopStorageBudgetBytes);
     return config;

@@ -173,7 +173,11 @@ const percentageControls = new Set(['reverseDelayFeedback', 'manualPanPosition',
 
 export function usesBrowserWasmEngine(path: 'dsp' | 'transport'): boolean {
   if (typeof location === 'undefined') return false;
-  const setting = new URLSearchParams(location.search).get(path);
+  const params = new URLSearchParams(location.search);
+  const setting = params.get(path);
+  // The desk can supply five independent capture pairs. The WASM transport
+  // currently has a single pair. Keep the FX DSP and explicit engine choices.
+  if (path === 'transport' && setting === null && params.get('wiring') === '1' && params.get('ui') !== 'replica') return false;
   return setting === null ? import.meta.env.VITE_BROWSER_WASM_DEFAULT === '1' : setting === 'wasm';
 }
 

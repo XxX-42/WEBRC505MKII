@@ -482,6 +482,18 @@ export class TrackAudio {
     private playbackRevision = 0;
     private gainNode: GainNode;
     private panNode: StereoPannerNode;
+    public get postFaderOutput(): AudioNode { return this.panNode; }
+    // The panel position stays with the hardware when a Memory replaces PLAY LEVEL.
+    private faderPercent = 100;
+    public get physicalFader(): number { return this.faderPercent; }
+    public setPhysicalFader(percent: number): void {
+        this.faderPercent = percent;
+        TrackAudio.applyTrackGain(this);
+    }
+    private static applyTrackGain(track: TrackAudio): void {
+        const level = track.wasmFader?.level ?? track.gainNode.gain;
+        level.value = (track.track.playLevel / 100) * ((track.faderPercent ?? 100) / 100);
+    }
     private wasmFader: { node: AudioWorkletNode; level: AudioParam; pan: AudioParam } | null = null;
     /** Gate loop-reader audio before the public Track FX/Bounce source tap. */
     private readonly loopReaderGateGain: GainNode;
@@ -2764,8 +2776,7 @@ export class TrackAudio {
         if (this.track.id === this.transport.masterTrackId && this.track.loopSyncSw !== 'ON') {
             this.transport.clearMasterPhaseOrigin();
         }
-        const level = this.wasmFader?.level ?? this.gainNode.gain;
-        level.value = this.track.playLevel / 100;
+        TrackAudio.applyTrackGain(this);
         const panStr = this.track.pan;
         let panVal = 0;
         if (panStr === "CENTER") panVal = 0;
@@ -3455,7 +3466,7 @@ export class TrackAudio {
                 this.recordingDiagnostic = `${autoRecEnabled ? 'AutoRec' : 'Bounce'} requires ready shared input capture. Enable audio/input and retry; existing loops are preserved.`;
                 return;
             }
-            const input = await this.engine.getProcessedInputNode();
+            const input = await this.engine.getProcessedInputNode(this.trackIndex);
             if (generation !== this.recordingStartGeneration || this.isRecording || this.isFinalizingRecording) return;
             if (this.engine.waitForInputCaptureSlot) {
                 try {
@@ -5059,7 +5070,7 @@ export class TrackAudio {
                 if (!captureSession) throw new Error('The shared input capture session could not be reserved at the overdub request frame');
             }
 
-            const input = await this.engine.getProcessedInputNode();
+            const input = await this.engine.getProcessedInputNode(this.trackIndex);
             if (generation !== this.overdubStartGeneration || this.state !== TrackState.OVERDUBBING || this.audioBuffer !== audioBuffer) return;
 
             const moduleEngine = this.engine as IAudioEngine & { ensureTrackIoWorkletModule?: () => Promise<void> };

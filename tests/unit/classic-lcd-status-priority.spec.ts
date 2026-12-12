@@ -120,7 +120,7 @@ describe('Classic LCD runtime status priority', () => {
     await nextTick();
     expect(panel.classicState.value.view).toMatchObject({ kind: 'mixer', pageIndex: 3 });
     const row = center.get('[data-mixer-channel="MAIN"]');
-    expect(row.get('.lcd-mixer-gain').text()).toBe(value === 'UNAVAILABLE' ? '' : value.replace('%', ''));
+    expect(row.get('.lcd-mixer-gain').text()).toBe(value === 'UNAVAILABLE' ? '100' : value.replace('%', ''));
     expect(row!.attributes('title')).toBe(reason);
     expect(row!.classes().includes('is-disabled')).toBe(disabled);
   });

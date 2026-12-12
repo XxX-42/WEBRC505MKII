@@ -178,7 +178,8 @@ def verify():
 
 
 def main():
-    process = subprocess.Popen([sys.argv[1]], stdout=subprocess.DEVNULL)
+    process = subprocess.Popen([sys.argv[1]], stdout=subprocess.DEVNULL,
+                               env=dict(os.environ, WEBRC_SIMULATION_PACE_CLOCK='1'))
     try:
         for _ in range(100):
             require(process.poll() is None, 'simulation host exited')

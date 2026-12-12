@@ -9,23 +9,26 @@
           </div>
 
           <div class="modal-content">
-            <div class="setting-group">
-              <label class="setting-label" for="browser-input-device">{{ t('INPUT DEVICE') }}</label>
-              <select id="browser-input-device" v-model="selectedInput" @change="handleInputChange" class="device-select">
-                <option v-for="device in inputDevices" :key="device.id" :value="device.id">
-                  {{ device.name }}
-                </option>
-              </select>
-            </div>
+            <DeskRouteSummary v-if="deskEnabled" @close="close" />
+            <template v-else>
+              <div class="setting-group">
+                <label class="setting-label" for="browser-input-device">{{ t('INPUT DEVICE') }}</label>
+                <select id="browser-input-device" v-model="selectedInput" @change="handleInputChange" class="device-select">
+                  <option v-for="device in inputDevices" :key="device.id" :value="device.id">
+                    {{ device.name }}
+                  </option>
+                </select>
+              </div>
 
-            <div class="setting-group">
-              <label class="setting-label" for="browser-output-device">{{ t('OUTPUT DEVICE') }}</label>
-              <select id="browser-output-device" v-model="selectedOutput" @change="handleOutputChange" class="device-select">
-                <option v-for="device in outputDevices" :key="device.id" :value="device.id">
-                  {{ device.name }}
-                </option>
-              </select>
-            </div>
+              <div class="setting-group">
+                <label class="setting-label" for="browser-output-device">{{ t('OUTPUT DEVICE') }}</label>
+                <select id="browser-output-device" v-model="selectedOutput" @change="handleOutputChange" class="device-select">
+                  <option v-for="device in outputDevices" :key="device.id" :value="device.id">
+                    {{ device.name }}
+                  </option>
+                </select>
+              </div>
+            </template>
 
             <CaptureInputMeter />
             <div class="setting-group monitoring-group">
@@ -69,6 +72,7 @@
                 @press="playTestTone"
               />
               <HardwareButton
+                v-if="!deskEnabled"
                 size="md"
                 color="white"
                 :label="isTesting ? t('TESTING...') : t('RUN LOOPBACK')"
@@ -115,6 +119,8 @@
 </template>
 
 <script setup lang="ts">
+import DeskRouteSummary from './DeskRouteSummary.vue';
+import { deskEnabled } from '../composables/deskSettings';
 import { onMounted, onUnmounted, ref, watch, computed } from 'vue';
 import { AudioEngine, type AudioDeviceInfo, type AudioUiStatus } from '../audio/AudioEngine';
 import BrowserRecordingOffsetSettings from './BrowserRecordingOffsetSettings.vue';
@@ -182,6 +188,7 @@ onUnmounted(() => {
 });
 
 const loadDevices = async () => {
+  if (deskEnabled) return;
   try {
     const selection = await engine.getDevices();
     inputDevices.value = selection.inputs;

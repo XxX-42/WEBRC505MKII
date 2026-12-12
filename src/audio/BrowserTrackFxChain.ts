@@ -302,7 +302,7 @@ export class BrowserTrackFxChain {
           workletType,
           this.ensureModule,
           onFailure,
-          (TEMPO_ALGORITHMS.has(BROWSER_WORKLET_FX_TYPES[workletType]) || !!BROWSER_OFFICIAL_PARAMETER_KEYS[BROWSER_WORKLET_FX_TYPES[workletType]]) ? { bpm: this.getBpm(), ...(this.getQuarterNotesPerMeasure() !== 4 ? { quarterNotesPerMeasure: this.getQuarterNotesPerMeasure() } : {}) } : {},
+          (TEMPO_ALGORITHMS.has(BROWSER_WORKLET_FX_TYPES[workletType]) || !!BROWSER_OFFICIAL_PARAMETER_KEYS[BROWSER_WORKLET_FX_TYPES[workletType]]) ? { bpm: this.getBpm(), quarterNotesPerMeasure: this.getQuarterNotesPerMeasure() } : {},
           { getVocoderCarrierSource: this.getVocoderCarrierSource, legacyVocoderMixPercent: this.legacyVocoderMixPercent },
         );
       }

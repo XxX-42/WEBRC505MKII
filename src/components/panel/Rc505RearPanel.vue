@@ -9,12 +9,9 @@
           :data-rear-layer="layer.id" :data-rear-kind="layer.kind"
           :style="{ left: layer.x + 'px', top: layer.y + 'px', width: layer.width + 'px', height: layer.height + 'px' }"
           @click="powerOn = !powerOn">
-          <span v-if="wiring" class="rocker-frame" aria-hidden="true">
-            <span class="rocker-key">
-              <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
-                <path d="M10 2v8M5.6 5a7 7 0 1 0 8.8 0"/>
-              </svg>
-            </span>
+          <span v-if="wiring" class="power-bezel" aria-hidden="true"
+            :data-light="powerOn && supplied ? powerLight : 'off'">
+            <span class="power-cap" />
           </span>
           <template v-else>
             <img v-show="powerOn" :src="assetPath + layer.id + '.png'" alt="" draggable="false">
@@ -41,7 +38,9 @@ import { rc505LcdDisplaySettings } from '../../ui/rc505/Rc505LcdResolution';
 import { sampleRearPart } from './rc505RearSampling';
 import layers from './rc505RearLayers.json';
 
-const props = defineProps<{ wiring?: boolean }>();
+import { powerLight } from '../../composables/panelPreferences';
+
+const props = defineProps<{ wiring?: boolean; supplied?: boolean }>();
 const assetPath = import.meta.env.BASE_URL + 'rc505-ports/satin-reference/';
 const powerOn = defineModel<boolean>('powerOn', { default: true });
 const panel = ref<HTMLElement>();
@@ -167,6 +166,17 @@ function hdAsset(id: string, kind: string) {
   isolation: isolate;
   user-select: none;
 }
+/* The source image has a white strip at x=0..2. Mirror the opposite
+   chassis edge up to the bezel, without shifting the socket coordinates. */
+.rear-reference-plane.wiring::after {
+  content: '';
+  position: absolute;
+  inset: 0 auto 0 0;
+  width: 19px;
+  background: url('/rc505-ports/satin-reference/faceplate.png') right center no-repeat;
+  transform: scaleX(-1);
+  pointer-events: none;
+}
 .rear-backing, .rear-layer {
   position: absolute;
   display: block;
@@ -226,10 +236,10 @@ function hdAsset(id: string, kind: string) {
   outline-offset: 2px;
 }
 .wiring [data-rear-layer="legend-power"] {
-  /* Align the original printed legend (center 1369.5) with the rocker (1376). */
+  /* Align the printed legend (center 1369.5) with the pushbutton (1376). */
   transform: translateX(6.5px);
 }
-.rocker-frame {
+.power-bezel {
   position: absolute;
   inset: 3px 2px 6px;
   border-radius: 5px;
@@ -238,37 +248,44 @@ function hdAsset(id: string, kind: string) {
     0 0 0 2px #08090b, 0 2px 1px 2px #0009, 0 4px 7px #000b;
   pointer-events: none;
 }
-.rocker-frame::before {
+.power-bezel::before {
   content: '';
   position: absolute;
   inset: 5px;
   border-radius: 3px;
-  background: #050608;
-  box-shadow: 0 1px 0 #393a40, 0 -1px 0 #090a0b;
+  background: #030406;
+  box-shadow: 0 1px 1px #ffffff47, 0 -1px 1px #000;
 }
-.rocker-key {
+.power-cap {
   position: absolute;
-  inset: 9px 7px;
-  display: grid;
-  place-items: center;
-  border-radius: 3px;
-  background: #202125 url('/rc505-wiring/rocker-cap.png') center / 124% 105% no-repeat;
-  transform: perspective(115px) translateY(3px) rotateX(-20deg);
-  box-shadow: inset 0 2px 2px #ffffff60, inset 0 -14px 14px -6px #000d,
-    0 -4px 0 #38393e, 0 -6px 0 #17181c;
-  transition: transform 95ms ease-out, box-shadow 95ms ease-out;
+  /* Animate local edges. A transform transition promotes the whole scaled
+     reference plane during the press and resamples every jack and legend. */
+  inset: 4px 9px 12px;
+  border-radius: 2px;
+  --cap-image: url('/rc505-wiring/power-cap.png?rect-v1');
+  background: #151619 var(--cap-image) center / 117% 108% no-repeat;
+  box-shadow: inset 0 0 0 transparent, 0 1px 0 #101114,
+    0 3px 0 #37383c, 0 6px 0 #1e1f23, 0 8px 0 #101114, 0 10px 4px #000b;
+  transition: inset 95ms ease-out, box-shadow 95ms ease-out;
 }
-.rocker-key svg {
-  width: 18px;
-  height: 18px;
-  color: #e2e3e7;
+.power-bezel[data-light="symbol"] .power-cap {
+  background-image: radial-gradient(circle closest-side, #42ff84 56%, white 95%), var(--cap-image);
+  background-size: 100% 100%, 117% 108%;
+  background-blend-mode: multiply, normal;
 }
-.rear-power[aria-checked="true"] .rocker-key {
-  transform: perspective(115px) translateY(-3px) rotateX(20deg);
-  box-shadow: inset 0 14px 14px -6px #000e, inset 0 -8px 10px -4px #ffffff47,
-    0 5px 0 #111216, 0 7px 1px #050608;
+.power-bezel[data-light="ring"]::before {
+  box-shadow: 0 0 0 2px #48ff94, 0 0 7px 1px #16eb78b3, inset 0 0 4px #0eb953;
+}
+.rear-power[aria-checked="true"] .power-cap {
+  inset: 11.5px 10px 7.5px;
+  box-shadow: inset 0 4px 5px #000c, 0 1px 0 #37383c;
+}
+.rear-power:active .power-cap {
+  inset: 14px 11px 8px;
+  box-shadow: inset 0 6px 7px #000e;
+  transition-duration: 45ms;
 }
 @media (prefers-reduced-motion: reduce) {
-  .rocker-key { transition: none; }
+  .rear-power .power-cap { transition: none; }
 }
 </style>
