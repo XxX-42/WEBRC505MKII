@@ -1,27 +1,27 @@
 <template>
   <fieldset class="loop-transport" data-loop-transport-editor>
-    <legend>Loop source transport · Track {{ trackId }}</legend>
+    <legend>{{ t('Loop source transport · Track') }} {{ trackId }}</legend>
     <p class="explanation">
       This read-head stage shifts the stored loop before its A–D inserts. It is separate from, and is not an ordered A–D insert.
       Settings are saved in this browser's local preferences; project archives do not include FX settings.
     </p>
     <label class="control">
-      Source transport
+      {{ t('Source transport') }}
       <select :value="config.mode" :aria-label="`Track ${trackId} source transport`" @change="changeMode">
-        <option value="off">Off</option>
-        <option value="beatShift">BEAT SHIFT · experimental</option>
-        <option value="vinylFlick">VINYL FLICK · experimental</option>
+        <option value="off">{{ t('Off') }}</option>
+        <option value="beatShift">{{ t('BEAT SHIFT · experimental') }}</option>
+        <option value="vinylFlick">{{ t('VINYL FLICK · experimental') }}</option>
       </select>
     </label>
     <button v-if="!hasPrivateOverride" type="button" @click="void apply({ ...config, mode: 'off' })">
-      Apply Off to Track {{ trackId }}
+      {{ t('Apply Off to Track') }} {{ trackId }}
     </button>
     <button v-else-if="runtimeMode === 'browser'" type="button" @click="useSharedSourceRoute">
-      Use Shared Track FX Source Route
+      {{ t('Use Shared Track FX Source Route') }}
     </button>
     <template v-if="config.mode === 'beatShift'">
       <label class="control">
-        Beat offset {{ config.beatOffsetBeats.toFixed(2) }} beats
+        {{ t('Beat offset') }} {{ config.beatOffsetBeats.toFixed(2) }} {{ t('beats') }}
         <input
           :aria-label="`Track ${trackId} source beat offset`"
           type="range" min="-4" max="4" step="0.25" :value="config.beatOffsetBeats"
@@ -29,18 +29,18 @@
         />
       </label>
       <label class="control">
-        Retarget crossfade {{ config.crossfadeMs.toFixed(0) }} ms
+        {{ t('Retarget crossfade') }} {{ config.crossfadeMs.toFixed(0) }} {{ t('ms') }}
         <input
           :aria-label="`Track ${trackId} source crossfade`"
           type="range" min="1" max="10" step="1" :value="config.crossfadeMs"
           @change="changeNumber('crossfadeMs', $event)"
         />
       </label>
-      <p class="explanation">The Browser follows the shared Transport BPM. The Native route receives the current BPM with each setting update.</p>
+      <p class="explanation">{{ t('The Browser follows the shared Transport BPM. The Native route receives the current BPM with each setting update.') }}</p>
     </template>
     <template v-else-if="config.mode === 'vinylFlick'">
       <label class="control">
-        Platter speed target {{ config.vinylSpeedPercent.toFixed(0) }}%
+        {{ t('Platter speed target') }} {{ config.vinylSpeedPercent.toFixed(0) }}%
         <input
           :aria-label="`Track ${trackId} Vinyl speed target`"
           type="range" min="-100" max="100" step="1" :value="config.vinylSpeedPercent"
@@ -48,7 +48,7 @@
         />
       </label>
       <label class="control">
-        Motor return {{ config.motorReturnSeconds.toFixed(2) }} s
+        {{ t('Motor return') }} {{ config.motorReturnSeconds.toFixed(2) }} s
         <input
           :aria-label="`Track ${trackId} Vinyl motor return`"
           type="range" min="0.05" max="10" step="0.05" :value="config.motorReturnSeconds"
@@ -56,7 +56,7 @@
         />
       </label>
       <label class="control">
-        Brake {{ config.brakePercent.toFixed(0) }}%
+        {{ t('Brake') }} {{ config.brakePercent.toFixed(0) }}%
         <input
           :aria-label="`Track ${trackId} Vinyl brake`"
           type="range" min="0" max="100" step="1" :value="config.brakePercent"
@@ -64,20 +64,24 @@
         />
       </label>
       <label class="control">
-        Dry/wet mix {{ config.vinylMixPercent.toFixed(0) }}%
+        {{ t('Dry/wet mix') }} {{ config.vinylMixPercent.toFixed(0) }}%
         <input
           :aria-label="`Track ${trackId} Vinyl mix`"
           type="range" min="0" max="100" step="1" :value="config.vinylMixPercent"
           @change="changeNumber('vinylMixPercent', $event)"
         />
       </label>
-      <p class="explanation">Project-defined control: −100% targets 0×, 0% targets 1×, +100% targets 2×. Mix blends the original loop with the motor-driven read-head; it does not scale the speed target. Experimental, not sound-quality accepted.</p>
+      <p class="explanation">{{ t('Project-defined control: −100% targets 0×, 0% targets 1×, +100% targets 2×. Mix blends the original loop with the motor-driven read-head; it does not scale the speed target. Experimental, not sound-quality accepted.') }}</p>
     </template>
     <p class="runtime-status" role="status" aria-live="polite" data-loop-transport-status data-testid="loop-transport-status">{{ status }}</p>
   </fieldset>
 </template>
 
 <script setup lang="ts">
+import { useUiLanguage } from '../../composables/useUiLanguage';
+
+const { t } = useUiLanguage();
+
 import { onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import { AudioEngine } from '../../audio/AudioEngine';
 import { Transport } from '../../core/Transport';

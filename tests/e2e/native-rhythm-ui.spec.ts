@@ -83,8 +83,8 @@ test('Native rhythm LCD fields fail closed for incomplete or unavailable bridge 
     delete state.swingPercent;
   });
   await expect(pattern).toBeDisabled();
-  await expect(screen.locator('.lcd-status')).toContainText('This Native bridge does not report the suppor');
-  await expect(screen.locator('.lcd-status')).toHaveAttribute('title', /does not report the supported rhythm settings/);
+  await expect(page.locator('.panel-feedback')).toContainText('This Native bridge does not report the suppor');
+  await expect(page.locator('.panel-feedback')).toHaveAttribute('title', /does not report the supported rhythm settings/);
   const playStop = await findLcdField(page, 'play-stop');
   await expect(playStop.getByTestId('lcd-field-play-stop')).toBeDisabled();
 
@@ -92,7 +92,7 @@ test('Native rhythm LCD fields fail closed for incomplete or unavailable bridge 
     const state = (window as unknown as { __rc505NativeRhythmState: Record<string, unknown> }).__rc505NativeRhythmState;
     Object.assign(state, { swingPercent: 67, available: false, statusNote: 'Native rhythm DSP unavailable in this host' });
   });
-  await expect(screen.locator('.lcd-status')).toHaveText('Native rhythm DSP unavailable in this host');
+  await expect(page.locator('.panel-feedback')).toHaveText('Native rhythm DSP unavailable in this host');
   await page.evaluate(() => {
     (window as unknown as { __rc505NativeRhythmState: Record<string, unknown> }).__rc505NativeRhythmState.available = true;
   });
@@ -110,8 +110,8 @@ test('Native rhythm LCD action shows request failures and lights playback only a
   await page.evaluate(() => { (window as unknown as { __rc505RejectNativeRhythmConfig: boolean }).__rc505RejectNativeRhythmConfig = true; });
 
   const playStop = await activateLcdAction(page, 'play-stop');
-  await expect(screen.locator('.lcd-status')).toContainText('Native rhythm configuration rejected');
-  await expect(screen.locator('.lcd-status')).toHaveAttribute('title', 'Native rhythm configuration rejected by test bridge');
+  await expect(page.locator('.panel-feedback')).toContainText('Native rhythm configuration rejected');
+  await expect(page.locator('.panel-feedback')).toHaveAttribute('title', 'Native rhythm configuration rejected by test bridge');
   await expect(playStop).toBeEnabled();
   await expect(playStop).toContainText('START RHYTHM');
 
@@ -122,6 +122,6 @@ test('Native rhythm LCD action shows request failures and lights playback only a
     return requests.at(-1)?.enabled;
   })).toBe(true);
   await expect(playStop).toContainText('STOP RHYTHM');
-  await expect(screen.locator('.lcd-status')).not.toContainText('Native rhythm configuration rejected by test bridge');
+  await expect(page.locator('.panel-feedback')).not.toContainText('Native rhythm configuration rejected by test bridge');
   await expect(page.locator('.device-drawer-layer[data-open="true"]')).toHaveCount(0);
 });

@@ -217,6 +217,43 @@ describe('Native reconnect preserves a running host', () => {
     } finally { internals.stopPolling(); }
   });
 
+  it.each(['input', 'track'] as const)('keeps active %s A enabled when switching LPF to RADIO live and allows toggling again', async (path) => {
+    const fixture = reconnectFixture();
+    const { engine, fakeBridge, host, internals } = fixture;
+    const rows = path === 'input' ? host.nativeFx!.inputCatalogSlots! : host.nativeFx!.catalogSlots!;
+    host.nativeFx!.liveSharedCatalogReplacement = true;
+    const slot = rows[0]!;
+    Object.assign(slot, { effectId: 'filter.lpf', parameters: { official_cutoff: 50 } });
+    const otherSlots = structuredClone(rows.slice(1));
+    fakeBridge.setCatalogSlot.mockImplementation(async (config) => {
+      expect(config.path).toBe(path);
+      expect(config.slot).toBe('A');
+      Object.assign(slot, {
+        effectId: config.effectId, parameters: config.parameters, bypassed: config.bypassed,
+        appliedBypassed: config.bypassed, requestedRevision: slot.requestedRevision + 1,
+        appliedRevision: slot.appliedRevision + 1,
+      });
+      return structuredClone(host);
+    });
+    try {
+      await engine.init();
+      engine.setFxType(path, 0, 'RADIO');
+      await settle();
+      for (const [step, active] of [true, false, true].entries()) {
+        if (step > 0) {
+          engine.setFxActive(path, 0, active);
+          await settle();
+        }
+        expect(engine.getCatalogFxSlotStatus(path, 0)).toMatchObject({
+          acknowledged: true, pendingRestart: false, acknowledgedEffectId: 'radio', appliedBypassed: !active,
+        });
+      }
+      expect(fakeBridge.setCatalogSlot.mock.calls.map(([c]) => c.bypassed)).toEqual([false, true, false]);
+      expect(rows.slice(1)).toEqual(otherSlots);
+      fixture.assertPreserved();
+    } finally { internals.stopPolling(); }
+  });
+
   it('retains an offline type change as pendingRestart without writing or interrupting existing loops', async () => {
     const fixture = reconnectFixture();
     const { engine, fakeBridge, internals } = fixture;

@@ -7,6 +7,7 @@
 #endif
 
 #include "native_audio_core.hpp"
+#include "native_audio_routes.hpp"
 #include "native_official_domains.hpp"
 #include "project_archive_codec.hpp"
 #if defined(NATIVE_RUBBERBAND_HQ_AVAILABLE)
@@ -19,10 +20,14 @@
 #include <cctype>
 #include <charconv>
 #include <chrono>
+#include <condition_variable>
 #include <cstdlib>
+#include <exception>
+#include <future>
 #include <iomanip>
 #include <iostream>
 #include <limits>
+#include <memory>
 #include <random>
 #include <sstream>
 #include <stdexcept>
@@ -30,6 +35,7 @@
 #include <thread>
 #include <mutex>
 #include <unordered_map>
+#include <utility>
 
 #include "httplib.h"
 #include "nlohmann/json.hpp"
@@ -55,6 +61,75 @@ struct NativeAudioCoreTestAccess {
 #endif
 
 namespace {
+
+// ASIO's RtAudio instance owns a thread-local COM apartment. Keep hardware
+// lifecycle operations on its thread across independent HTTP requests.
+class NativeStreamOwner final {
+public:
+    NativeStreamOwner() {
+        std::promise<NativeAudioCore*> created;
+        auto ready = created.get_future();
+        thread_ = std::thread([this, created = std::move(created)]() mutable {
+            std::unique_ptr<NativeAudioCore> engine;
+            try {
+                engine = std::make_unique<NativeAudioCore>();
+            } catch (...) {
+                created.set_exception(std::current_exception());
+                return;
+            }
+            created.set_value(engine.get());
+            for (;;) {
+                std::packaged_task<void()> operation;
+                {
+                    std::unique_lock<std::mutex> lock(mutex_);
+                    condition_.wait(lock, [&] { return stopping_ || operation_.valid(); });
+                    if (stopping_) return;
+                    operation = std::move(operation_);
+                }
+                operation();
+            }
+        });
+        try {
+            engine_ = ready.get();
+        } catch (...) {
+            thread_.join();
+            throw;
+        }
+    }
+
+    ~NativeStreamOwner() {
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            stopping_ = true;
+        }
+        condition_.notify_one();
+        thread_.join();
+    }
+
+    [[nodiscard]] NativeAudioCore& engine() const noexcept { return *engine_; }
+
+    template<typename Operation>
+    auto call(Operation&& operation) {
+        std::lock_guard<std::mutex> submission(submissionMutex_);
+        std::packaged_task<std::invoke_result_t<Operation>()> command(std::forward<Operation>(operation));
+        auto result = command.get_future();
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            operation_ = std::packaged_task<void()>(std::move(command));
+        }
+        condition_.notify_one();
+        return result.get();
+    }
+
+private:
+    std::mutex submissionMutex_;
+    std::mutex mutex_;
+    std::condition_variable condition_;
+    std::packaged_task<void()> operation_;
+    std::thread thread_;
+    NativeAudioCore* engine_ = nullptr;
+    bool stopping_ = false;
+};
 
 constexpr std::uint64_t kMaximumSafeTempoRevision = 9007199254740991ULL;
 
@@ -1111,9 +1186,15 @@ json statusToJson(const EngineStatus& status) {
         {"projectContentRevision", status.projectContentRevision},
         {"projectContentRevisionSnapshotStable", status.projectContentRevisionSnapshotStable},
         {"monitoringEnabled", status.monitoringEnabled},
+        {"outputBackend", backendToString(status.outputBackend.value_or(status.backend))},
+        {"inputChannel", status.inputChannel}, {"inputChannelCount", status.inputChannelCount},
+        {"outputChannel", status.outputChannel}, {"outputChannelCount", status.outputChannelCount},
+        {"inputBufferFrames", status.inputBufferFrames}, {"outputBufferFrames", status.outputBufferFrames},
+        {"requestedBufferFrames", status.requestedBufferFrames},
         {"nativeFx", {
             {"parameterSchemaVersion", 1},
             {"catalogParameterReplacement", true},
+            {"liveSharedCatalogReplacement", true},
             {"implementedCatalogEffects", catalogEffectIds},
             {"catalogEffectAvailability", catalogEffectAvailability},
             {"implementedOutputEffects", {"lowPass", "highPass", "fdn16Reverb", "fractionalDelay", "compressor", "chorus", "phaser"}},
@@ -1289,6 +1370,8 @@ json statusToJson(const EngineStatus& status) {
         {"inputLatencyMs", status.inputLatencyMs},
         {"outputLatencyMs", status.outputLatencyMs},
         {"roundTripEstimateMs", status.roundTripEstimateMs},
+        {"mixerMeters", {{"version", 1}, {"peaks", status.mixerPeaks}, {"inputMuted", status.mixerInputMuted},
+                         {"inputMuteRequested", status.mixerInputMuteRequested}}},
         {"inputPeak", status.inputPeak},
         {"outputPeak", status.outputPeak},
         {"xrunsOrDropouts", status.xrunsOrDropouts},
@@ -1466,9 +1549,14 @@ bool isAllowedUiOrigin(const std::string& origin) {
     // local Vite dev/preview origins used by the project are allowed to issue
     // browser requests; do not reflect arbitrary loopback ports or remote
     // origins from webpages running on the same machine.
+#if defined(WEBRC_NATIVE_UI_PORT_TEXT)
+    return origin == "http://localhost:" WEBRC_NATIVE_UI_PORT_TEXT ||
+        origin == "http://127.0.0.1:" WEBRC_NATIVE_UI_PORT_TEXT;
+#else
     return origin == "http://localhost:5173" || origin == "http://127.0.0.1:5173" ||
         origin == "http://localhost:4173" || origin == "http://127.0.0.1:4173" ||
         origin == "http://localhost:4174" || origin == "http://127.0.0.1:4174";
+#endif
 }
 
 bool readTrackIndex(const httplib::Request& request, std::size_t& trackIndex, std::string& error) {
@@ -1715,7 +1803,9 @@ bool wavSizeIsRepresentable(std::size_t frameCount, const std::string& format) {
 } // namespace
 
 int main() {
-    NativeAudioCore engine;
+    NativeStreamOwner streamOwner;
+    auto& engine = streamOwner.engine();
+    auto routes = streamOwner.call([&] { return describeAudioRoutes(engine.getDeviceCatalog()); });
     httplib::Server server;
     std::mutex nativeHqRenderMutex;
     // cpp-httplib applies this to ContentReader routes too. Set the global cap
@@ -1805,6 +1895,20 @@ int main() {
             {"backends", engine.getDeviceCatalog().backends},
             {"lastError", status.lastError},
         });
+    });
+
+    server.Get("/v1/audio/routes", [&](const httplib::Request&, httplib::Response& response) {
+        try {
+            writeJson(response, streamOwner.call([&] {
+                if (!engine.getStatus().engineRunning) {
+                    routes = describeAudioRoutes(engine.refreshDeviceCatalogIfStopped());
+                }
+                return routes;
+            }));
+        } catch (const std::exception& error) {
+            response.status = 500;
+            writeError(response, error.what());
+        }
     });
 
     server.Get("/v1/devices", [&engine](const httplib::Request&, httplib::Response& response) {
@@ -2414,30 +2518,17 @@ int main() {
 #endif
     });
 
-    server.Post("/v1/config/apply", [&engine](const httplib::Request& request, httplib::Response& response) {
+    server.Post("/v1/config/apply", [&engine, &streamOwner](const httplib::Request& request, httplib::Response& response) {
         try {
             const auto body = json::parse(request.body);
-            const auto backend = backendFromString(body.value("backend", "WASAPI"));
-            if (!backend) {
-                response.status = 400;
-                writeError(response, "Unsupported backend.");
-                return;
-            }
-
-            EngineConfig config;
-            config.backend = *backend;
-            config.inputDeviceId = body.value("inputDeviceId", "");
-            config.outputDeviceId = body.value("outputDeviceId", "");
-            config.sampleRate = body.value("sampleRate", 48000u);
-            config.bufferFrames = body.value("bufferFrames", 128u);
-            config.monitoringEnabled = body.value("monitoringEnabled", false);
-            config.nativeLooperStorageBudgetBytes = body.value(
-                "nativeLooperStorageBudgetBytes",
-                LooperCore::kDefaultAggregateLoopStorageBudgetBytes
-            );
-
+            auto config = parseBridgeEngineConfig(body);
             std::string error;
-            if (!engine.applyConfig(config, error)) {
+            if (!streamOwner.call([&] {
+                if (!body.contains("monitoringEnabled")) {
+                    if (const auto current = engine.getCurrentConfig()) config.monitoringEnabled = current->monitoringEnabled;
+                }
+                return engine.applyConfig(config, error);
+            })) {
                 response.status = 400;
                 writeError(response, error);
                 return;
@@ -2449,18 +2540,18 @@ int main() {
         }
     });
 
-    server.Post("/v1/engine/start", [&engine](const httplib::Request&, httplib::Response& response) {
+    server.Post("/v1/engine/start", [&engine, &streamOwner](const httplib::Request&, httplib::Response& response) {
         std::string error;
-        if (!engine.start(error)) {
+        if (!streamOwner.call([&] { return engine.start(error); })) {
             writeError(response, error);
             return;
         }
         writeJson(response, statusToJson(engine.getStatus()));
     });
 
-    server.Post("/v1/engine/stop", [&engine](const httplib::Request&, httplib::Response& response) {
+    server.Post("/v1/engine/stop", [&engine, &streamOwner](const httplib::Request&, httplib::Response& response) {
         std::string error;
-        if (!engine.stop(error)) {
+        if (!streamOwner.call([&] { return engine.stop(error); })) {
             response.status = 409;
             writeError(response, error);
             return;
@@ -3995,7 +4086,36 @@ int main() {
                 replaceParameters = body["replaceParameters"].get<bool>();
             }
             std::string error;
-            if (!engine.setNativeCatalogSlot(slot, effectId, parameters, bypassed, error, path, trackId, replaceParameters)) {
+            const auto bankIndex = path == NativeCatalogFxPath::Input ? 0U : 1U;
+            const auto before = engine.getStatus();
+            const auto& previousSlots = bankIndex == 0U ? before.nativeInputCatalogSlots : before.nativeCatalogSlots;
+            const auto changedSlot = static_cast<std::size_t>(slot);
+            const auto& previousId = previousSlots[changedSlot].effectId;
+            bool accepted = false;
+            if (trackId == 0U && before.engineRunning && previousId != effectId &&
+                    supportsLiveSharedCatalogReplacement(previousId, effectId)) {
+                NativeSharedFxBankSlots next{};
+                NativeSharedFxBankRevisions revisions{};
+                for (std::size_t i = 0U; i < next.size(); ++i) {
+                    const auto& previous = previousSlots[i];
+                    if (previous.appliedRevision != previous.requestedRevision || previous.controlFaulted) {
+                        response.status = 409;
+                        writeError(response, "Wait for the prior FX callback acknowledgement.");
+                        return;
+                    }
+                    next[i] = {previous.effectId, previous.parameters, previous.bypassed};
+                    revisions[i] = previous.requestedRevision;
+                }
+                // Sample an omitted switch state under the same lock as the other slot revisions.
+                next[changedSlot] = {effectId, parameters,
+                    body.contains("bypassed") ? bypassed : previousSlots[changedSlot].appliedBypassed};
+                const auto result = engine.setNativeSharedFxBank(path, next, revisions, error, slot);
+                accepted = result == NativeSharedFxBankResult::Applied;
+                if (result == NativeSharedFxBankResult::NeedsRestart) error = "Stop Native audio before changing this FX type.";
+            } else {
+                accepted = engine.setNativeCatalogSlot(slot, effectId, parameters, bypassed, error, path, trackId, replaceParameters);
+            }
+            if (!accepted) {
                 response.status = 409;
                 writeError(response, error);
                 return;
@@ -4620,6 +4740,22 @@ int main() {
         }
     });
 
+    server.Post("/v1/mixer/input-mute", [&engine](const httplib::Request& request, httplib::Response& response) {
+        try {
+            const auto body = json::parse(request.body);
+            if (!body.is_object() || !body.contains("muted") || !body.at("muted").is_boolean()) {
+                response.status = 400; writeError(response, "Expected a boolean muted value."); return;
+            }
+            if (body.value("hostIncarnationId", std::string{}) != hostIncarnationId()) {
+                response.status = 409; writeError(response, "Mixer host changed."); return;
+            }
+            std::string error;
+            if (!engine.setMixerInputMute(body.at("muted").get<bool>(), error)) {
+                response.status = 409; writeError(response, error); return;
+            }
+            writeJson(response, statusToJson(engine.getStatus()));
+        } catch (const std::exception& error) { response.status = 400; writeError(response, error.what()); }
+    });
     server.Post("/v1/mixer/level", [&engine](const httplib::Request& request, httplib::Response& response) {
         try {
             const auto body = json::parse(request.body);
@@ -4636,7 +4772,11 @@ int main() {
         } catch (const std::exception& error) { response.status = 400; writeError(response, error.what()); }
     });
 
+#if defined(WEBRC_NATIVE_DEFAULT_PORT)
+    unsigned int listenPort = WEBRC_NATIVE_DEFAULT_PORT;
+#else
     unsigned int listenPort = 17755U;
+#endif
 #if defined(NATIVE_BRIDGE_SIMULATION_ONLY)
 #if defined(_MSC_VER)
     char* configuredPort = nullptr;

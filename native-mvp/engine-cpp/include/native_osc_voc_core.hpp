@@ -40,6 +40,9 @@ struct NativeOscVocConfig {
 // the audio/control owner and must not race `process`.
 class NativeOscVocCore final {
 public:
+    // Select before prepare. Web Audio owns both ends of the event queue and
+    // retains its last-note-priority voice and out-of-order MIDI timestamps.
+    void useWebAudioScheduling() noexcept { webAudioScheduling_ = true; }
     [[nodiscard]] bool prepare(std::uint32_t sampleRate, std::uint64_t firstFrame = 0U) noexcept;
     [[nodiscard]] bool setConfig(const NativeOscVocConfig& config) noexcept;
     // Additive manual IDs: official_carrier/tone/attack/octave/mod_sens/release/balance.
@@ -57,6 +60,8 @@ public:
                                    std::uint64_t absoluteFrame) noexcept;
     [[nodiscard]] bool queueNoteOff(int channel, int note,
                                     std::uint64_t absoluteFrame) noexcept;
+    // AudioWorklet-only operation. Replaces queued events even at capacity.
+    [[nodiscard]] bool replacePendingWithAllNotesOff(std::uint64_t absoluteFrame) noexcept;
     [[nodiscard]] bool scheduleMidiNoteOn(int channel, int note, int velocity,
                                           std::uint64_t absoluteFrame) noexcept {
         return queueNoteOn(channel, note, velocity, absoluteFrame);
@@ -109,7 +114,8 @@ public:
     [[nodiscard]] const NativeVocoderFilterBank& filterBank() const noexcept { return filterBank_; }
 
 private:
-    enum class EventType : std::uint8_t { NoteOn, NoteOff };
+    enum class EventType : std::uint8_t { NoteOn, NoteOff, AllNotesOff };
+    static constexpr std::size_t kStorageCapacity = 256U;
 
     struct Event final {
         std::uint64_t frame = 0U;
@@ -142,6 +148,8 @@ private:
     void dispatchDueEvents(std::uint64_t frame) noexcept;
     void startVoice(const Event& event) noexcept;
     void releaseVoice(std::uint8_t channel, std::uint8_t note) noexcept;
+    void clearHeldNotes() noexcept;
+    void applyMonophonicEvent(const Event& event) noexcept;
     void configureVoiceWaveform(Voice& voice, NativeOscVocWaveform waveform,
                                 float pulseWidth) noexcept;
     [[nodiscard]] float renderCarrierSample() noexcept;
@@ -156,7 +164,9 @@ private:
     NativeVocoderFilterBank filterBank_{};
     std::array<Voice, kNativeOscVocMaxVoices> voices_{};
     std::array<float, kNativeVocoderMaxBands> bandCarriers_{};
-    std::array<Event, kNativeOscVocEventQueueCapacity> events_{};
+    std::array<Event, kStorageCapacity> events_{};
+    std::array<std::uint8_t, 128U> heldVelocities_{};
+    std::array<std::uint64_t, 128U> heldOrder_{};
     std::atomic<std::uint64_t> eventHead_{0U};
     std::atomic<std::uint64_t> eventTail_{0U};
     std::atomic<std::uint64_t> publishedFrame_{0U};
@@ -169,6 +179,8 @@ private:
     std::uint64_t frameClock_ = 0U;
     std::uint64_t lastQueuedFrame_ = 0U;
     std::uint64_t voiceAge_ = 0U;
+    std::uint64_t noteOrder_ = 0U;
+    bool webAudioScheduling_ = false;
     bool hasQueuedFrame_ = false;
     double attackCoefficient_ = 0.0;
     double releaseCoefficient_ = 0.0;

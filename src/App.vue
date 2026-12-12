@@ -3,15 +3,13 @@ import { computed, nextTick, onMounted, onUnmounted, ref } from 'vue';
 import TopStatusStrip from './components/TopStatusStrip.vue';
 import WebToolLayer from './components/WebToolLayer.vue';
 import ClassicShell from './components/shells/ClassicShell.vue';
-import TechShell from './components/shells/TechShell.vue';
 import { AudioEngine, type AudioMode, type AudioUiStatus } from './audio/AudioEngine';
-import { useUiStyle } from './composables/useUiStyle';
 import { useRc505Memory } from './composables/useRc505Memory';
-import { useUiLanguage } from './composables/useUiLanguage';
+import { setNativeSystemUiLanguage, useUiLanguage } from './composables/useUiLanguage';
 
 const engine = AudioEngine.getInstance();
 const semanticMemory = useRc505Memory();
-const { language, t } = useUiLanguage();
+const { t } = useUiLanguage();
 const isInitialized = ref(false);
 const initError = ref('');
 const actionError = ref('');
@@ -21,6 +19,10 @@ const initStarted = ref(false);
 const toolsOpen = ref(false);
 const audioMode = ref<AudioMode>(engine.getMode());
 const uiStatus = ref<AudioUiStatus>(engine.getUiStatus());
+const bridgeDiagnostic = computed(() => {
+  if (uiStatus.value.mode !== 'native') return '';
+  return [initError.value, uiStatus.value.lastError].find(message => /native bridge is unreachable at /i.test(message)) ?? '';
+});
 const confirmation = ref('');
 const confirmationSurface = ref<'classic' | 'enhanced'>('enhanced');
 const cancelConfirmationButton = ref<HTMLButtonElement | null>(null);
@@ -63,26 +65,9 @@ function handleConfirmationRequest(event: Event): void {
 const acceptScreenConfirmation = () => { if (confirmation.value) finishConfirmation(true); };
 const cancelScreenConfirmation = () => { if (confirmation.value) finishConfirmation(false); };
 
-const { currentStyle, toggleStyle } = useUiStyle();
-const confirmationInLcd = computed(() => currentStyle.value === 'classic' && confirmationSurface.value === 'classic');
+const confirmationInLcd = computed(() => confirmationSurface.value === 'classic');
 
 const audioModeLabel = computed(() => audioMode.value === 'browser' ? 'BROWSER' : 'NATIVE');
-const uiStyleLabel = computed(() => currentStyle.value === 'classic' ? 'CLASSIC' : 'TECH');
-const capabilitySummary = computed(() => {
-  audioMode.value;
-  // Capability fields live on the Native bridge snapshot rather than in Vue
-  // state. Track the subscribed status ref so a post-init bridge ACK rerenders
-  // the summary (for example, one track becoming five, or FX becoming ready).
-  void uiStatus.value;
-  const capabilities = engine.getCapabilities();
-  if (capabilities.mode !== 'native' || language.value === 'en') return t(capabilities.modeSummary);
-  return t('NATIVE: {tracks} tracks; INPUT A–D {input}; TRACK A–D {track}', {
-    tracks: capabilities.supportedTrackCount,
-    input: t(capabilities.supportsInputFx ? 'AVAILABLE' : 'UNAVAILABLE'),
-    track: t(capabilities.supportsTrackFx ? 'AVAILABLE' : 'UNAVAILABLE'),
-  });
-});
-
 const initAudio = async (silent = false) => {
   if (initInFlight.value || (isInitialized.value && (audioMode.value !== 'browser' || uiStatus.value.inputReady))) {
     return;
@@ -173,9 +158,9 @@ const toggleAudioMode = async () => {
   if (semanticMemory.state.busy) { actionError.value = 'Finish the pending Memory transaction before changing audio backend.'; return; }
   const take = engine.getPerformanceRecordingStatus();
   const unsavedPerformance = take.canStop || take.hasUnsavedTake || take.state === 'exporting';
-  if (unsavedPerformance) {
+  if (audioMode.value === 'browser' && unsavedPerformance) {
     if (!await requestConfirmation('Switching audio mode discards unsaved audio, including the Master recording. Continue?')) return;
-  } else if (engine.hasUnsavedLoops() && !await requestConfirmation('Switching audio mode reloads the app and discards the current unsaved loops. Continue?')) return;
+  } else if (audioMode.value === 'browser' && engine.hasUnsavedLoops() && !await requestConfirmation('Switching audio mode reloads the app and discards the current unsaved loops. Continue?')) return;
   const nextMode: AudioMode = audioMode.value === 'browser' ? 'native' : 'browser';
   AudioEngine.setPreferredMode(nextMode);
   const nextUrl = new URL(window.location.href);
@@ -205,23 +190,30 @@ onMounted(() => {
   unsubscribeStatus = engine.onStatusChange((status) => {
     audioMode.value = status.mode;
     uiStatus.value = status;
+
     isInitialized.value = status.ready;
     initError.value = actionError.value || status.inputError || status.lastError;
   });
-  window.addEventListener('rc505-toggle-ui-style', toggleStyle);
   window.addEventListener('rc505-toggle-tools', toggleTools);
   window.addEventListener('rc505-restart-native-audio', restartNativeAudio);
   window.addEventListener('rc505-request-confirmation', handleConfirmationRequest);
   window.addEventListener('rc505-accept-confirmation', acceptScreenConfirmation);
   window.addEventListener('rc505-cancel-confirmation', cancelScreenConfirmation);
   // Browser resume and input permission must originate in a trusted click.
-  if (audioMode.value === 'native') void initAudio();
+  if (audioMode.value === 'native') {
+    if (import.meta.env.VITE_RC505_NATIVE_UI_LOCALE) setNativeSystemUiLanguage(import.meta.env.VITE_RC505_NATIVE_UI_LOCALE);
+    if (!import.meta.env.VITE_RC505_NATIVE_HOST_PORT) void initAudio();
+    else void engine.getNativeAudioRouteStatus().then(status => {
+      if (status.systemUiLanguage) setNativeSystemUiLanguage(status.systemUiLanguage);
+      if (status.engineRunning && audioMode.value === 'native') void initAudio();
+    }).catch(() => { /* Allow manual connection if the host starts later. */ });
+    if (new URLSearchParams(window.location.search).has('nativeSetup')) openSettings();
+  }
 });
 
 onUnmounted(() => {
   resolveConfirmation?.(false);
   unsubscribeStatus?.();
-  window.removeEventListener('rc505-toggle-ui-style', toggleStyle);
   window.removeEventListener('rc505-toggle-tools', toggleTools);
   window.removeEventListener('rc505-restart-native-audio', restartNativeAudio);
   window.removeEventListener('rc505-request-confirmation', handleConfirmationRequest);
@@ -231,28 +223,25 @@ onUnmounted(() => {
 </script>
 
 <template>
-  <div class="app-root" :data-ui-style="currentStyle">
+  <div class="app-root" data-ui-style="classic">
     <TopStatusStrip
       :is-initialized="isInitialized"
       :init-in-flight="initInFlight"
       :init-started="initStarted"
-      :init-error="initError"
+      :init-error="initError === bridgeDiagnostic ? '' : initError"
+      :bridge-diagnostic="bridgeDiagnostic"
       :audio-mode-label="audioModeLabel"
-      :ui-style-label="uiStyleLabel"
-      :capability-summary="capabilitySummary"
       :ui-status="uiStatus"
       :memory-busy="semanticMemory.state.busy"
       @retry-audio="retryAudio"
       @toggle-audio-mode="toggleAudioMode"
-      @toggle-ui-style="toggleStyle"
       @open-settings="openSettings"
       @toggle-tools="toggleTools"
       @restart-native="restartNativeAudio"
     />
 
     <main class="app-main">
-      <ClassicShell v-if="currentStyle === 'classic'" />
-      <TechShell v-else />
+      <ClassicShell />
     </main>
 
     <div class="tool-dock" :class="{ 'tools-open': toolsOpen }">
@@ -301,6 +290,7 @@ onUnmounted(() => {
 }
 
 .app-main {
+  order: 1;
   flex: 1;
   min-height: 0;
   display: flex;

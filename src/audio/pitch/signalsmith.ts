@@ -1,4 +1,6 @@
 import type { PitchMode } from './contracts';
+import { usesBrowserWasmEngine } from '../wasm/cppFxWorklet';
+import { createCppLiveFxNode, type ConnectedPitchBackend } from './cppLiveFxNode';
 import createSignalsmithStretchWasm from './vendor/SignalsmithStretchWasm.mjs';
 import {
   signalsmithLiveWasmLedger,
@@ -149,14 +151,10 @@ export interface LivePolyPitchNode extends AudioWorkletNode {
 
 const DEFAULT_CHUNK_FRAMES = 128;
 
-type ManagedSignalsmithNode = AudioWorkletNode & {
-  wasmHeapBytes(): Promise<unknown>;
-  disposeWasmMemory(): Promise<unknown>;
+type ManagedSignalsmithNode = ConnectedPitchBackend & {
   configure(config: { preset?: 'cheaper'; blockMs?: number; intervalMs?: number; splitComputation?: boolean }): Promise<unknown>;
-  latency(): Promise<unknown>;
   start(when?: number, offset?: number, duration?: number, rate?: number, semitones?: number): Promise<unknown>;
   stop(when?: number): Promise<unknown>;
-  schedule(change: Record<string, unknown>): Promise<unknown>;
   addBuffers(buffers: Float32Array[], transfer?: Transferable[]): Promise<number>;
   dropBuffers(toSeconds?: number): Promise<unknown>;
 };
@@ -177,7 +175,7 @@ function unwrapSignalsmithResult<T>(result: unknown, operation: string): T {
   return result as T;
 }
 
-function attachWasmLease<Node extends ManagedSignalsmithNode>(
+function attachWasmLease<Node extends ConnectedPitchBackend>(
   node: Node,
   context: BaseAudioContext,
   lease: SignalsmithLiveWasmLease,
@@ -308,6 +306,26 @@ async function createBudgetedSignalsmithNode(
       }
     }
     throw cause;
+  }
+}
+
+async function createBudgetedCppLiveFxNode(context: BaseAudioContext, channels: 1 | 2) {
+  if (context.state === 'closed') throw new Error('Cannot allocate a pitch node on a closed AudioContext');
+  const lease = signalsmithLiveWasmLedger(context).reserve('LIVE_FX');
+  let rawNode: ConnectedPitchBackend;
+  try {
+    rawNode = await createCppLiveFxNode(context, channels);
+  } catch (error) {
+    lease.release();
+    throw error;
+  }
+  const node = attachWasmLease(rawNode, context, lease);
+  try {
+    await node.getWasmHeapBytes();
+    return node;
+  } catch (error) {
+    await node.releaseWasmMemory();
+    throw error;
   }
 }
 
@@ -698,11 +716,13 @@ export async function createLiveInputTransposeNode(
   // The default/cheaper presets use 120–140 ms of processing latency. A 24 ms
   // STFT block with quarter-block hops stays responsive while preserving
   // pitch accuracy at both ends of the supported ±24-semitone range.
-  const node = await createBudgetedSignalsmithNode(context, 'LIVE_FX', options.channels, {
-    blockMs: 24,
-    intervalMs: 6,
-    splitComputation: false,
-  });
+  const node = usesBrowserWasmEngine('dsp')
+    ? await createBudgetedCppLiveFxNode(context, options.channels)
+    : await createBudgetedSignalsmithNode(context, 'LIVE_FX', options.channels, {
+      blockMs: 24,
+      intervalMs: 6,
+      splitComputation: false,
+    });
   let latencySeconds: number;
   try {
     latencySeconds = unwrapSignalsmithResult<number>(await node.latency(), 'latency query');

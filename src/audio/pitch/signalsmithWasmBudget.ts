@@ -56,8 +56,10 @@ export class SignalsmithLiveWasmLedger {
     this.budgetBytes = budgetBytes;
   }
 
-  reserve(role: SignalsmithLiveWasmRole): SignalsmithLiveWasmLease {
-    const ceilingBytes = ceilingFor(role);
+  reserve(role: SignalsmithLiveWasmRole, ceilingBytes = ceilingFor(role)): SignalsmithLiveWasmLease {
+    if (!Number.isSafeInteger(ceilingBytes) || ceilingBytes <= 0 || ceilingBytes % SIGNALSMITH_WASM_PAGE_BYTES !== 0) {
+      throw new RangeError('Signalsmith live WASM reservation must be a positive number of pages');
+    }
     const snapshot = this.snapshot();
     if (snapshot.reservedBytes + ceilingBytes > this.budgetBytes) {
       const format = (bytes: number) => `${(bytes / (1024 * 1024)).toFixed(2)} MiB`;

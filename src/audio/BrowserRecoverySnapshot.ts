@@ -1,5 +1,9 @@
 import type { TrackState, TransportState } from '../core/types';
 import type { NativeLoopTransportConfig } from './NativeBridgeClient';
+import type { WasmClosedTrack } from './wasm/BrowserWasmRack';
+import type { BrowserMemoryConfiguration } from './BrowserRc505Memory';
+import type { BrowserAutoRecSettings } from './BrowserAutoRecSettings';
+import type { BrowserBounceSettings } from './BrowserBounceSettings';
 
 export type RecoveryFxParameterValue = number | string | boolean;
 
@@ -139,6 +143,15 @@ export interface BrowserRecoverySnapshot {
     error: string;
   }>;
   readonly tracks: readonly BrowserRecoveryTrack[];
+  /** The live C++ rack owns this PCM and retains it after the context closes. */
+  readonly wasm?: Readonly<{
+    tracks: readonly WasmClosedTrack[];
+    allocatedLoopBytes: number;
+    trackFxApply: readonly boolean[];
+    recordPlay: Readonly<BrowserMemoryConfiguration['recordPlay']>;
+    autoRec: Readonly<BrowserAutoRecSettings>;
+    bounce: Readonly<BrowserBounceSettings>;
+  }>;
   /** One shared ledger for the five tracks, not a per-track allocation allowance. */
   readonly pcmHistoryBudget: Readonly<{ retainedBytes: number; limitBytes: number }>;
   readonly fx: Readonly<{

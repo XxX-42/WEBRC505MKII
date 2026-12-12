@@ -94,8 +94,8 @@ test('four confirmed FX columns persist across pages and resizing; ENTER opens M
 test('unconfirmed FX columns stay unhighlighted before Browser audio starts', async ({ page }) => {
   await page.goto('/?audio=browser&ui=classic');
   const display = await goToPlayFx(page, 'input');
-  const unknown = display.locator('[data-active="UNKNOWN"]');
-  await expect(unknown.first()).toBeVisible();
-  await expect(unknown.first()).not.toHaveClass(/\bis-on\b/);
-  await expect(unknown.first().locator('.fx-play-type')).toHaveText('--');
+  const preview = display.locator('[data-state="PREVIEW"][data-confirmed="false"][data-active="OFF"]');
+  await expect(preview).toHaveCount(4);
+  await expect(display.locator('.is-on')).toHaveCount(0);
+  await expect(preview.locator('.fx-play-type')).toHaveText(['LPF', 'LPF', 'LPF', 'LPF']);
 });

@@ -140,6 +140,12 @@ public:
     [[nodiscard]] bool prepare(unsigned int sampleRate, std::size_t maxLoopSeconds = 300, unsigned int channels = 1);
     void applyCommand(const Command& command);
     void setRecordingMirror(float* samples, std::size_t frames) noexcept { recordingMirror_ = samples; recordingMirrorFrames_ = frames; }
+    // Save the original samples on their first overdub write, in playback
+    // order. The callback owner supplies a buffer for at most one full loop.
+    void setOverdubMirror(float* samples, std::size_t frames) noexcept {
+        overdubMirror_ = samples; overdubMirrorLimit_ = frames; overdubMirroredFrames_ = 0U;
+    }
+    [[nodiscard]] std::size_t overdubMirroredFrames() const noexcept { return overdubMirroredFrames_; }
     // Called from the callback owner (or while audio is stopped). Invalid
     // ranges and enum values are rejected without changing the active config.
     [[nodiscard]] bool setLoopTransportConfig(const LoopTransportConfig& config) noexcept;
@@ -209,6 +215,23 @@ public:
         std::size_t& copiedFrames
     ) const noexcept;
 
+    // Range copy for a caller that owns the audio state. The destination must
+    // hold two samples per requested frame.
+    [[nodiscard]] bool copyFinalizedStereoLoopSlice(
+        float* destination, std::size_t firstFrame, std::size_t frames
+    ) const noexcept;
+#if defined(__EMSCRIPTEN_SHARED_MEMORY__)
+    // The Browser reads these samples only after the owning context closes.
+    [[nodiscard]] const float* finalizedStereoData() const noexcept {
+        return channels_ == 2U && finalizedFrames_ != 0U ? loopBuffer_.data() : nullptr;
+    }
+#endif
+    // Populate an empty, unpublished looper. PCM stays invisible until the
+    // caller installs its finalized metadata after completing the transfer.
+    [[nodiscard]] bool writeEmptyStereoLoopSlice(
+        const float* source, std::size_t firstFrame, std::size_t frames
+    ) noexcept;
+
     [[nodiscard]] unsigned int channels() const noexcept;
     [[nodiscard]] LoopMetadata metadata() const noexcept;
     // Caller must hold a callback-boundary pin. Restores transport metadata
@@ -217,6 +240,7 @@ public:
     // Swaps finalized PCM with a caller-owned interleaved stereo buffer, one
     // frame at a time. Control-thread only, while the callback is pinned.
     [[nodiscard]] bool exchangeFinalizedStereoSamples(float* samples, std::size_t frames) noexcept;
+    [[nodiscard]] bool exchangeFinalizedStereoSlice(float* samples, std::size_t firstFrame, std::size_t frames) noexcept;
     // O(1) full-capacity storage swap for a staged project import. The caller
     // must provide the same prepared stereo capacity; the vector receives the
     // old storage so it can be reclaimed later on the control thread. No
@@ -255,6 +279,9 @@ private:
     unsigned int channels_;
     std::vector<float> loopBuffer_;
     float* recordingMirror_ = nullptr;
+    float* overdubMirror_ = nullptr;
+    std::size_t overdubMirrorLimit_ = 0U;
+    std::size_t overdubMirroredFrames_ = 0U;
     std::size_t recordingMirrorFrames_ = 0U;
     LooperState state_;
     bool monitoringEnabled_;

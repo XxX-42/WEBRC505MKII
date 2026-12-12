@@ -2,6 +2,7 @@ import { officialPitchDefaults } from './dsp/OfficialPitchParameters';
 import { createLiveInputTransposeNode, type LiveInputTransposeNode } from '../pitch/signalsmith';
 import type { FXBase } from './FXBase';
 import { findOfficialEffect, isOfficialRuntimeValueValid } from './official/parameters';
+import { createCppPitchFxWorklet, loadCppFxWorklet, usesBrowserWasmEngine, type CppPitchFxWorklet } from '../wasm/cppFxWorklet';
 
 type FailureHandler = (error: Error) => void;
 
@@ -16,6 +17,9 @@ const RATE_OPTIONS = [0.25, 0.5, 1, 2, 4] as const;
 const OFFICIAL_FIELDS: Readonly<Record<string, string>> = {
   tempo: 'autoRiffOfficialTempo', hold: 'autoRiffHold', attack: 'autoRiffAttack',
   loop: 'autoRiffLoop', key: 'autoRiffKey',
+};
+const CPP_FIELDS: Readonly<Record<string, string>> = {
+  autoRiffScale: 'scale', autoRiffRateBeats: 'rate_beats', autoRiffSensitivityPercent: 'sensitivity_percent',
 };
 
 /**
@@ -40,6 +44,9 @@ export class BrowserAutoRiffFX implements FXBase {
   private readonly wetGain: GainNode;
   private analyzerNode: AudioWorkletNode | null = null;
   private pitchNode: LiveInputTransposeNode | null = null;
+  private readonly usesCpp = usesBrowserWasmEngine('dsp');
+  private cppWorklet: CppPitchFxWorklet | null = null;
+  private cppLatencySamples: number | null = null;
   private parameters: Record<string, number> = {
     autoRiffScale: 0,
     autoRiffRateBeats: 0.5,
@@ -72,18 +79,17 @@ export class BrowserAutoRiffFX implements FXBase {
     this.wetGain.gain.value = 0;
     this.input.connect(this.directGain);
     this.directGain.connect(this.output);
-    this.input.connect(this.dryDelay);
+    if (!this.usesCpp) this.input.connect(this.dryDelay);
     this.dryDelay.connect(this.dryGain);
     this.dryGain.connect(this.output);
     this.wetGain.connect(this.output);
     this.ready = this.installProcessor();
   }
 
-  get latencySamples(): number { return this.pitchNode?.latencySamples ?? 0; }
-  get latencySeconds(): number { return this.pitchNode?.latencySeconds ?? 0; }
-  /** The private A–D chain acknowledges AUTO RIFF only after analyzer and shifter are connected. */
+  get latencySamples(): number { return this.cppLatencySamples ?? this.pitchNode?.latencySamples ?? 0; }
+  get latencySeconds(): number { return this.latencySamples / this.context.sampleRate; }
   get processorReady(): boolean {
-    return this.analyzerNode !== null && this.pitchNode !== null && !this.disposed && !this.error;
+    return this.analyzerNode !== null && (this.cppLatencySamples !== null || this.pitchNode !== null) && !this.disposed && !this.error;
   }
 
   /** Shared slot macro controls the pitch-shifted layer mix. */
@@ -114,12 +120,14 @@ export class BrowserAutoRiffFX implements FXBase {
         return;
       }
       this.initializeOfficialParameters(key);
-      if (officialKey === 'balance') this.mix = value / 100;
-      else {
+      if (officialKey === 'balance') {
+        this.mix = value / 100;
+        if (this.usesCpp) this.sendControl(key, value);
+      } else {
         const field = OFFICIAL_FIELDS[officialKey];
         if (!field) return this.failClosed(`AUTO RIFF ${key} is unsupported.`);
         this.parameters = { ...this.parameters, [field]: value };
-        this.analyzerNode?.port.postMessage({ type: 'configure', parameters: { [field]: value } });
+        this.sendControl(this.usesCpp ? key : field, value);
       }
       this.officialValues[key] = value;
       this.clearParameterFailure();
@@ -130,6 +138,7 @@ export class BrowserAutoRiffFX implements FXBase {
     if (key === 'amount') {
       if (value < 0 || value > 1) return this.failClosed('AUTO RIFF amount must be from 0 to 1.');
       this.mix = value;
+      if (this.usesCpp) this.sendControl('mix_percent', this.mix * 100);
       delete this.officialValues.official_balance;
       this.applyRouting();
       return;
@@ -138,6 +147,7 @@ export class BrowserAutoRiffFX implements FXBase {
     if (key === 'mix' || key === 'mix_percent') {
       if (value < 0 || value > 100) return this.failClosed('AUTO RIFF mix must be from 0 to 100 percent.');
       this.mix = value / 100;
+      if (this.usesCpp) this.sendControl('mix_percent', value);
       delete this.officialValues.official_balance;
       this.applyRouting();
       return;
@@ -180,8 +190,12 @@ export class BrowserAutoRiffFX implements FXBase {
       delete this.officialValues.official_key;
     }
     this.parameters = { ...this.parameters, [parameterKey]: bounded };
-    this.analyzerNode?.port.postMessage({ type: 'configure', parameters: { [parameterKey]: bounded } });
+    this.sendControl(this.usesCpp ? (CPP_FIELDS[parameterKey] ?? parameterKey) : parameterKey, bounded);
     this.clearParameterFailure();
+  }
+
+  private sendControl(key: string, value: number): void {
+    this.analyzerNode?.port.postMessage({ type: 'configure', parameters: { [key]: value } });
   }
 
   private initializeOfficialParameters(exceptKey: string): void {
@@ -193,10 +207,10 @@ export class BrowserAutoRiffFX implements FXBase {
   }
 
   setBypass(bypass: boolean): void {
-    if (this.disposed) return;
+    if (this.disposed || (this.usesCpp && this.bypassed === bypass)) return;
     const reactivating = this.bypassed && !bypass;
     this.bypassed = bypass;
-    if (reactivating) {
+    if (reactivating && !this.usesCpp) {
       this.analyzerNode?.port.postMessage({ type: 'reset' });
       const node = this.pitchNode;
       if (node) void node.setPitch(0, this.context.currentTime + node.latencySeconds, true).catch((cause) => this.failClosed(`AUTO RIFF reset failed: ${String(cause)}`, 'runtime'));
@@ -224,6 +238,7 @@ export class BrowserAutoRiffFX implements FXBase {
     this.dryDelay.disconnect();
     this.dryGain.disconnect();
     this.wetGain.disconnect();
+    this.cppWorklet?.dispose();
     this.analyzerNode?.disconnect();
     this.pitchNode?.disconnect();
     this.output.disconnect();
@@ -233,6 +248,10 @@ export class BrowserAutoRiffFX implements FXBase {
 
   private async installProcessor(): Promise<void> {
     try {
+      if (this.usesCpp) {
+        await this.installCppProcessor();
+        return;
+      }
       await this.ensureModule();
       if (this.disposed) return;
       const pitchNode = await createLiveInputTransposeNode(this.context, {
@@ -269,9 +288,26 @@ export class BrowserAutoRiffFX implements FXBase {
       // clearing an unsupported PHRASE request when the async node is ready.
       this.applyRouting();
     } catch (cause) {
+      this.cppWorklet?.dispose();
       if (this.disposed) return;
       this.failClosed(`Browser AUTO RIFF unavailable: ${cause instanceof Error ? cause.message : String(cause)}`, 'runtime');
     }
+  }
+
+  private async installCppProcessor(): Promise<void> {
+    const module = await loadCppFxWorklet(this.context);
+    if (this.disposed) return;
+    const { mix_percent, ...controls } = this.getParameterSnapshot();
+    const worklet = createCppPitchFxWorklet(this.context, module, 'auto_riff', 1, { ...controls, mix_percent },
+      this.bypassed, message => this.failClosed(message, 'runtime'));
+    this.cppWorklet = worklet;
+    this.analyzerNode = worklet.node;
+    const latency = await worklet.ready;
+    if (this.disposed) return;
+    this.cppLatencySamples = latency;
+    this.input.connect(worklet.node);
+    worklet.node.connect(this.wetGain);
+    this.applyRouting();
   }
 
   private handleAnalyzerMessage(raw: unknown): void {
@@ -314,9 +350,9 @@ export class BrowserAutoRiffFX implements FXBase {
   }
 
   private applyRouting(): void {
-    const direct = this.bypassed || this.failed || !this.pitchNode ? 1 : 0;
-    const wet = direct ? 0 : this.mix;
-    const dry = direct ? 0 : 1 - this.mix;
+    const direct = this.bypassed || this.failed || !(this.cppLatencySamples !== null || this.pitchNode) ? 1 : 0;
+    const wet = direct ? 0 : this.usesCpp ? 1 : this.mix;
+    const dry = direct || this.usesCpp ? 0 : 1 - this.mix;
     const now = this.context.currentTime;
     for (const [gain, value] of [[this.directGain.gain, direct], [this.dryGain.gain, dry], [this.wetGain.gain, wet]] as const) {
       gain.cancelScheduledValues(now);

@@ -73,6 +73,26 @@ describe('relative encoder confirmed readback', () => {
     shown(wrapper, 20, 24.75);
     wrapper.unmount();
   });
+  it.each(['x', 'y'])('keeps all %s drag steps while a delayed ACK updates the same target', async axis => {
+    const wrapper = mount(HardwareKnob, { props: {
+      modelValue: 50, interactionMode: 'relative', endlessVisual: true, pushable: true, interactionContextKey: 'input:A:bend',
+    } });
+    const pointer = { pointerId: 5, pointerType: 'mouse', button: 0, isPrimary: true };
+    await wrapper.trigger('pointerdown', { ...pointer, clientX: 0, clientY: 0 });
+    for (const distance of [4, 8, 12, 28, 52, 44]) {
+      dispatchPointer('pointermove', { ...pointer, clientX: axis === 'x' ? distance : 0, clientY: axis === 'y' ? -distance : 0 });
+      if (distance === 28) await wrapper.setProps({ modelValue: 51, confirmedRevision: 1 });
+    }
+    dispatchPointer('pointerup', pointer);
+    await nextTick();
+    expect(wrapper.emitted('rotate')?.map(([delta]) => delta)).toEqual([1, 1, 4, 6, -2]);
+    expect(wrapper.emitted('cancel')).toBeUndefined();
+    expect(wrapper.emitted('release')).toHaveLength(1);
+    shown(wrapper, 51, 90);
+    await wrapper.setProps({ modelValue: 60, confirmedRevision: 2 });
+    shown(wrapper, 60, 90);
+    wrapper.unmount();
+  });
   it('preserves endless rotation for press-rotate and cancels on context changes', async () => {
     const wrapper = mount(HardwareKnob, { props: { modelValue: 50, interactionMode: 'relative', endlessVisual: true, pushable: true, interactionContextKey: 'one' } });
     await wrapper.trigger('pointerdown', { pointerId: 4, pointerType: 'mouse', button: 0, isPrimary: true, clientX: 0, clientY: 0, shiftKey: true });

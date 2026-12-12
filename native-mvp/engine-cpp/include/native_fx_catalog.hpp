@@ -168,6 +168,9 @@ private:
 // this catalog until they are wired and tested.
 [[nodiscard]] std::unique_ptr<NativeEffectProcessor> createNativeEffectProcessor(std::string_view stableId);
 
+class NativeRobotCore;
+[[nodiscard]] const NativeRobotCore* robotEffectCore(const NativeEffectProcessor* processor) noexcept;
+
 enum class NativeEffectSlot : std::uint8_t { A = 0U, B, C, D };
 
 // Four effect slots, processed serially A -> B -> C -> D. Slot objects and
@@ -199,6 +202,12 @@ public:
         const auto previousRate = sampleRate_;
         sampleRate_ = candidate.sampleRate_;
         candidate.sampleRate_ = previousRate;
+    }
+    void swapPreparedSlots(NativeEffectBank& candidate, const std::array<bool, kSlotCount>& changed) noexcept {
+        for (std::size_t index = 0U; index < slots_.size(); ++index) {
+            if (changed[index]) slots_[index].swap(candidate.slots_[index]);
+        }
+        sampleRate_ = candidate.sampleRate_;
     }
 
     [[nodiscard]] std::string_view effectId(NativeEffectSlot slot) const noexcept;

@@ -41,17 +41,17 @@
             appearance="classic"
             :label="slot.id"
             :color="color"
-            :active="slot.active"
+            :active="slotStates[slot.id]?.active ?? false"
             :selected="slotStates[slot.id]?.selected ?? false"
             :led-on="slotStates[slot.id]?.ledOn ?? false"
             :led-color="slotStates[slot.id]?.ledColor ?? 'off'"
             :data-fx-selected="slotStates[slot.id]?.selected ? 'true' : 'false'"
-            :data-fx-enabled="slot.active ? 'true' : 'false'"
-            :aria-pressed="controlLayer === 'BANK_SELECT' ? shownBank === slot.id : slot.active"
+            :data-fx-enabled="slotStates[slot.id]?.active ? 'true' : 'false'"
+            :aria-pressed="controlLayer === 'BANK_SELECT' ? shownBank === slot.id : slotStates[slot.id]?.active ?? false"
             allow-secondary-pointer
             :disabled="!preview && slotsDisabled"
             :disabled-reason="fxUnavailableReason"
-            :aria-label="controlLayer === 'BANK_SELECT' ? `${title} Bank ${slot.id}` : `${title} FX ${slot.id}${slot.active ? ' active' : ''}`"
+            :aria-label="controlLayer === 'BANK_SELECT' ? `${title} Bank ${slot.id}` : `${title} FX ${slot.id}${slotStates[slot.id]?.active ? ' active' : ''}`"
             :data-testid="`${location}-fx-slot-${slot.id.toLowerCase()}`"
             data-hardware-control="button"
             @press="pressSlot(slot.id)"
@@ -96,7 +96,7 @@ import { AudioEngine } from '../../audio/AudioEngine';
 import { getBrowserTrackFxControls, isBrowserInputFilter } from '../../composables/browserTrackFxParameters';
 import { useDevicePanel } from '../../composables/useDevicePanel';
 import { useClassicPanelPreview } from '../../composables/useClassicPanelPreview';
-import { createEmptyFxPresetSlots } from '../../ui/rc505/Rc505FxBankStore';
+import { createDefaultFxPresetSlots } from '../../ui/rc505/Rc505FxBankStore';
 import { useFxPanelState } from '../../composables/useFxPanelState';
 import { useTrackFxTargetState } from '../../composables/useTrackFxTargetState';
 import { useRc505Controls } from '../../composables/useRc505Controls';
@@ -154,7 +154,7 @@ const displayedSlot = computed(() => props.preview ? previewFx.selected.value : 
 const activeFx = computed(() => slots.value.find((slot) => slot.id === displayedSlot.value) ?? slots.value[0]);
 const activeFxName = computed(() => {
   const slot = activeFx.value;
-  return slot ? classicFxTypeLabel(slot.type, slot.namedParametersByType?.[slot.type]) : 'NONE';
+  return slot?.type && slot.type !== 'NONE' ? classicFxTypeLabel(slot.type, slot.namedParametersByType?.[slot.type]) : '—';
 });
 // The official FLANGER knob is E.LEVEL. The legacy amount route also edits
 // depth, while entering official mode currently applies additional defaults.
@@ -175,12 +175,19 @@ const flangerKnobValue = computed<number | null>(() => {
   const value = runtime?.parameters?.official_e_level;
   return runtime?.type === 'FLANGER' && runtime.state === 'ready' && typeof value === 'number' && Number.isFinite(value) ? value : null;
 });
-const legacyFlanger = computed(() => activeFx.value?.type === 'FLANGER'
+const nativeFlangerTarget = computed(() => {
+  if (props.preview || !nativeKnobPending.value || lastConfirmed.value?.context !== interactionContextKey.value) return;
+  const index = slots.value.findIndex(slot => slot.id === activeSlot.value);
+  const target = sharedBank.nativeNamedParameterTarget(index);
+  if (target?.official_e_level !== undefined) return target;
+});
+const legacyFlanger = computed(() => activeFx.value?.type === 'FLANGER' && !nativeFlangerTarget.value
   && flangerKnobValue.value === null
   && !Object.keys(activeFx.value.namedParametersByType?.FLANGER ?? {}).some(key => key.startsWith('official_')));
 const flangerKnobUnavailable = computed(() => activeFx.value?.type === 'FLANGER' && !legacyFlanger.value && flangerKnobValue.value === null);
 const nativeKnobPending = computed(() => activeFx.value?.type === 'FLANGER' && engine.getMode() === 'native' && !!sharedBank.nativeNamedParametersPending.value);
-const valueDisabled = computed(() => memory.state.busy || fxDisabled.value || banks.state.busy || !activeFx.value?.type || activeFx.value.type === 'NONE' || flangerKnobUnavailable.value || nativeKnobPending.value);
+const valueDisabled = computed(() => memory.state.busy || fxDisabled.value || banks.state.busy || !activeFx.value?.type || activeFx.value.type === 'NONE' ||
+  (!nativeFlangerTarget.value && (flangerKnobUnavailable.value || nativeKnobPending.value)));
 const nativeKnobReadbackReason = computed(() => {
   if (activeFx.value?.type !== 'FLANGER' || engine.getMode() !== 'native') return '';
   const index = slots.value.findIndex(slot => slot.id === activeSlot.value);
@@ -211,7 +218,7 @@ const displayedKnobValue = computed(() => {
   if (props.preview) return activeFx.value?.type === 'FLANGER'
     ? activeFx.value.namedParametersByType?.FLANGER?.official_e_level ?? flangerPreviewDefault.value
     : activeFx.value?.value ?? props.modelValue;
-  return flangerKnobValue.value
+  return nativeFlangerTarget.value?.official_e_level ?? flangerKnobValue.value
     ?? (lastConfirmed.value?.context === interactionContextKey.value ? lastConfirmed.value.value : props.modelValue);
 });
 function updateKnobValue(value: number): void {
@@ -240,12 +247,12 @@ function updateKnobValue(value: number): void {
   }
   if (valueDisabled.value) return;
   if (activeFx.value?.type !== 'FLANGER' || legacyFlanger.value) { emit('update:modelValue', value); return; }
-  if (valueDisabled.value || flangerKnobValue.value === null) return;
+  if (flangerKnobValue.value === null && !nativeFlangerTarget.value) return;
   const index = slots.value.findIndex(slot => slot.id === activeSlot.value);
   if (index < 0) return;
   const bounded = Math.max(0, Math.min(100, Math.round(value)));
   const slot = activeFx.value;
-  const named = { ...slot.namedParametersByType?.FLANGER, official_e_level: bounded };
+  const named = { ...slot.namedParametersByType?.FLANGER, ...nativeFlangerTarget.value, official_e_level: bounded };
   if (engine.getMode() === 'native') {
     knobError.value = sharedBank.setNativeNamedParameters(index, named) ? '' : 'Native did not accept the E.LEVEL request.';
   } else {
@@ -255,13 +262,19 @@ function updateKnobValue(value: number): void {
 watch(interactionContextKey, () => { knobError.value = ''; });
 const slotStates = computed(() => {
   revision.value;
+  // Subscribe to Native reports as they arrive, including callback ACKs
+  // between two visual timer ticks.
+  if (!props.preview && engine.getMode() === 'native') sharedBank.runtimeStatus?.value;
   return Object.fromEntries(slots.value.map((slot, index) => {
     let active = false;
     if (props.preview) {
       active = slot.active;
     } else if (engine.getMode() === 'native') {
       const runtime = engine.getNativeCatalogFxSlotStatus(props.location, index);
-      active = resolveNativeFxReadback(runtime).activeLabel === 'ON';
+      // The callback can still be running the old processor while a new
+      // selection waits or is rejected. Its confirmed bypass drives the lamp.
+      active = !!runtime?.acknowledgedEffectId && runtime.prepared === true && runtime.appliedRevision != null &&
+        runtime.appliedBypassed === false && !runtime.processingFaulted && !runtime.controlFaulted;
     } else {
       const runtime = engine.getBrowserSharedFxSnapshot?.(props.location)?.[index];
       active = !!runtime?.active && runtime.state === 'ready';
@@ -269,8 +282,9 @@ const slotStates = computed(() => {
     const selected = controlLayer.value === 'BANK_SELECT'
       ? (props.preview ? shownBank.value : banks.state.requestedBank) === slot.id
       : displayedSlot.value === slot.id;
-    return [slot.id, resolveRc505FxSlot({ enabled: props.preview || !slotsDisabled.value, active,
-      selected, layer: controlLayer.value, appliedBank: shownBank.value === slot.id, reason: fxUnavailableReason.value })];
+    const resolved = resolveRc505FxSlot({ enabled: props.preview || !slotsDisabled.value, active,
+      selected, layer: controlLayer.value, appliedBank: shownBank.value === slot.id, reason: fxUnavailableReason.value });
+    return [slot.id, { ...resolved, active: !props.preview && engine.getMode() === 'native' ? active : slot.active }];
   }));
 });
 let interaction = createRc505FxControlState();
@@ -286,7 +300,7 @@ function dispatch(event: Rc505FxEvent): void {
       if (effect.type === 'APPLY_BANK') {
         if (shownBank.value !== effect.slot) {
           applyPreviewWrites(previewSwitchController.cancel());
-          previewFx.openBank(effect.slot, banks.getSavedSlots(effect.slot) ?? createEmptyFxPresetSlots());
+          previewFx.openBank(effect.slot, banks.getSavedSlots(effect.slot) ?? createDefaultFxPresetSlots());
         }
       } else if (effect.type === 'TOGGLE') {
         previewFx.selected.value = effect.slot;
@@ -309,7 +323,14 @@ function dispatch(event: Rc505FxEvent): void {
       sharedBank.selectSlot(effect.slot);
       const slot = slots.value.find((item) => item.id === effect.slot);
       if (slot?.type && slot.type !== 'NONE') {
-        const active = Object.fromEntries(slots.value.map((row) => [row.id, row.active])) as Record<FxSlotId, boolean>;
+        const active = Object.fromEntries(slots.value.map((row, index) => {
+          const runtime = engine.getMode() === 'native' ? engine.getNativeCatalogFxSlotStatus(props.location, index) : null;
+          // A rapid second press reverses the in-flight intent. After a rejection
+          // or host-side change, the next press starts from the applied switch.
+          const busy = runtime?.editInFlight || runtime?.pendingApply || runtime?.pendingRestart || runtime?.outcomeUnknown;
+          return [row.id, runtime && !busy && typeof runtime.appliedBypassed === 'boolean'
+            ? !runtime.appliedBypassed : row.active];
+        })) as Record<FxSlotId, boolean>;
         const result = switchController.press(effect.slot, switchSettings.value.state.settings, active);
         if (switchSettings.value.state.settings.switchModes[effect.slot] === 'MOMENT' && result.writes.some((write) => write.slot === effect.slot && write.active)) heldRows.set(effect.slot, slot);
         applySwitchWrites(result.writes);
@@ -344,8 +365,14 @@ function applyPreviewWrites(writes: Rc505FxSwitchWrite[]): void {
 }
 function applySwitchWrites(writes: Rc505FxSwitchWrite[]): void {
   for (const write of writes) {
-    const row = slots.value.find((slot) => slot.id === write.slot);
-    if (row) row.active = write.active;
+    const index = slots.value.findIndex((slot) => slot.id === write.slot);
+    const row = slots.value[index];
+    if (!row) continue;
+    if (row.active === write.active && engine.getMode() === 'native') {
+      // A rejected switch can leave the local intent unchanged. Vue won't
+      // fire its watcher again, so submit this explicit user press directly.
+      engine.setFxActive(props.location, index, write.active);
+    } else row.active = write.active;
   }
 }
 function releaseSlot(id: FxSlotId): void {
@@ -538,9 +565,11 @@ onUnmounted(() => { cancelAll(); controls.setFxBusy(props.location, false); cont
 .fx-bank-input .fx-bank-print { left: 140px; }
 .fx-bank-track .fx-bank-print { right: 140px; transform: scaleX(-1); }
 
-/* Indicate keyboard focus inside the cap; software selection adds no outer rim. */
-.fx-slot-row :deep(.fx-slot-button.hardware-button.is-selected:not(:focus-visible):not(.is-disabled)) { outline: none; }
-.fx-slot-row :deep(.fx-slot-button.hardware-button:focus-visible) { outline-offset: -5px; }
+/* Keep focus styling separate from the FX and bank LEDs. */
+.fx-slot-row :deep(.fx-slot-button.hardware-button:is(.is-selected, :focus-visible)) { outline: none; }
+.fx-slot-row :deep(.fx-slot-button.hardware-button:focus-visible .button-label) {
+  color: #fff;
+}
 .fx-slot-row :deep(.fx-slot-button.appearance-classic .led-ring) { inset: 3px; border-width: 4px; }
 .fx-slot-row :deep(.fx-slot-button[data-led-on="false"] .led-ring) { border-color: #43444a; }
 .fx-slot-row :deep(.fx-slot-button .led-ring.led-red) {

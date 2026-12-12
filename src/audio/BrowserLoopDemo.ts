@@ -85,7 +85,7 @@ export class BrowserLoopDemo {
       const loaded = TrackAudio.restoreProjectBuffersAtomically(engine.tracks, loops, undefined, 'memory-boundary');
       if (!loaded.ok) throw new Error(loaded.reason);
       // Headroom is local to the demo. Project mixer settings stay untouched.
-      engine.masterGainNode.gain.setValueAtTime(0.65, context.currentTime);
+      engine.masterOutputGain.setValueAtTime(0.65, context.currentTime);
       await Promise.all(engine.tracks.map(track => track.play()));
       return this.graph === graph;
     } catch (error) {

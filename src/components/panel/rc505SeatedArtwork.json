@@ -1,0 +1,34 @@
+{
+  "xlr": {
+    "diameter": 68,
+    "rise": 65
+  },
+  "ts": {
+    "diameter": 33,
+    "rise": 44
+  },
+  "trs": {
+    "diameter": 34,
+    "rise": 42
+  },
+  "phones": {
+    "diameter": 32,
+    "rise": 38
+  },
+  "din": {
+    "diameter": 48,
+    "rise": 46
+  },
+  "usb-b": {
+    "diameter": 37,
+    "rise": 38
+  },
+  "dc": {
+    "diameter": 24,
+    "rise": 30
+  },
+  "control": {
+    "diameter": 34,
+    "rise": 42
+  }
+}

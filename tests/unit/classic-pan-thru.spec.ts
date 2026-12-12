@@ -45,6 +45,100 @@ beforeEach(() => {
 });
 afterEach(() => { scopes.splice(0).forEach(scope => scope.stop()); panel.goHome(); useRc505Memory().state.busy = false; });
 
+describe('continuous Native LCD dials', () => {
+  function delayedPan() {
+    let done!: () => void;
+    let reject!: (error: Error) => void;
+    const pan = { applied: 0, requested: 0, appliedRevision: 7, requestedRevision: 7, hostIncarnationId: 'a'.repeat(32) };
+    Object.assign(fixture.engine, {
+      getMode: () => 'native',
+      getNativeTrackPanStatus: () => ({ ...pan }),
+      isNativeTrackPanWritePending: () => pan.appliedRevision !== pan.requestedRevision,
+      setNativeTrackPan: vi.fn((_track, value) => new Promise<void>((resolve, fail) => {
+        pan.requestedRevision++; pan.requested = value;
+        done = () => { pan.appliedRevision = pan.requestedRevision; pan.applied = value; resolve(); };
+        reject = fail;
+      })),
+    });
+    const { editor } = createEditor('track');
+    return { editor, pan, field: () => editor.fields.value.find(item => item.key === 'track-pan')!,
+      finish: () => done(), fail: () => reject(new Error('PAN outcome unknown')) };
+  }
+
+  it('coalesces PAN deltas and submits the latest target with the confirmed revision', async () => {
+    const { field, finish, pan } = delayedPan();
+    field().setValue!(1);
+    expect(field().disabled).toBe(false); expect(field().value).toBe(0);
+    field().setValue!(field().encoderValue! + 1);
+    field().setValue!(field().encoderValue! + 8);
+    expect(fixture.engine.setNativeTrackPan).toHaveBeenCalledTimes(1);
+    expect(field().encoderValue).toBe(10);
+    finish(); await settle();
+    expect(fixture.engine.setNativeTrackPan).toHaveBeenLastCalledWith(1, 10, { hostIncarnationId: pan.hostIncarnationId, expectedRevision: 8 });
+    finish(); await settle();
+    expect(field().value).toBe(10); expect(field().encoderValue).toBeUndefined();
+  });
+
+  it.each(['page', 'memory', 'backend', 'error'])('drops unsent PAN after %s change or failure', async reason => {
+    const { field, finish, fail, editor } = delayedPan();
+    field().setValue!(1); field().setValue!(9);
+    if (reason === 'page') editor.stepPage(1);
+    if (reason === 'memory') useRc505Memory().state.busy = true;
+    if (reason === 'backend') fixture.engine.getMode = () => 'browser';
+    if (reason === 'error') fail(); else finish();
+    await settle(); await settle();
+    expect(fixture.engine.setNativeTrackPan).toHaveBeenCalledOnce();
+    if (reason === 'error') expect(editor.status.value).toContain('PAN outcome unknown');
+  });
+
+  it('allows DUB MODE to advance a second time before its first ACK', async () => {
+    let finish!: () => void;
+    const dub = { applied: 'OVERDUB', requestedRevision: 0, appliedRevision: 0 };
+    Object.assign(fixture.engine, {
+      getMode: () => 'native', getNativeDubModeStatus: () => dub,
+      setNativeDubMode: vi.fn((_id, mode) => new Promise<void>(resolve => {
+        dub.requestedRevision++;
+        finish = () => { dub.appliedRevision++; dub.applied = mode; resolve(); };
+      })),
+    });
+    const { editor } = createEditor('track');
+    editor.stepPage(1);
+    const field = () => editor.fields.value.find(item => item.key === 'track-dub-mode')!;
+    field().setValue!(1);
+    expect(field().disabled).toBe(false); expect(field().value).toBe(0);
+    field().setValue!(field().encoderValue! + 1);
+    finish(); await settle();
+    expect(fixture.engine.setNativeDubMode).toHaveBeenLastCalledWith(1, 'REPLACE2');
+    finish(); await settle();
+    expect(field().value).toBe(2);
+  });
+
+  it('keeps AUTO REC SENS editable while its own ACK is pending and preserves SW', async () => {
+    let finish!: () => void;
+    let pending = false;
+    const settings = { enabled: true, sensitivity: 50 };
+    Object.assign(fixture.engine, {
+      getMode: () => 'native', getBrowserAutoRecSettings: () => ({ ...settings }),
+      isNativeAutoRecSettingsPending: () => pending,
+      setBrowserAutoRecSettings: vi.fn(value => new Promise<void>(resolve => {
+        pending = true;
+        finish = () => { pending = false; Object.assign(settings, value); resolve(); };
+      })),
+    });
+    const { editor } = createEditor('recording', 'memory');
+    const field = () => editor.fields.value.find(item => item.key === 'auto-rec-sens')!;
+    field().setValue!(51);
+    expect(field().disabled).toBe(false); expect(field().value).toBe(50);
+    expect(editor.fields.value.find(item => item.key === 'auto-rec-sw')?.disabled).toBe(true);
+    field().setValue!(field().encoderValue! + 6); field().setValue!(68);
+    expect(fixture.engine.setBrowserAutoRecSettings).toHaveBeenCalledOnce();
+    finish(); await settle();
+    expect(fixture.engine.setBrowserAutoRecSettings).toHaveBeenLastCalledWith({ enabled: true, sensitivity: 68 });
+    finish(); await settle();
+    expect(field().value).toBe(68);
+  });
+});
+
 describe('Classic existing audio controls', () => {
   it('keeps Native level editable during delayed acknowledgement and advances from the target', async () => {
     const confirmed = ref(100), target = ref(100), pending = ref(false);
@@ -77,7 +171,7 @@ describe('Classic existing audio controls', () => {
   });
   it('binds official L50–CENTER–R50 PAN to the real Browser panner update', async () => {
     const { editor } = createEditor('track');
-    expect(editor.fields.value.map(field => field.key)).toEqual(['track-level', 'track-reverse', 'track-fx-apply', 'track-pan']);
+    expect(editor.fields.value.map(field => field.key)).toEqual(['track-reverse', 'track-one-shot', 'track-pan', 'track-level']);
     for (const [value, text, dsp] of [[-50, 'L50', -1], [0, 'CENTER', 0], [50, 'R50', 1]] as const) {
       const field = editor.fields.value.find(field => field.key === 'track-pan')!;
       expect([field.min, field.max, field.step]).toEqual([-50, 50, 1]);
@@ -208,16 +302,16 @@ describe('Classic existing audio controls', () => {
     fixture.engine.setBrowserBounceSettings = vi.fn((value) => { bounce = value; });
     fixture.engine.getRecordPlaySettings = () => ({ available: true, reason: '', recAction: 'REC->PLAY', quantize: 'OFF', autoRecAvailable: false, bounceAvailable: true });
     const recording = createEditor('recording', 'memory').editor;
+    recording.stepPage(1); await settle();
     recording.fields.value.find(field => field.key === 'bounce-sw')!.setValue!(100);
     await settle(); await settle();
     expect(bounce.bounceSw).toBe(true);
-    recording.stepPage(1); await settle();
     recording.fields.value.find(field => field.key === 'bounce-track-2')!.setValue!(100);
     await settle(); await settle();
     expect(bounce.bounceTrack).toEqual([false, true, false, false, false]);
     panel.goHome();
     const track = createEditor('track').editor;
-    track.stepPage(1); await settle();
+    track.stepPage(1); track.stepPage(1); track.stepPage(1); await settle();
     track.fields.value.find(field => field.key === 'track-bounce-in')!.setValue!(100);
     await settle(); await settle();
     expect(bounce.bounceIn).toEqual([true, false, false, false, false]);
@@ -225,12 +319,12 @@ describe('Classic existing audio controls', () => {
     fixture.engine.getBrowserBounceSettings = () => null;
     panel.goHome();
     const native = createEditor('recording', 'memory').editor;
+    native.stepPage(1); await settle();
     expect(native.fields.value.find(field => field.key === 'bounce')?.disabled).toBe(true);
   });
   it('exposes 1SHOT on the selected Browser track and blocks changes while playing', async () => {
     fixture.engine.tracks[0].state = 'STOPPED';
     const { editor } = createEditor('track');
-    editor.stepPage(1); await settle();
     const oneShot = editor.fields.value.find(field => field.key === 'track-one-shot')!;
     expect(oneShot.disabled).toBe(false);
     oneShot.setValue!(100); await settle(); await settle();
@@ -242,7 +336,7 @@ describe('Classic existing audio controls', () => {
   });
   it('edits LOOP SYNC for the selected Browser track and rejects edits during recording', async () => {
     const { editor } = createEditor('track');
-    editor.stepPage(1); await settle();
+    editor.stepPage(1); editor.stepPage(1); await settle();
     const sync = editor.fields.value.find(field => field.key === 'track-loop-sync')!;
     expect(sync.disabled).toBe(false);
     sync.setValue!(100); await settle(); await settle();

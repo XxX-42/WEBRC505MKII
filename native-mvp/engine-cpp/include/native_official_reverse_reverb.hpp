@@ -49,12 +49,24 @@ public:
     void process(float* frame, unsigned int channels) noexcept {
         if (channels == 0U || history_[0].empty()) return;
         const float duration = time_.next(), onset = gate_.next();
-        if ((frames_++ % 8U) == 0U) updateOffsets(duration, onset);
+        if ((frames_++ % 8U) == 0U && (duration != offsetDuration_ || onset != offsetOnset_)) {
+            updateOffsets(duration, onset);
+        }
         history_[0][write_] = std::isfinite(frame[0]) ? frame[0] : 0.0f;
         history_[1][write_] = channels > 1U && std::isfinite(frame[1]) ? frame[1] : history_[0][write_];
         std::array<float, 2U> wet{};
+        const auto size = history_[0].size();
         for (std::size_t tap = 0U; tap < kTaps; ++tap) {
-            const float left = read(0U, offsets_[tap]), right = read(1U, offsets_[tap]);
+            const auto delay = offsets_[tap];
+            if (delay.frames > valid_) break;
+            const auto first = write_ >= delay.frames ? write_ - delay.frames : write_ + size - delay.frames;
+            const auto second = first == 0U ? size - 1U : first - 1U;
+            const bool hasSecond = delay.frames < valid_;
+            const float leftStart = history_[0][first], rightStart = history_[1][first];
+            const float leftEnd = hasSecond ? history_[0][second] : 0.0f;
+            const float rightEnd = hasSecond ? history_[1][second] : 0.0f;
+            const float left = leftStart + (leftEnd - leftStart) * delay.fraction;
+            const float right = rightStart + (rightEnd - rightStart) * delay.fraction;
             wet[0] += (0.85f * left + 0.15f * right) * weights_[0][tap];
             wet[1] += (0.85f * right + 0.15f * left) * weights_[1][tap];
         }
@@ -65,24 +77,25 @@ public:
     }
 private:
     void updateOffsets(float duration, float onset) noexcept {
-        for (std::size_t tap = 0U; tap < kTaps; ++tap)
-            offsets_[tap] = (onset + duration * static_cast<float>(tap) / (kTaps - 1U)) * rate_;
+        offsetDuration_ = duration;
+        offsetOnset_ = onset;
+        for (std::size_t tap = 0U; tap < kTaps; ++tap) {
+            const float delay = (onset + duration * static_cast<float>(tap) / (kTaps - 1U)) * rate_;
+            const auto whole = static_cast<std::size_t>(delay);
+            offsets_[tap] = {whole, delay - whole};
+        }
     }
-    float read(unsigned int channel, float delay) const noexcept {
-        const auto whole = static_cast<std::size_t>(delay);
-        const float fraction = delay - whole;
-        const auto size = history_[channel].size();
-        const auto a = (write_ + size - whole) % size, b = (a + size - 1U) % size;
-        const float first = whole <= valid_ ? history_[channel][a] : 0.0f;
-        const float second = whole + 1U <= valid_ ? history_[channel][b] : 0.0f;
-        return first + (second - first) * fraction;
-    }
+    struct DelayOffset {
+        std::size_t frames = 0U;
+        float fraction = 0.0f;
+    };
     static constexpr std::size_t kTaps = 128U;
     unsigned int rate_ = 48000U;
     std::size_t write_ = 0U, valid_ = 0U, frames_ = 0U;
     dsp::ParameterSmoother time_{3.0f}, gate_{0.5f};
     std::array<std::vector<float>, 2U> history_{};
     std::array<std::array<float, kTaps>, 2U> weights_{};
-    std::array<float, kTaps> offsets_{};
+    float offsetDuration_ = 0.0f, offsetOnset_ = 0.0f;
+    std::array<DelayOffset, kTaps> offsets_{};
 };
 } // namespace webrc::native

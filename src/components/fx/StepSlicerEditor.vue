@@ -4,19 +4,19 @@
 
     <div class="global-controls">
       <label class="select-control">
-        <span>STEP COUNT</span>
+        <span>{{ t('STEP COUNT') }}</span>
         <select :value="settings.stepCount" aria-label="Step count" @change="updateStepCount">
           <option v-for="count in STEP_SLICER_STEP_COUNTS" :key="count" :value="count">{{ count }}</option>
         </select>
       </label>
       <label class="select-control">
-        <span>RATE / BEATS</span>
+        <span>{{ t('RATE / BEATS') }}</span>
         <select :value="settings.rateBeats" aria-label="Step rate in beats" @change="updateRate">
           <option v-for="rate in STEP_SLICER_RATE_OPTIONS" :key="rate" :value="rate">{{ formatRate(rate) }}</option>
         </select>
       </label>
       <label class="range-control">
-        <span>ALT PAN</span>
+        <span>{{ t('ALT PAN') }}</span>
         <input
           type="range"
           min="0"
@@ -29,7 +29,7 @@
         <output>{{ settings.panDepthPercent }}%</output>
       </label>
       <label class="range-control filter-control">
-        <span>LPF CUTOFF</span>
+        <span>{{ t('LPF CUTOFF') }}</span>
         <input
           type="range"
           min="0"
@@ -64,11 +64,15 @@
         <output>{{ level }}%</output>
       </label>
     </div>
-    <p class="control-note">Slot fader sets depth · tempo follows transport BPM</p>
+    <p class="control-note">{{ t('Slot fader sets depth · tempo follows transport BPM') }}</p>
   </fieldset>
 </template>
 
 <script setup lang="ts">
+import { useUiLanguage } from '../../composables/useUiLanguage';
+
+const { t } = useUiLanguage();
+
 import { computed, ref, watch } from 'vue';
 import { AudioEngine } from '../../audio/AudioEngine';
 import {

@@ -175,9 +175,9 @@ constexpr float kPhaserStageValues[] = {4.0f, 8.0f, 12.0f};
 constexpr NativeEffectParameterDescriptor kPhaserParameters[] = {
     {"stages", "Stages", 4.0f, 12.0f, 8.0f, 40U, true, kPhaserStageValues,
         sizeof(kPhaserStageValues) / sizeof(kPhaserStageValues[0])},
-    {"rate_hz", "Rate", 0.05f, 10.0f, 0.5f, 20U, false},
+    {"rate_hz", "Rate", 0.05f, NativePhaserProcessor::kLegacyMaximumRateHz, 0.5f, 20U, false},
     {"depth", "Depth", 0.0f, 1.0f, 0.65f, 20U, false},
-    {"feedback", "Feedback", -0.9f, 0.9f, 0.0f, 20U, false},
+    {"feedback", "Feedback", -NativePhaserProcessor::kMaximumFeedback, NativePhaserProcessor::kMaximumFeedback, 0.0f, 20U, false},
     {"wet_mix", "Wet", 0.0f, 1.0f, 0.5f, 10U, false},
 };
 constexpr NativeEffectParameterDescriptor kFlangerParameters[] = {
@@ -198,9 +198,17 @@ constexpr NativeEffectParameterDescriptor kDynamicsParameters[] = {
     {"detector", "Detector", 0.0f, 1.0f, 0.0f, 20U, true,
         kDynamicsDetectorValues, sizeof(kDynamicsDetectorValues) / sizeof(kDynamicsDetectorValues[0])},
 };
+#if defined(__EMSCRIPTEN__)
+constexpr float kLegacyDistortionModes[] = {0.0f, 1.0f, 2.0f};
+#endif
 constexpr NativeEffectParameterDescriptor kDistortionParameters[] = {
     {"drive_db", "Drive", 0.0f, 36.0f, 12.0f, 20U, false},
     {"mix_percent", "Effect mix", 0.0f, 100.0f, 100.0f, 10U, false},
+#if defined(__EMSCRIPTEN__)
+    {"legacy_mode", "Legacy waveshaper", 0.0f, 2.0f, 0.0f, 20U, true,
+        kLegacyDistortionModes, std::size(kLegacyDistortionModes)},
+    {"output_gain_db", "Wet output gain", -24.0f, 12.0f, 0.0f, 20U, false},
+#endif
 };
 constexpr float kPreampModelValues[] = {0.0f, 1.0f, 2.0f, 3.0f, 4.0f};
 constexpr NativeEffectParameterDescriptor kPreampParameters[] = {
@@ -219,7 +227,11 @@ constexpr NativeEffectParameterDescriptor kReverbParameters[] = {
 };
 constexpr NativeEffectParameterDescriptor kGateReverbParameters[] = {
     {"decay_seconds", "Reverb decay", 0.1f, 20.0f, 2.5f, 40U, false},
+#if defined(__EMSCRIPTEN__)
+    {"damping_cutoff_hz", "Damping cutoff", 200.0f, 95808.0f, 8000.0f, 20U, false},
+#else
     {"damping_cutoff_hz", "Damping cutoff", 500.0f, 20000.0f, 8000.0f, 20U, false},
+#endif
     {"wet_mix", "Reverb level", 0.0f, 1.0f, 0.35f, 10U, false},
     {"threshold_db", "Gate threshold", -60.0f, 0.0f, -24.0f, 15U, false},
     {"hysteresis_db", "Gate hysteresis", 0.0f, 24.0f, 6.0f, 15U, false},
@@ -313,9 +325,17 @@ constexpr NativeEffectParameterDescriptor kReverseReverbParameters[] = {
     {"mix_percent", "Effect mix", 0.0f, 100.0f, 35.0f, 10U, false},
 };
 constexpr NativeEffectParameterDescriptor kFractionalDelayParameters[] = {
+#if defined(__EMSCRIPTEN__)
+    {"delay_ms", "Delay", 1.0f, 2000.0f, 350.0f, 30U, false},
+#else
     {"delay_ms", "Delay", 10.0f, 2000.0f, 350.0f, 30U, false},
+#endif
     {"feedback", "Feedback", 0.0f, 0.95f, 0.35f, 20U, false},
     {"wet_mix", "Wet", 0.0f, 1.0f, 0.3f, 10U, false},
+#if defined(__EMSCRIPTEN__)
+    {"feedback_tone_hz", "Feedback tone", 0.0f, 16000.0f, 0.0f, 20U, false},
+    {"output_gain_db", "Wet output gain", -24.0f, 12.0f, 0.0f, 20U, false},
+#endif
 };
 constexpr NativeEffectParameterDescriptor kModDelayParameters[] = {
     {"rate_hz", "Rate", 0.05f, 10.0f, 0.3f, 20U, false},
@@ -356,11 +376,19 @@ constexpr NativeEffectParameterDescriptor kAutoPanParameters[] = {
 constexpr NativeEffectParameterDescriptor kManualPanParameters[] = {
     {"position", "Pan position", -100.0f, 100.0f, 0.0f, 15U, false},
 };
+#if defined(__EMSCRIPTEN__)
+constexpr float kChorusVoiceValues[] = {1.0f, 2.0f, 3.0f, 4.0f};
+#endif
 constexpr NativeEffectParameterDescriptor kChorusParameters[] = {
-    {"rate_hz", "Rate", 0.1f, 8.0f, 0.8f, 20U, false},
+    {"rate_hz", "Rate", NativeChorusProcessor::kLegacyMinimumRateHz, NativeChorusProcessor::kLegacyMaximumRateHz, 0.8f, 20U, false},
     {"depth_ms", "Depth", 0.0f, 25.0f, 5.0f, 20U, false},
     {"feedback", "Feedback", 0.0f, 0.95f, 0.0f, 20U, false},
     {"wet_mix", "Wet", 0.0f, 1.0f, 0.25f, 10U, false},
+#if defined(__EMSCRIPTEN__)
+    {"delay_ms", "Center delay", 5.0f, 30.0f, 30.0f, 20U, false},
+    {"voices", "Delay taps per channel", 1.0f, 4.0f, 1.0f, 0U, true, kChorusVoiceValues, std::size(kChorusVoiceValues)},
+    {"feedback_tone_hz", "Feedback low-pass", 0.0f, 16000.0f, 0.0f, 20U, false},
+#endif
 };
 constexpr float kTremoloWaveformValues[] = {0.0f, 1.0f, 2.0f};
 constexpr NativeEffectParameterDescriptor kTremoloParameters[] = {
@@ -371,8 +399,13 @@ constexpr NativeEffectParameterDescriptor kTremoloParameters[] = {
     {"wet_mix", "Wet", 0.0f, 1.0f, 1.0f, 10U, false},
 };
 constexpr float kRingModWaveformValues[] = {0.0f, 1.0f};
+#if defined(__EMSCRIPTEN__)
+constexpr float kRingModMinimumCarrierHz = 0.0f;
+#else
+constexpr float kRingModMinimumCarrierHz = 20.0f;
+#endif
 constexpr NativeEffectParameterDescriptor kRingModParameters[] = {
-    {"carrier_hz", "Carrier", 20.0f, 8000.0f, 440.0f, 20U, false},
+    {"carrier_hz", "Carrier", kRingModMinimumCarrierHz, 8000.0f, 440.0f, 20U, false},
     {"waveform", "Waveform", 0.0f, 1.0f, 0.0f, 20U, true, kRingModWaveformValues,
         sizeof(kRingModWaveformValues) / sizeof(kRingModWaveformValues[0])},
     {"depth", "Depth", 0.0f, 1.0f, 1.0f, 20U, false},
@@ -392,12 +425,17 @@ constexpr NativeEffectParameterDescriptor kEqualizerParameters[] = {
 };
 constexpr float kIsolatorGateEnabledValues[] = {0.0f, 1.0f};
 constexpr float kIsolatorGateDivisionValues[] = {0.25f, 0.5f, 1.0f, 2.0f, 4.0f};
+#if defined(__EMSCRIPTEN__)
+constexpr float kIsolatorMinimumBandGainDb = -60.0f;
+#else
+constexpr float kIsolatorMinimumBandGainDb = -24.0f;
+#endif
 constexpr NativeEffectParameterDescriptor kIsolatorParameters[] = {
     {"low_crossover_hz", "Low crossover", 40.0f, 8000.0f, 250.0f, 20U, false},
     {"high_crossover_hz", "High crossover", 100.0f, 18000.0f, 4000.0f, 20U, false},
-    {"low_gain_db", "Low band level", -24.0f, 12.0f, 0.0f, 20U, false},
-    {"mid_gain_db", "Mid band level", -24.0f, 12.0f, 0.0f, 20U, false},
-    {"high_gain_db", "High band level", -24.0f, 12.0f, 0.0f, 20U, false},
+    {"low_gain_db", "Low band level", kIsolatorMinimumBandGainDb, 12.0f, 0.0f, 20U, false},
+    {"mid_gain_db", "Mid band level", kIsolatorMinimumBandGainDb, 12.0f, 0.0f, 20U, false},
+    {"high_gain_db", "High band level", kIsolatorMinimumBandGainDb, 12.0f, 0.0f, 20U, false},
     {"gate_enabled", "Rhythmic gate", 0.0f, 1.0f, 0.0f, 0U, true,
         kIsolatorGateEnabledValues, sizeof(kIsolatorGateEnabledValues) / sizeof(kIsolatorGateEnabledValues[0])},
     {"gate_bpm", "Gate tempo", 30.0f, 300.0f, 120.0f, 20U, false},
@@ -406,6 +444,9 @@ constexpr NativeEffectParameterDescriptor kIsolatorParameters[] = {
     {"gate_duty_percent", "Gate open time", 5.0f, 95.0f, 50.0f, 20U, false},
     {"gate_attack_ms", "Gate attack", 0.1f, 50.0f, 1.0f, 20U, false},
     {"gate_release_ms", "Gate release", 1.0f, 250.0f, 25.0f, 20U, false},
+#if defined(__EMSCRIPTEN__)
+    {"gate_depth_percent", "Browser legacy gate depth", 0.0f, 100.0f, 0.0f, 15U, false},
+#endif
 };
 constexpr NativeEffectParameterDescriptor kStereoEnhanceParameters[] = {
     {"width", "Stereo width", 0.0f, 200.0f, 100.0f, 20U, false},
@@ -415,7 +456,11 @@ constexpr NativeEffectParameterDescriptor kStereoEnhanceParameters[] = {
 };
 constexpr NativeEffectParameterDescriptor kLoFiParameters[] = {
     {"bit_depth", "Bit depth", 4.0f, 24.0f, 12.0f, 20U, false},
+#if defined(__EMSCRIPTEN__)
+    {"sample_rate_hz", "Sample rate", 500.0f, 192000.0f, 12000.0f, 20U, false},
+#else
     {"sample_rate_hz", "Sample rate", 500.0f, 48000.0f, 12000.0f, 20U, false},
+#endif
     {"filter_hz", "Post-filter cutoff", 20.0f, 20000.0f, 12000.0f, 20U, false},
     {"mix_percent", "Effect mix", 0.0f, 100.0f, 70.0f, 10U, false},
 };
@@ -549,6 +594,10 @@ constexpr float kOscVocChannelValues[] = {
     9.0f, 10.0f, 11.0f, 12.0f, 13.0f, 14.0f, 15.0f, 16.0f,
 };
 constexpr NativeEffectParameterDescriptor kOscVocMParameters[] = {
+#if defined(__EMSCRIPTEN__)
+    {"bands", "Browser filterbank bands", 8.0f, 24.0f, 16.0f, 0U, true, kVocoderBandValues,
+        sizeof(kVocoderBandValues) / sizeof(kVocoderBandValues[0])},
+#endif
     {"waveform", "Carrier waveform", 0.0f, 2.0f, 0.0f, 0U, true, kOscVocWaveformValues,
         sizeof(kOscVocWaveformValues) / sizeof(kOscVocWaveformValues[0])},
     {"midi-channel", "MIDI channel", 1.0f, 16.0f, 1.0f, 0U, true, kOscVocChannelValues,
@@ -1790,6 +1839,8 @@ private:
         }
         if (parameterId == "drive_db") config_.driveDb = value;
         else if (parameterId == "mix_percent") config_.mixPercent = value;
+        else if (parameterId == "legacy_mode") config_.legacyMode = static_cast<unsigned int>(value);
+        else if (parameterId == "output_gain_db") config_.outputGainDb = value;
         else return false;
         return apply(rampFrames);
     }
@@ -2979,12 +3030,17 @@ private:
         return officialControls_ && bypassed ? envelope_.releaseFrames() : requested;
     }
     void onResetState() noexcept override {
+        const bool legacyFreezeRequested = !officialControls_ && config_.frozen;
         envelope_.reset();
         config_.frozen = false;
         freezePending_ = false;
         processor_.reset();
         (void)processor_.setConfig(config_);
         if (officialControls_) setOfficialRequested(!isBypassed());
+        else if (legacyFreezeRequested) {
+            config_.frozen = true;
+            (void)applyConfig();
+        }
     }
 
     void processEffectFrame(float* frame, unsigned int channels) noexcept override {
@@ -4016,7 +4072,9 @@ private:
         else if (parameterId == "density_hz") densityHz_.setTarget(value, rampFrames);
         else if (parameterId == "pitch_semitones") pitchSemitones_.setTarget(value, rampFrames);
         else if (parameterId == "position_jitter_percent") jitterPercent_.setTarget(value, rampFrames);
-        else if (parameterId == "feedback_percent") feedbackPercent_.setTarget(value, rampFrames);
+        else if (parameterId == "feedback_percent") {
+            if (!officialControls_) feedbackPercent_.setTarget(value, rampFrames);
+        }
         else if (parameterId == "mix_percent") mixPercent_.setTarget(value, rampFrames);
         else return false;
         return true;
@@ -4361,6 +4419,12 @@ private:
             config_.feedback = value;
         } else if (parameterId == "wet_mix") {
             config_.wetMix = value;
+        } else if (parameterId == "delay_ms") {
+            config_.centerDelayMs = value;
+        } else if (parameterId == "voices") {
+            config_.voices = static_cast<unsigned int>(value);
+        } else if (parameterId == "feedback_tone_hz") {
+            config_.feedbackToneHz = value;
         } else {
             return false;
         }
@@ -4791,8 +4855,10 @@ private:
     dsp::ParameterSmoother gateAttackMs_{1.0f};
     dsp::ParameterSmoother gateReleaseMs_{25.0f};
     dsp::ParameterSmoother gateEnvelope_{1.0f};
+    dsp::ParameterSmoother gateDepth_{1.0f};
     std::uint64_t processedFrames_ = 0U;
     double gatePhase_ = 0.0;
+    float configuredLowHz_ = 0.0f, configuredHighHz_ = 0.0f;
     bool gateEnabled_ = false;
     bool officialControls_ = false;
     unsigned int officialBand_ = 0U, officialWaveform_ = 0U;
@@ -4801,6 +4867,7 @@ private:
     dsp::ParameterSmoother officialLevel_{0.5f}, officialDepth_{0.5f};
     double officialPhase_ = 0.0, officialStepPhase_ = 1.0;
     float officialHeld_ = 0.0f, officialBandGain_ = 1.0f;
+    float officialBandSmoothing_ = 0.0f;
     void onTempoChanged() noexcept override {
         officialRateHz_ = official::rateHz(officialRate_, tempoBpm(), quarterNotesPerMeasure());
         officialStepHz_ = official::rateHz(officialStep_, tempoBpm(), quarterNotesPerMeasure());
@@ -4831,10 +4898,15 @@ private:
         };
         // Each pair is a fourth-order Linkwitz-Riley split built from two
         // existing Butterworth biquads; each pair's low/high outputs sum flat.
-        return configureCascade(lowPassCrossover_, dsp::BiquadType::LowPass, lowHz) &&
+        const bool configured = configureCascade(lowPassCrossover_, dsp::BiquadType::LowPass, lowHz) &&
             configureCascade(lowHighPassCrossover_, dsp::BiquadType::HighPass, lowHz) &&
             configureCascade(highPassCrossover_, dsp::BiquadType::LowPass, highHz) &&
             configureCascade(highHighPassCrossover_, dsp::BiquadType::HighPass, highHz);
+        if (configured) {
+            configuredLowHz_ = requestedLowHz;
+            configuredHighHz_ = requestedHighHz;
+        }
+        return configured;
     }
 
     [[nodiscard]] static float processCascade(FilterCascade& cascade, unsigned int channel, float input) noexcept {
@@ -4859,6 +4931,7 @@ private:
         gateAttackMs_.reset(gateAttackMs_.target());
         gateReleaseMs_.reset(gateReleaseMs_.target());
         gateEnvelope_.reset(1.0f);
+        gateDepth_.reset(gateDepth_.target());
     }
 
     [[nodiscard]] bool onPrepare() noexcept override {
@@ -4868,6 +4941,7 @@ private:
         resetSmoothers();
         gatePhase_ = 0.0; officialPhase_ = 0.0; officialStepPhase_ = 1.0; officialBandGain_ = 1.0f;
         officialLevel_.reset(officialLevel_.target()); officialDepth_.reset(officialDepth_.target());
+        officialBandSmoothing_ = static_cast<float>(1.0 - std::exp(-1.0 / (sampleRate() * 0.002)));
         processedFrames_ = 0U;
         return configureCrossovers(lowCrossoverHz_.current(), highCrossoverHz_.current());
     }
@@ -4902,6 +4976,12 @@ private:
         else if (parameterId == "gate_duty_percent") gateDutyPercent_.setTarget(value, rampFrames);
         else if (parameterId == "gate_attack_ms") gateAttackMs_.setTarget(value, rampFrames);
         else if (parameterId == "gate_release_ms") gateReleaseMs_.setTarget(value, rampFrames);
+#if defined(__EMSCRIPTEN__)
+        else if (parameterId == "gate_depth_percent") {
+            gateDepth_.setTarget(value * 0.01f, rampFrames);
+            gateEnabled_ = true;
+        }
+#endif
         else return false;
         return true;
     }
@@ -4923,7 +5003,8 @@ private:
         const float lowGain = lowGain_.next();
         const float midGain = midGain_.next();
         const float highGain = highGain_.next();
-        if ((processedFrames_ % kCoefficientUpdateInterval) == 0U) {
+        if ((processedFrames_ % kCoefficientUpdateInterval) == 0U &&
+            (lowCrossoverHz != configuredLowHz_ || highCrossoverHz != configuredHighHz_)) {
             (void)configureCrossovers(lowCrossoverHz, highCrossoverHz);
         }
         ++processedFrames_;
@@ -4944,7 +5025,7 @@ private:
             const float durationMs = gateOpen ? gateAttackMs_.current() : gateReleaseMs_.current();
             gateEnvelope_.setTarget(desiredEnvelope, gateRampFrames(durationMs));
         }
-        const float gate = gateEnvelope_.next();
+        const float gate = 1.0f - gateDepth_.next() * (1.0f - gateEnvelope_.next());
 
         if (officialControls_) {
             officialPhase_ += officialRateHz_ / sampleRate(); officialPhase_ -= std::floor(officialPhase_);
@@ -4954,8 +5035,7 @@ private:
             }
             officialStepPhase_ += officialStepHz_ / sampleRate();
             const float target = officialLevel_.next() * (1.0f - officialDepth_.next() * (1.0f - officialHeld_) * 0.5f);
-            const float alpha = static_cast<float>(1.0 - std::exp(-1.0 / (sampleRate() * 0.002)));
-            officialBandGain_ += (target - officialBandGain_) * alpha;
+            officialBandGain_ += (target - officialBandGain_) * officialBandSmoothing_;
         }
         const unsigned int count = std::min<unsigned int>(channels, 2U);
         for (unsigned int channel = 0U; channel < count; ++channel) {
@@ -5046,6 +5126,9 @@ private:
     dsp::ParameterSmoother delayMs_{350.0f};
     dsp::ParameterSmoother feedback_{0.35f};
     dsp::ParameterSmoother wetMix_{0.3f};
+    dsp::ParameterSmoother feedbackToneAlpha_{0.0f};
+    dsp::ParameterSmoother outputGain_{1.0f};
+    std::array<float, 2U> feedbackToneState_{};
     std::size_t maximumDelayFrames_ = 0U;
 
     [[nodiscard]] float readFractional(const std::vector<float>& line, std::size_t writeIndex, double delayFrames) const noexcept {
@@ -5098,6 +5181,11 @@ private:
             feedback_.setTarget(value, rampFrames);
         } else if (parameterId == "wet_mix") {
             wetMix_.setTarget(value, rampFrames);
+        } else if (parameterId == "feedback_tone_hz") {
+            const double cutoff = std::min<double>(value, sampleRate() * 0.499);
+            feedbackToneAlpha_.setTarget(static_cast<float>(1.0 - std::exp(-kTwoPi * cutoff / sampleRate())), rampFrames);
+        } else if (parameterId == "output_gain_db") {
+            outputGain_.setTarget(std::pow(10.0f, value / 20.0f), rampFrames);
         } else {
             return false;
         }
@@ -5111,6 +5199,9 @@ private:
         delayMs_.reset(delayMs_.target());
         feedback_.reset(feedback_.target());
         wetMix_.reset(wetMix_.target());
+        feedbackToneAlpha_.reset(feedbackToneAlpha_.target());
+        feedbackToneState_.fill(0.0f);
+        outputGain_.reset(outputGain_.target());
     }
 
     void processEffectFrame(float* frame, unsigned int channels) noexcept override {
@@ -5127,16 +5218,25 @@ private:
             static_cast<float>(maximumDelayFrames_)
         );
         const float feedback = feedback_.next();
+        const float toneAlpha = feedbackToneAlpha_.next();
+        const float outputGain = outputGain_.next();
         const auto gains = dsp::equalPowerCrossfadeGains(wetMix_.next());
         const unsigned int count = std::min<unsigned int>(channels, 2U);
         for (unsigned int channel = 0U; channel < count; ++channel) {
             auto& line = lines_[channel];
             const float dry = frame[channel];
             const float delayed = readFractional(line, writeIndices_[channel], static_cast<double>(delaySamples));
-            line[writeIndices_[channel]] = std::clamp(dry + delayed * feedback, -8.0f, 8.0f);
+            float feedbackSample = delayed;
+            if (toneAlpha > 0.0f) {
+                auto& tone = feedbackToneState_[channel];
+                tone += toneAlpha * (delayed - tone);
+                feedbackSample = std::tanh(tone);
+            }
+            const float limit = toneAlpha > 0.0f ? 4.0f : 8.0f;
+            line[writeIndices_[channel]] = std::clamp(dry + feedbackSample * feedback, -limit, limit);
             ++writeIndices_[channel];
             if (writeIndices_[channel] == line.size()) writeIndices_[channel] = 0U;
-            frame[channel] = (dry * gains.first) + (delayed * gains.second);
+            frame[channel] = (dry * gains.first) + (delayed * gains.second * outputGain);
         }
     }
 };
@@ -5945,7 +6045,12 @@ private:
     NativeAutoRiffCore core_{};
 
     [[nodiscard]] bool onPrepare() noexcept override {
-        return core_.prepare(sampleRate()) && core_.setParameter("mix", 100.0f) &&
+#if defined(__EMSCRIPTEN__)
+        constexpr bool browserPreset = true;
+#else
+        constexpr bool browserPreset = false;
+#endif
+        return core_.prepare(sampleRate(), browserPreset) && core_.setParameter("mix", 100.0f) &&
             core_.setTempoBpm(tempoBpm()) && core_.setQuarterNotesPerMeasure(quarterNotesPerMeasure());
     }
 
@@ -5995,6 +6100,8 @@ public:
     explicit NativeCatalogRobot(const NativeEffectDescriptor& descriptor) noexcept
         : NativeEffectProcessor(descriptor) {}
 
+    [[nodiscard]] const NativeRobotCore& core() const noexcept { return core_; }
+
 private:
     static constexpr unsigned int kMaximumBlockFrames = 4096U;
     NativeRobotCore core_{};
@@ -6006,6 +6113,9 @@ private:
 
     [[nodiscard]] bool onPrepare() noexcept override {
         NativeRobotCore::Config config{};
+#if defined(__EMSCRIPTEN__)
+        config.webAudio = true;
+#endif
         config.sampleRate = sampleRate();
         config.channels = 2U;
         config.pitchMode = NativeRobotCore::PitchMode::NearestSemitone;
@@ -6077,7 +6187,13 @@ private:
         return core_.latencyFrames();
     }
 
-    [[nodiscard]] bool usesBaseWetMix() const noexcept override { return !officialActive_; }
+    [[nodiscard]] bool usesBaseWetMix() const noexcept override {
+#if defined(__EMSCRIPTEN__)
+        return true;
+#else
+        return !officialActive_;
+#endif
+    }
 };
 
 class NativeCatalogPitchBend final : public NativeEffectProcessor {
@@ -6873,7 +6989,11 @@ std::string_view nativeEffectOfficialDomainId(std::string_view id, unsigned int 
 }
 
 bool NativeEffectProcessor::setTempoBpm(float bpm) noexcept {
-    if (!std::isfinite(bpm) || bpm < 40.0f || bpm > 300.0f) return false;
+    float minimumBpm = 40.0f;
+#if defined(__EMSCRIPTEN__)
+    if (stableId() == kAutoRiffId) minimumBpm = NativeAutoRiffCore::kMinimumTempoBpm;
+#endif
+    if (!std::isfinite(bpm) || bpm < minimumBpm || bpm > 300.0f) return false;
     tempoBpm_ = bpm;
     onTempoChanged();
     return true;
@@ -7054,38 +7174,64 @@ float NativeEffectProcessor::processInPlaceInternal(
     constexpr unsigned int kMaximumBlockFrames = 4096U;
     for (unsigned int blockStart = 0U; blockStart < frames;) {
         const unsigned int blockFrames = std::min(kMaximumBlockFrames, frames - blockStart);
-        for (unsigned int frameIndex = 0U; frameIndex < blockFrames; ++frameIndex) {
-            const std::size_t sourceOffset = static_cast<std::size_t>(blockStart + frameIndex) * channels;
-            const std::size_t scratchOffset = static_cast<std::size_t>(frameIndex) * 2U;
-            const bool hasHistory = dryDelayFrames_ > 0U &&
-                dryDelayGenerationTags_[dryDelayWriteFrame_] == dryDelayGeneration_;
-            for (unsigned int channel = 0U; channel < processedChannels; ++channel) {
-                const float input = interleaved[sourceOffset + channel];
-                float delayed = input;
-                if (dryDelayFrames_ > 0U) {
-                    const std::size_t delayOffset = static_cast<std::size_t>(dryDelayWriteFrame_) * 2U;
-                    delayed = hasHistory ? dryDelayRing_[delayOffset + channel] : 0.0f;
-                    dryDelayRing_[delayOffset + channel] = input;
-                }
-                dryScratch_[scratchOffset + channel] = delayed;
+        float* const block = interleaved + static_cast<std::size_t>(blockStart) * channels;
+        const bool baseWetMix = usesBaseWetMix();
+        const bool blendSettled = !bypassMix_.isSmoothing() && (!baseWetMix || !wetMix_.isSmoothing());
+        const float settledWet = (1.0f - bypassMix_.current()) * (baseWetMix ? wetMix_.current() : 1.0f);
+        const bool packedDry = dryDelayFrames_ == 0U && channels <= 2U;
+        const auto blockSamples = static_cast<std::size_t>(blockFrames) * channels;
+        if (packedDry) {
+            std::copy_n(block, blockSamples, dryScratch_.data());
+            if (blendSettled && settledWet == 0.0f) {
+                // Preserve the entire dry block while the wet state advances.
+                // In particular, bypass/re-enable must not reset the tail.
+                if (!processEffectBlock(dryScratch_.data(), blockFrames, channels)) processingFaulted_ = true;
+                blockStart += blockFrames;
+                continue;
             }
-            if (dryDelayFrames_ > 0U) {
-                // Tag once after every channel has read the prior generation;
-                // otherwise a stereo channel 1 can observe stale history just
-                // after reset when channel 0 updates the generation tag.
-                dryDelayGenerationTags_[dryDelayWriteFrame_] = dryDelayGeneration_;
-                dryDelayWriteFrame_ = (dryDelayWriteFrame_ + 1U) % dryDelayFrames_;
+        } else {
+            for (unsigned int frameIndex = 0U; frameIndex < blockFrames; ++frameIndex) {
+                const std::size_t sourceOffset = static_cast<std::size_t>(frameIndex) * channels;
+                const std::size_t scratchOffset = static_cast<std::size_t>(frameIndex) * 2U;
+                const bool hasHistory = dryDelayFrames_ > 0U &&
+                    dryDelayGenerationTags_[dryDelayWriteFrame_] == dryDelayGeneration_;
+                for (unsigned int channel = 0U; channel < processedChannels; ++channel) {
+                    const float input = block[sourceOffset + channel];
+                    float delayed = input;
+                    if (dryDelayFrames_ > 0U) {
+                        const std::size_t delayOffset = static_cast<std::size_t>(dryDelayWriteFrame_) * 2U;
+                        delayed = hasHistory ? dryDelayRing_[delayOffset + channel] : 0.0f;
+                        dryDelayRing_[delayOffset + channel] = input;
+                    }
+                    dryScratch_[scratchOffset + channel] = delayed;
+                }
+                if (dryDelayFrames_ > 0U) {
+                    // Tag after all channels read the old generation.
+                    dryDelayGenerationTags_[dryDelayWriteFrame_] = dryDelayGeneration_;
+                    dryDelayWriteFrame_ = (dryDelayWriteFrame_ + 1U) % dryDelayFrames_;
+                }
             }
         }
 
-        float* const block = interleaved + static_cast<std::size_t>(blockStart) * channels;
         const bool processed = processEffectBlock(block, blockFrames, channels);
         if (!processed) processingFaulted_ = true;
+        if (packedDry && blendSettled) {
+            if (!processed) {
+                std::copy_n(dryScratch_.data(), blockSamples, block);
+            } else {
+                const float settledDry = 1.0f - settledWet;
+                for (std::size_t index = 0U; index < blockSamples; ++index) {
+                    block[index] = dryScratch_[index] * settledDry + block[index] * settledWet;
+                }
+            }
+            blockStart += blockFrames;
+            continue;
+        }
         for (unsigned int frameIndex = 0U; frameIndex < blockFrames; ++frameIndex) {
             const std::size_t destinationOffset = static_cast<std::size_t>(frameIndex) * channels;
-            const std::size_t scratchOffset = static_cast<std::size_t>(frameIndex) * 2U;
+            const std::size_t scratchOffset = packedDry ? destinationOffset : static_cast<std::size_t>(frameIndex) * 2U;
             const float bypass = bypassMix_.next();
-            const float mix = usesBaseWetMix() ? wetMix_.next() : 1.0f;
+            const float mix = baseWetMix ? wetMix_.next() : 1.0f;
             const float wetAmount = processed ? (1.0f - bypass) * mix : 0.0f;
             const float dryAmount = 1.0f - wetAmount;
             // If a block processor fails, explicitly return aligned dry audio
@@ -7104,6 +7250,11 @@ float NativeEffectProcessor::processInPlaceInternal(
     const std::size_t sampleCount = static_cast<std::size_t>(frames) * channels;
     for (std::size_t index = 0U; index < sampleCount; ++index) peak = std::max(peak, std::fabs(interleaved[index]));
     return peak;
+}
+
+const NativeRobotCore* robotEffectCore(const NativeEffectProcessor* processor) noexcept {
+    const auto* robot = dynamic_cast<const NativeCatalogRobot*>(processor);
+    return robot ? &robot->core() : nullptr;
 }
 
 std::unique_ptr<NativeEffectProcessor> createNativeEffectProcessor(std::string_view stableId) {

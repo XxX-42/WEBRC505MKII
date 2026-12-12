@@ -2,6 +2,7 @@ import { findOfficialRuntimeParameter, isOfficialRuntimeValueValid, resolveOffic
 import { BROWSER_OFFICIAL_SOURCE_ALGORITHMS, getBrowserOfficialDefaults, isBrowserOfficialParameterSupported } from './dsp/OfficialBrowserParameters';
 import type { FXBase } from './FXBase';
 import type { BrowserFxAlgorithm, BrowserFxParameters } from './dsp/BrowserFxDspCore';
+import { cppFxParameters, cppFxTempoParameters, cppFxWorkletEffectId, loadCppFxWorklet } from '../wasm/cppFxWorklet';
 
 export const BROWSER_WORKLET_FX_TYPES = {
   'DSP LPF': 'lpf',
@@ -177,12 +178,14 @@ export class BrowserWorkletFX implements FXBase {
   readonly output: GainNode;
 
   private readonly context: AudioContext;
+  private readonly wasmEffectId: string | undefined;
   private readonly ensureModule: () => Promise<void>;
   private readonly onFailure?: (error: Error) => void;
   private node: AudioWorkletNode | null = null;
   private readonly getVocoderCarrierSource?: BrowserVocoderCarrierSource;
   private vocoderCarrierSource: AudioNode | null = null;
   private readonly legacyVocoderMixPercent: boolean;
+  private readonly sourceRackProcessesAudio: boolean;
   private parameters: BrowserFxParameters = {};
   private pendingMidiMessages: BrowserMidiNoteMessage[] = [];
   private bypassed = true;
@@ -193,7 +196,7 @@ export class BrowserWorkletFX implements FXBase {
   /** Settles after the processor is installed or its failure has been reported. */
   public readonly ready: Promise<void>;
 
-  get processorReady(): boolean { return this.node !== null && !this.disposed && !this.error; }
+  get processorReady(): boolean { return (this.node !== null || this.sourceRackProcessesAudio) && !this.disposed && !this.error; }
 
   constructor(
     context: AudioContext,
@@ -201,12 +204,19 @@ export class BrowserWorkletFX implements FXBase {
     ensureModule: () => Promise<void>,
     onFailure?: (error: Error) => void,
     initialParameters: BrowserFxParameters = {},
-    options: { sourceAwareLoopTransport?: boolean; getVocoderCarrierSource?: BrowserVocoderCarrierSource; legacyVocoderMixPercent?: boolean } = {},
+    options: {
+      sourceAwareLoopTransport?: boolean;
+      sourceRackProcessesAudio?: boolean;
+      getVocoderCarrierSource?: BrowserVocoderCarrierSource;
+      legacyVocoderMixPercent?: boolean;
+    } = {},
   ) {
     this.context = context;
     this.name = name;
     this.algorithm = BROWSER_WORKLET_FX_TYPES[name];
+    this.wasmEffectId = cppFxWorkletEffectId(this.algorithm);
     this.sourceAwareLoopTransport = options.sourceAwareLoopTransport === true && BROWSER_OFFICIAL_SOURCE_ALGORITHMS.includes(this.algorithm);
+    this.sourceRackProcessesAudio = this.sourceAwareLoopTransport && options.sourceRackProcessesAudio === true;
     this.ensureModule = ensureModule;
     this.onFailure = onFailure;
     this.getVocoderCarrierSource = options.getVocoderCarrierSource;
@@ -240,7 +250,9 @@ export class BrowserWorkletFX implements FXBase {
       this.parameters = { ...getBrowserOfficialDefaults(this.algorithm), ...initialParameters };
       if (!this.selectVocoderCarrier(this.parameters)) { this.ready = Promise.resolve(); return; }
     }
-    this.ready = this.installProcessor(onFailure);
+    // Parameters are consumed by the stored-loop rack. Leave this post-mix
+    // slot wired dry rather than starting a second, bypassed JS history.
+    this.ready = this.sourceRackProcessesAudio ? Promise.resolve() : this.installProcessor(onFailure);
   }
 
   setAmount(value: number): void {
@@ -257,7 +269,8 @@ export class BrowserWorkletFX implements FXBase {
     if (key === 'bpm') {
       if (value < 40 || value > 300) { this.reportError('Browser tempo must be between 40 and 300 BPM.'); return; }
       this.parameters = { ...this.parameters, bpm: value };
-      this.node?.port.postMessage({ type: 'configure', parameters: { bpm: value } });
+      this.node?.port.postMessage({ type: 'configure', parameters: this.wasmEffectId
+        ? cppFxTempoParameters(this.wasmEffectId, value) : { bpm: value } });
       return;
     }
     if (key === 'quarterNotesPerMeasure') {
@@ -295,6 +308,7 @@ export class BrowserWorkletFX implements FXBase {
         : { ...this.parameters, [key]: value };
       if (this.algorithm === 'vocoder' && !this.selectVocoderCarrier(nextParameters)) return;
       this.parameters = nextParameters;
+      if (this.wasmEffectId && key === 'official_step_index') return;
       this.node?.port.postMessage({ type: 'configure', parameters: this.getProcessorParameters() });
       return;
     }
@@ -642,7 +656,8 @@ export class BrowserWorkletFX implements FXBase {
       if (parameterKey === 'mix' && value > 1) parameterValue = value / 100;
     }
     this.parameters = { ...this.parameters, [parameterKey]: parameterValue };
-    this.node?.port.postMessage({ type: 'configure', parameters: { [parameterKey]: parameterValue } });
+    this.node?.port.postMessage({ type: 'configure',
+      parameters: this.wasmEffectId ? this.getProcessorParameters() : { [parameterKey]: parameterValue } });
   }
 
   /** Return a copy of the canonical authored controls for source-aware routes. */
@@ -709,6 +724,7 @@ export class BrowserWorkletFX implements FXBase {
     this.disconnectVocoderCarrier();
     this.disposed = true;
     this.input.disconnect();
+    if (this.wasmEffectId) this.node?.port.postMessage({ type: 'dispose' });
     this.node?.disconnect();
     this.output.disconnect();
     this.node = null;
@@ -716,16 +732,18 @@ export class BrowserWorkletFX implements FXBase {
 
   /** A source-bound official selection must never leak to the causal worklet. */
   private getProcessorParameters(): BrowserFxParameters {
+    if (this.wasmEffectId) return cppFxParameters(this.wasmEffectId, this.parameters);
     return this.sourceAwareLoopTransport ? Object.fromEntries(Object.entries(this.parameters).filter(([key]) => !key.startsWith('official_'))) : this.parameters;
   }
 
   private async installProcessor(onFailure?: (error: Error) => void): Promise<void> {
     if (!this.context.audioWorklet || typeof AudioWorkletNode === 'undefined') return;
     try {
-      await this.ensureModule();
+      const wasmModule = this.wasmEffectId ? await loadCppFxWorklet(this.context) : undefined;
+      if (!wasmModule) await this.ensureModule();
       if (this.disposed) return;
 
-      const node = new AudioWorkletNode(this.context, 'rc505-fx-processor', {
+      const node = new AudioWorkletNode(this.context, wasmModule ? 'rc505-cpp-wasm-fx' : 'rc505-fx-processor', {
         numberOfInputs: this.algorithm === 'vocoder' ? 2 : 1,
         numberOfOutputs: 1,
         outputChannelCount: [2],
@@ -736,6 +754,7 @@ export class BrowserWorkletFX implements FXBase {
           sampleRate: this.context.sampleRate,
           parameters: this.getProcessorParameters(),
           bypassed: this.bypassed,
+          ...(wasmModule ? { module: wasmModule, effectId: this.wasmEffectId } : {}),
         },
       });
       this.vocoderCarrierSource?.connect(node, 0, 1);
@@ -756,7 +775,9 @@ export class BrowserWorkletFX implements FXBase {
       };
       node.port.onmessage = (event: MessageEvent<unknown>) => {
         const message = event.data as { type?: unknown; message?: unknown } | null;
-        if (message?.type === 'error' && typeof message.message === 'string') this.reportError(message.message);
+        if ((message?.type === 'error' || message?.type === 'midi-rejected') && typeof message.message === 'string') {
+          this.reportError(message.message);
+        }
       };
 
       // Preserve any fader or activation changes made while the module loaded.

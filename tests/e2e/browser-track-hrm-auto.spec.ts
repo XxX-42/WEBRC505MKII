@@ -1,13 +1,14 @@
-import { expect, test } from '@playwright/test';
+import { expect, test, type Page } from '@playwright/test';
 
-test('routes HRM AUTO MIDI to one exact private Browser track slot in running audio', async ({ page }) => {
-  await page.goto('/?audio=browser');
+async function verifyPrivateHarmony(page: Page, dsp: 'legacy' | 'wasm') {
+  await page.goto(`/?audio=browser&dsp=${dsp}`);
   const result = await page.evaluate(async () => {
     const sampleRate = 48_000;
     const context = new AudioContext({ sampleRate, latencyHint: 'interactive' });
     await context.resume();
     const { BrowserTrackFxChain } = await import('/src/audio/BrowserTrackFxChain.ts');
     const { BrowserAudioEngine } = await import('/src/audio/BrowserAudioEngine.ts');
+    const { signalsmithLiveWasmSnapshot } = await import('/src/audio/pitch/signalsmithWasmBudget.ts');
     const ensureModule = () => context.audioWorklet.addModule('/worklets/fx-processor.js');
     const chains = Array.from({ length: 5 }, () => new BrowserTrackFxChain(context, ensureModule));
     const target = chains[1]!;
@@ -179,10 +180,25 @@ test('routes HRM AUTO MIDI to one exact private Browser track slot in running au
     };
 
     engine.disconnectMidiInput();
+    let afterDisconnect;
+    if (location.search.includes('dsp=wasm')) {
+      await waitAudio(1.0);
+      afterDisconnect = {
+        voiceCount: (targetEffect as unknown as { activeMidiVoiceCount: number }).activeMidiVoiceCount,
+        source: peakNear(targetAnalyser, 220).db,
+        third: peakNear(targetAnalyser, 164.81).db,
+        fifth: peakNear(targetAnalyser, 196).db,
+      };
+    }
     sources.forEach((source) => source.stop());
     chains.forEach((chain) => chain.dispose());
+    const disposeDeadline = performance.now() + 1000;
+    while (signalsmithLiveWasmSnapshot(context).reservedBytes > 0 && performance.now() < disposeDeadline) {
+      await new Promise(resolve => setTimeout(resolve, 20));
+    }
+    const reservedAfterDispose = signalsmithLiveWasmSnapshot(context).reservedBytes;
     await context.close();
-    return result;
+    return { ...result, afterDisconnect, reservedAfterDispose };
   });
 
   console.log('HRM AUTO private audio measurement', JSON.stringify(result));
@@ -194,7 +210,14 @@ test('routes HRM AUTO MIDI to one exact private Browser track slot in running au
   expect(result.slotActive).toBe(true);
   expect(result.resourceNote).toContain('128 MiB per AudioContext');
   expect(result.resourceNote).toContain('5 MiB / 128 MiB');
-  expect(result.resourceNote).toContain('4 LIVE_FX');
+  expect(result.resourceNote).toContain(dsp === 'wasm' ? '2 LIVE_FX' : '4 LIVE_FX');
+  if (dsp === 'wasm') {
+    expect(result.reservedAfterDispose).toBe(0);
+    expect(result.afterDisconnect?.voiceCount).toBe(0);
+    expect(result.afterDisconnect?.source).toBeGreaterThan(-40);
+    expect(result.afterDisconnect?.third).toBeLessThan(-50);
+    expect(result.afterDisconnect?.fifth).toBeLessThan(-50);
+  }
   expect(result.audioElapsed).toBeGreaterThanOrEqual(1.25);
   expect(result.afterMidiAudioElapsed).toBeGreaterThanOrEqual(1.7);
   expect(result.targetState.activeNoteCount).toBe(1);
@@ -221,4 +244,7 @@ test('routes HRM AUTO MIDI to one exact private Browser track slot in running au
   expect(result.after.sibling165.db).toBeLessThan(-50);
   expect(result.after.sibling196.db).toBeLessThan(-50);
   expect(result.error).toBe('');
-});
+}
+
+test('routes legacy HRM AUTO MIDI to one private Browser track slot', ({ page }) => verifyPrivateHarmony(page, 'legacy'));
+test('routes C++ HRM AUTO MIDI to one private Browser track slot', ({ page }) => verifyPrivateHarmony(page, 'wasm'));

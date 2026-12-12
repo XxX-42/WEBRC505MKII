@@ -1,33 +1,8 @@
 <template>
-  <header class="top-status-strip" data-panel="status">
-    <div class="status-cluster">
-      <div class="status-pill" role="status" aria-live="polite" :class="{ ready: isInitialized, error: Boolean(initError) }">
-        <span class="status-dot"></span>
-        <span class="status-label">{{ initInFlight
-          ? (uiStatus.inputState === 'requesting' ? t('ALLOW MICROPHONE') : t('CONNECTING {mode}', { mode: t(audioModeLabel) }))
-          : (!initStarted && audioModeLabel === 'BROWSER' && !isInitialized ? t('BROWSER · CLICK START AUDIO') : t(uiStatus.message)) }}</span>
-      </div>
-      <div v-if="initError" class="status-error" role="alert">{{ t(initError) }}</div>
-      <div class="status-note mode-summary" :title="t(capabilitySummary)">{{ t(capabilitySummary) }}</div>
-      <div v-if="audioModeLabel === 'BROWSER' && (isInitialized || uiStatus.inputCaptureWarming)" class="input-status" data-testid="input-status">
-        {{ t('INPUT {input} · OUTPUT READY', { input: t(uiStatus.inputCaptureWarming ? 'CAPTURE WARMING' : uiStatus.inputCaptureUnavailableReason ? 'LEGACY CAPTURE' : uiStatus.inputReady ? 'READY' : 'NOT CONNECTED') }) }}
-      </div>
-      <div v-if="audioModeLabel === 'BROWSER' && uiStatus.inputCaptureWarming"
-        class="input-status input-warmup" data-testid="input-capture-warming" role="status" aria-live="polite">
-        {{ t('Shared recording pre-roll is warming; record and overdub are disabled until ready (~186 ms at 44.1 kHz).') }}
-      </div>
-      <div v-else-if="isInitialized && audioModeLabel === 'BROWSER' && uiStatus.inputCaptureUnavailableReason"
-        class="input-status input-warmup" data-testid="input-capture-unavailable" role="status">
-        {{ t(uiStatus.inputCaptureUnavailableReason) }} {{ t('Legacy recording remains available.') }}
-      </div>
-      <div v-if="uiStatus.recoveryAwaitingUserResume" class="input-status input-warmup" data-testid="recovery-awaiting-resume" role="status">
-        {{ t('Loops, undo history, and saved settings are restored stopped and muted. Click to resume output; reconnect input separately.') }}
-      </div>
-    </div>
-
-    <div class="control-cluster">
-      <button class="status-action start-action" data-testid="start-audio" type="button" :disabled="isInitialized && (audioModeLabel !== 'BROWSER' || uiStatus.inputReady)" @click="$emit('retry-audio')">
-        {{ initInFlight ? t('CONNECTING…') : uiStatus.recoveryAwaitingUserResume ? t('RESUME RECOVERED AUDIO') : uiStatus.inputCaptureWarming ? t('WARMING…') : isInitialized && (audioModeLabel !== 'BROWSER' || uiStatus.inputReady) ? t('READY') : isInitialized ? t('CONNECT INPUT') : initStarted ? t('RETRY AUDIO') : t('START AUDIO') }}
+  <div class="top-status-strip" data-panel="status">
+    <header class="control-cluster">
+      <button class="status-action start-action" data-testid="start-audio" type="button" :disabled="isInitialized && (audioModeLabel !== 'BROWSER' || uiStatus.inputReady)" @click="activateAudio">
+        {{ primaryAudioLabel }}
       </button>
       <button class="status-action" type="button" :disabled="memoryBusy" :title="memoryBusy ? t('Memory transaction is pending') : undefined" @click="$emit('toggle-audio-mode')">
         {{ t('AUDIO {mode}', { mode: t(audioModeLabel) }) }}
@@ -37,9 +12,10 @@
         <div class="menu-items" @click="closeActionMenu">
           <div class="menu-setting">
             <label for="web-ui-language">{{ t('Language') }}</label>
-            <select id="web-ui-language" :value="language" @change="setLanguage(($event.target as HTMLSelectElement).value)">
-              <option value="en" lang="en">English</option>
-              <option value="zh-CN" lang="zh-CN">简体中文</option>
+            <select id="web-ui-language" :value="preference" @change="setLanguage(($event.target as HTMLSelectElement).value)">
+              <option value="system">{{ t('Follow system') }}</option>
+              <option value="en">{{ t('English') }}</option>
+              <option value="zh-CN">{{ t('Simplified Chinese') }}</option>
             </select>
           </div>
           <label class="menu-setting quick-clear-setting">
@@ -53,20 +29,48 @@
           <button class="status-action" type="button" @click="openEnhanced">{{ t('ENHANCED TOOLS') }}</button>
           <button class="status-action" type="button" @click="$emit('toggle-tools')">{{ t('MONITOR / DIAGNOSTICS') }}</button>
           <button v-if="audioModeLabel === 'NATIVE'" class="status-action" type="button" :disabled="initInFlight || memoryBusy" @click="$emit('restart-native')">{{ t('RESTART NATIVE / APPLY FX') }}</button>
-          <button class="status-action primary" type="button" data-testid="ui-style-toggle" @click="$emit('toggle-ui-style')">{{ t('UI {style}', { style: t(uiStyleLabel) }) }}</button>
+          <button class="status-action fixed-ui-style" type="button" data-testid="ui-style-toggle" disabled>{{ t('UI {style}', { style: t('CLASSIC') }) }}</button>
         </div>
       </details>
-    </div>
-  </header>
+    </header>
+    <footer class="status-cluster" data-testid="audio-status-footer" :aria-label="t('Audio status')">
+      <div class="status-pill" role="status" aria-live="polite" :class="{ ready: isInitialized, error: Boolean(initError || bridgeDiagnostic) }">
+        <span class="status-dot"></span>
+        <span class="status-label">{{ initInFlight
+          ? (uiStatus.inputState === 'requesting' ? t('ALLOW MICROPHONE') : t('CONNECTING {mode}', { mode: t(audioModeLabel) }))
+          : (!initStarted && audioModeLabel === 'BROWSER' && !isInitialized ? t('BROWSER · CLICK START AUDIO') : t(uiStatus.message)) }}</span>
+      </div>
+      <div v-if="initError && uiStatus.lastError !== initError" class="status-error" role="alert"><UiDiagnosticText :message="initError" /></div>
+      <div id="rc505-panel-feedback"></div>
+      <div v-if="audioModeLabel === 'BROWSER' && (isInitialized || uiStatus.inputCaptureWarming)" class="input-status" data-testid="input-status">
+        {{ t('INPUT {input} · OUTPUT READY', { input: t(uiStatus.inputCaptureWarming ? 'CAPTURE WARMING' : uiStatus.inputCaptureUnavailableReason ? 'LEGACY CAPTURE' : uiStatus.inputReady ? 'READY' : 'NOT CONNECTED') }) }}
+      </div>
+      <div v-if="audioModeLabel === 'BROWSER' && uiStatus.inputCaptureWarming"
+        class="input-status input-warmup" data-testid="input-capture-warming" role="status" aria-live="polite">
+        {{ t('Shared recording pre-roll is warming; record and overdub are disabled until ready (~186 ms at 44.1 kHz).') }}
+      </div>
+      <div v-else-if="isInitialized && audioModeLabel === 'BROWSER' && uiStatus.inputCaptureUnavailableReason"
+        class="input-status input-warmup" data-testid="input-capture-unavailable" role="status">
+        {{ feedback(uiStatus.inputCaptureUnavailableReason) }} {{ t('Legacy recording remains available.') }}
+      </div>
+      <div v-if="uiStatus.recoveryAwaitingUserResume" class="input-status input-warmup" data-testid="recovery-awaiting-resume" role="status">
+        {{ t('Loops, undo history, and saved settings are restored stopped and muted. Click to resume output; reconnect input separately.') }}
+      </div>
+      <div v-if="bridgeDiagnostic" class="status-error bridge-diagnostic" data-testid="native-bridge-diagnostic" role="alert" :title="feedback(bridgeDiagnostic)">
+        {{ feedback(bridgeDiagnostic) }}
+      </div>
+    </footer>
+  </div>
 </template>
 
 <script setup lang="ts">
-import { ref } from 'vue';
+import { computed, ref } from 'vue';
 import { useRc505Controls } from '../composables/useRc505Controls';
 import type { AudioUiStatus } from '../audio/AudioEngine';
 import { useUiLanguage } from '../composables/useUiLanguage';
+import UiDiagnosticText from './UiDiagnosticText.vue';
 
-const { language, setLanguage, t } = useUiLanguage();
+const { preference, setLanguage, t, feedback } = useUiLanguage();
 const controls = useRc505Controls();
 const quickClearError = ref(false);
 
@@ -82,47 +86,66 @@ function closeActionMenu(event: MouseEvent): void {
 function openSessionTools(): void { window.dispatchEvent(new Event('rc505-open-session-tools')); }
 function openEnhanced(): void { window.dispatchEvent(new Event('rc505-open-enhanced')); }
 
-defineProps<{
+const props = defineProps<{
   isInitialized: boolean;
   initInFlight: boolean;
   initStarted?: boolean;
   initError: string;
+  bridgeDiagnostic?: string;
   audioModeLabel: string;
-  uiStyleLabel: string;
-  capabilitySummary: string;
   uiStatus: AudioUiStatus;
   memoryBusy?: boolean;
 }>();
 
-defineEmits<{
+const emit = defineEmits<{
   (e: 'retry-audio'): void;
   (e: 'toggle-audio-mode'): void;
-  (e: 'toggle-ui-style'): void;
   (e: 'open-settings'): void;
   (e: 'toggle-tools'): void;
   (e: 'restart-native'): void;
 }>();
+
+const needsNativeSettings = computed(() => props.audioModeLabel === 'NATIVE' &&
+  props.uiStatus.bridgeAvailable && !props.uiStatus.engineRunning);
+
+const primaryAudioLabel = computed(() => {
+  if (props.initInFlight) return t('CONNECTING…');
+  if (props.uiStatus.recoveryAwaitingUserResume) return t('RESUME RECOVERED AUDIO');
+  if (props.uiStatus.inputCaptureWarming) return t('WARMING…');
+  if (props.isInitialized) return t(props.audioModeLabel === 'BROWSER' && !props.uiStatus.inputReady ? 'CONNECT INPUT' : 'READY');
+  if (needsNativeSettings.value) return t('CONFIGURE NATIVE AUDIO');
+  if (props.audioModeLabel === 'NATIVE') return t('CONNECT NATIVE');
+  return t(props.initStarted ? 'RETRY AUDIO' : 'START AUDIO');
+});
+
+function activateAudio(): void {
+  if (needsNativeSettings.value && !props.initInFlight) emit('open-settings');
+  else emit('retry-audio');
+}
 </script>
 
 <style scoped>
-.top-status-strip {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  padding: 8px 16px;
-  flex-shrink: 0;
-  z-index: 300;
-  border-bottom: 1px solid var(--shell-divider);
-  background: var(--shell-status-background);
-  backdrop-filter: blur(18px);
-}
+#rc505-panel-feedback:empty { display: none; }
+.top-status-strip { display: contents; }
 
 .status-cluster {
+  order: 2;
+  flex: 0 0 auto;
   display: flex;
-  flex-direction: column;
-  gap: 3px;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 14px;
   min-width: 0;
+  max-height: 22dvh;
+  overflow: auto;
+  padding: 6px 16px;
+  border-top: 1px solid var(--shell-divider);
+  background: var(--shell-status-background);
+}
+
+.bridge-diagnostic {
+  flex: 1 0 100%;
+  overflow-wrap: anywhere;
 }
 
 .status-pill {
@@ -156,7 +179,6 @@ defineEmits<{
 }
 
 .status-label,
-.status-note,
 .status-error,
 .status-action {
   font-family: var(--font-hardware);
@@ -164,14 +186,9 @@ defineEmits<{
   text-transform: uppercase;
 }
 
-.status-label,
-.status-note {
+.status-label {
   font-size: 13px;
   line-height: 1.45;
-}
-
-.status-note {
-  color: var(--text-muted);
 }
 
 .status-error {
@@ -183,7 +200,7 @@ defineEmits<{
 
 .input-status { font-size: 13px; line-height: 1.45; color: #c7cdd6; }
 .input-status.input-warmup { color: #f1c879; font-size: 11px; }
-.status-note { max-width: 60vw; color: #c7cdd6; overflow-wrap: anywhere; }
+
 .status-action:focus-visible, .app-menu summary:focus-visible { outline: 2px solid #ef5064; outline-offset: 3px; }
 .status-action:disabled { opacity: .5; cursor: default; }
 .status-action:not(:disabled):hover { background: rgba(255,255,255,.12); }
@@ -212,6 +229,12 @@ defineEmits<{
 #quick-clear-help { padding: 0 6px 4px; color: #c7cdd6; }
 
 .control-cluster {
+  order: 0;
+  flex: 0 0 auto;
+  z-index: 300;
+  padding: 8px 16px;
+  border-bottom: 1px solid var(--shell-divider);
+  background: var(--shell-status-background);
   display: flex;
   align-items: center;
   gap: 10px;
@@ -230,18 +253,12 @@ defineEmits<{
   cursor: pointer;
 }
 
-.status-action.primary {
-  color: var(--color-accent);
+.status-action.fixed-ui-style:disabled {
+  color: #a4a8b0;
+  opacity: 1;
 }
 
 @media (max-width: 900px) {
-  .top-status-strip {
-    flex-wrap: wrap;
-  }
 
-  .control-cluster {
-    justify-content: flex-start;
-  }
-  .status-note { max-width: 88vw; }
 }
 </style>

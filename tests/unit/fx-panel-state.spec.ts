@@ -26,13 +26,10 @@ describe('FX panel runtime selection', () => {
     const panel = await loadPanel('/?audio=native');
 
     expect(panel.fxDisabled.value).toBe(true);
-    expect(panel.fxOptions.value).toEqual(['NONE']);
-    expect(panel.slots.value).toEqual([
-      { id: 'A', type: '', value: 0, active: false },
-      { id: 'B', type: '', value: 0, active: false },
-      { id: 'C', type: '', value: 0, active: false },
-      { id: 'D', type: '', value: 0, active: false },
-    ]);
+    expect(panel.fxOptions.value).not.toContain('NONE');
+    expect(panel.slots.value).toEqual(['A', 'B', 'C', 'D'].map(id => ({
+      id, type: 'DSP LPF', value: 50, active: false,
+    })));
     expect(panel.fxUnavailableReason.value).toContain('Connect the Native bridge');
   });
 
@@ -63,7 +60,7 @@ describe('FX panel runtime selection', () => {
       inputSlots?: Array<{ type: string }>;
       trackSlots?: Array<{ type: string; value: number; active: boolean }>;
     };
-    expect(saved.inputSlots?.[2]?.type).toBe('');
+    expect(saved.inputSlots?.[2]?.type).toBe('DSP LPF');
     expect(saved.trackSlots?.[2]).toMatchObject({ type: 'CHORUS', value: 67, active: true });
 
     const restored = await loadPanel('/?audio=native', 'track', true);
@@ -86,22 +83,21 @@ describe('FX panel runtime selection', () => {
     expect(browserSlot.value).toBe(50);
   });
 
-  it('initializes PITCH BEND defaults while leaving the activation-triggered sweep bypassed', async () => {
-    const browserInput = await loadPanel('/?audio=browser', 'input');
-    expect(browserInput.fxOptions.value).toContain('PITCH BEND');
-
+  it('keeps an enabled Native slot active on PITCH BEND while Browser waits for its trigger', async () => {
     const native = await loadPanel('/?audio=native');
     const nativeSlot = native.slots.value[0]!;
     nativeSlot.active = true;
     nativeSlot.type = 'PITCH BEND';
     await nextTick();
-    expect(nativeSlot.active).toBe(false);
+    expect(nativeSlot.active).toBe(true);
     expect(nativeSlot.value).toBe(50);
     expect(nativeSlot.pitchBendParameters).toEqual({
       rangeSemitones: 12, timeMs: 500, direction: 0, mixPercent: 100,
     });
 
     const browser = await loadPanel('/?audio=browser');
+    const browserInput = (await import('../../src/composables/useFxPanelState')).useFxPanelState('input');
+    expect(browserInput.fxOptions.value).toContain('PITCH BEND');
     expect(browser.fxOptions.value).toContain('PITCH BEND');
     const browserSlot = browser.slots.value[0]!;
     browserSlot.active = true;
@@ -313,7 +309,7 @@ describe('FX panel runtime selection', () => {
     expect(restoredNative.slots.value[1]?.autoRiffParameters).toEqual({ scale: 3, rateBeats: 0.25, sensitivityPercent: 88, mixPercent: 46 });
   });
 
-  it('persists HRM AUTO named controls per Input/Track slot in Browser and Native and routes catalog parameters', async () => {
+  it('persists Browser HRM AUTO controls per Input/Track slot and routes catalog parameters', async () => {
     localStorage.setItem('webrc505_top_panel', JSON.stringify({
       inputSlots: [{
         id: 'A', type: 'HRM AUTO (M) (EXPERIMENTAL)', value: 70, active: true,
@@ -358,6 +354,9 @@ describe('FX panel runtime selection', () => {
     expect(restoredBrowser.slots.value[0]?.hrmAutoParameters).toEqual({ key: 5, scale: 2, midiChannel: 11, mixPercent: 63 });
     expect(restoredBrowser.slots.value[1]?.hrmAutoParameters).toEqual({ key: 7, scale: 3, midiChannel: 8, mixPercent: 48 });
 
+  });
+
+  it('persists Native HRM AUTO controls per Input/Track slot and routes catalog parameters', async () => {
     localStorage.setItem('webrc505_native_fx_catalog', JSON.stringify({
       inputSlots: [{ id: 'A', type: '', value: 0, active: false }, {
         id: 'B', type: 'HRM AUTO (M)', value: 46, active: false,

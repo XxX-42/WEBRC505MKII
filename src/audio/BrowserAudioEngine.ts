@@ -1,3 +1,4 @@
+import { inputStrip, meterSignal, type MixerSignal } from './MixerSignal';
 import { assertBrowserAutoRecSettings, DEFAULT_BROWSER_AUTO_REC, type BrowserAutoRecSettings } from './BrowserAutoRecSettings';
 import { assertBrowserBounceSettings, browserBounceSourceMask, normalizeBrowserBounceSettings, type BrowserBounceSettings } from './BrowserBounceSettings';
 import { assertRecordPlaySettings, type RecordPlaySettings, type RecordPlaySettingsPatch } from './RecordPlaySettings';
@@ -7,11 +8,14 @@ import { isOfficialFxSlotAllowed } from './fx/official/parameters';
 import { BROWSER_OFFICIAL_PARAMETER_KEYS } from './fx/official/browserBindings';
 import { BROWSER_OFFICIAL_PARAMETER_KEYS as BROWSER_OFFICIAL_STREAM_KEYS } from './fx/dsp/OfficialBrowserParameters';
 import { findOfficialRuntimeParameter, resolveOfficialEffect, isOfficialRuntimeValueValid, mergeOfficialParameterEdit } from './fx/official/parameters';
-import { TrackAudio } from './TrackAudio';
+import { TrackAudio, type ProjectTrackPcmSnapshot } from './TrackAudio';
+import { cppFxParameters, cppFxWorkletEffectId, loadCppFxWorklet, usesBrowserWasmEngine } from './wasm/cppFxWorklet';
+import { BrowserWasmRack, wasmProjectFrames, wasmSourceSettings } from './wasm/BrowserWasmRack';
+import { createBrowserWasmMixers, disposeBrowserWasmMixer } from './wasm/BrowserWasmMixer';
 import { BrowserPerformanceRecorder, unavailablePerformanceRecorderStatus } from './export/BrowserPerformanceRecorder';
 import { createBrowserRc505MemoryRuntime, type BrowserMemoryConfiguration } from './BrowserRc505Memory';
-import type { Rc505MemoryRuntime } from './Rc505Memory';
-import { Track, TrackState } from '../core/types';
+import { rc505MemoryContentKey, type Rc505MemoryRuntime } from './Rc505Memory';
+import { Track, TrackState, TransportState } from '../core/types';
 import { Transport } from '../core/Transport';
 import { FXChain } from './FXChain';
 import type { FXBase } from './fx/FXBase';
@@ -152,6 +156,7 @@ export interface BrowserInputCaptureErrorDiagnostic {
 
 const CLOSED_AUDIO_CONTEXT_ERROR = 'Browser AudioContext is permanently closed. Existing loops remain in memory; export them from Memory before reloading because reloading without an exported project loses unsaved loops.';
 const MINIMUM_EXACT_CAPTURE_PREROLL_FRAMES = 8_192;
+const BROWSER_WASM_LOOP_CAPACITY_SECONDS = 300;
 
 export type BrowserStepSlicerControl = 'step_count' | 'rate_beats' | 'pan_depth_percent' | 'filter_hz';
 export interface BrowserMidiInputTarget {
@@ -187,6 +192,12 @@ export interface BrowserTrackTransportStatus {
 }
 
 export class BrowserAudioEngine implements IAudioEngine {
+    private readonly wantsWasmTransport = usesBrowserWasmEngine('transport');
+    private wasmRack: BrowserWasmRack | null = null;
+    private wasmMixers: {
+        tracks: AudioWorkletNode; buses: AudioWorkletNode; master: AudioWorkletNode;
+        mainGain: AudioParam; monitorGain: AudioParam; outputGain: AudioParam;
+    } | null = null;
     public context: AudioContext;
     /** Transparent master-bus worklet that reports the actual browser quantum. */
     public workletNode: AudioWorkletNode | null = null;
@@ -269,6 +280,7 @@ export class BrowserAudioEngine implements IAudioEngine {
         this.emitStatus();
     };
     private readonly transportBpmChangeListener = () => this.handleTransportBpmChange();
+    private readonly wasmMasterPhaseChangeListener = () => this.wasmRack?.invalidateGrid();
     private transportBpmChangeSubscribed = false;
 
     // FX Chains & Mixing
@@ -280,7 +292,12 @@ export class BrowserAudioEngine implements IAudioEngine {
     public getBrowserAutoRecSettings(): Readonly<BrowserAutoRecSettings> { return { ...this.browserAutoRecSettings }; }
     public setBrowserAutoRecSettings(settings: BrowserAutoRecSettings): void {
         assertBrowserAutoRecSettings(settings);
-        for (const track of this.tracks) if (track.autoRecArmed) track.triggerStop();
+        for (const track of this.tracks) {
+            if (track.autoRecArmed) void Promise.resolve(track.triggerStop()).catch(error => {
+                this.lastError = error instanceof Error ? error.message : String(error);
+                this.emitStatus();
+            });
+        }
         this.browserAutoRecSettings = { ...settings };
     }
     private browserBounceSettings: BrowserBounceSettings = normalizeBrowserBounceSettings();
@@ -312,7 +329,11 @@ export class BrowserAudioEngine implements IAudioEngine {
         return this.rhythmEngine.onMeasurePhaseChange(listener);
     }
     public isBrowserRhythmPhaseEpochCurrent(epoch: number): boolean {
-        return Number.isSafeInteger(epoch) && epoch > 0 && Atomics.load(this.rhythmPhaseEpochView, 0) === epoch;
+        if (!Number.isSafeInteger(epoch) || epoch <= 0) return false;
+        const phase = this.rhythmPhaseEpochView;
+        const ticket = this.wantsWasmTransport ? Atomics.load(phase, 4) : 0;
+        return Atomics.load(phase, 0) === epoch
+            && (!this.wantsWasmTransport || (ticket > 0 && Atomics.load(phase, 5) === ticket));
     }
     public getBrowserRhythmPhaseInvalidation(): { reasonCode: number; frame: number } {
         const reasonCode = Atomics.load(this.rhythmPhaseEpochView, 1);
@@ -329,17 +350,89 @@ export class BrowserAudioEngine implements IAudioEngine {
         if (this.tracks.some(track => track.state === 'RECORDING' || track.state === 'REC_FINISHING' || track.state === 'REC_STANDBY')) throw new Error('Finish or cancel recording before changing record/play settings');
         this.recordPlaySettings = { recAction: patch.recAction ?? this.recordPlaySettings.recAction, quantize: patch.quantize ?? this.recordPlaySettings.quantize };
     }
+    // Lazily tap the actual buses. These analysers have no destination and are
+    // never inserted in series with recording, monitoring or playback.
+    private readonly mixerTaps = new Map<string, {
+        sources: AudioNode[]; split: ChannelSplitterNode; left: AnalyserNode; right: AnalyserNode; samples: Float32Array<ArrayBuffer>;
+    }>();
+
+    private releaseMixerTap(channel: string): void {
+        const tap = this.mixerTaps.get(channel);
+        if (!tap) return;
+        for (const source of tap.sources) {
+            try { source.disconnect(tap.split); } catch { /* route already detached */ }
+        }
+        tap.split.disconnect();
+        this.mixerTaps.delete(channel);
+    }
+
+    public getMixerSignal(channel: string): MixerSignal {
+        if (this.context.state !== 'running') return {};
+        const streamTrack = this.currentMediaStream?.getAudioTracks()[0];
+        const sources: AudioNode[] = [];
+        let gain = 1;
+        let input: MixerSignal = {};
+        if (channel === 'INPUT') {
+            if (!streamTrack || streamTrack.readyState !== 'live' || !this.currentInputStream) {
+                this.releaseMixerTap(channel);
+                return {};
+            }
+            input = { source: streamTrack.id, inputLabel: inputStrip(streamTrack.label),
+                muted: !streamTrack.enabled || streamTrack.muted, canMute: !streamTrack.muted };
+            sources.push(this.currentInputStream);
+        } else if (channel === 'RHYTHM') sources.push(this.rhythmEngine.outputNode);
+        else if (channel === 'MASTER') sources.push(this.masterGainNode);
+        else if (channel === 'MAIN') {
+            sources.push(this.mainGainNode);
+            if (this.wasmMixers) {
+                sources.push(this.rhythmEngine.outputNode);
+                gain = this.mainMixGain.value;
+            }
+        } else if (channel === 'LOOP') sources.push(this.sharedTrackFxJoinNode);
+        else return {};
+        let tap = this.mixerTaps.get(channel);
+        if (!tap || tap.sources.length !== sources.length || sources.some((node, i) => node !== tap?.sources[i])) {
+            this.releaseMixerTap(channel);
+            const split = this.context.createChannelSplitter(2);
+            const left = this.context.createAnalyser(), right = this.context.createAnalyser();
+            left.fftSize = right.fftSize = 4096;
+            split.connect(left, 0); split.connect(right, 1);
+            for (const source of sources) source.connect(split);
+            tap = { sources, split, left, right, samples: new Float32Array(left.fftSize) };
+            this.mixerTaps.set(channel, tap);
+        }
+        const { samples } = tap;
+        const peak = (node: AnalyserNode) => {
+            node.getFloatTimeDomainData(samples);
+            let value = 0;
+            for (let i = 0; i < samples.length; i++) value = Math.max(value, Math.abs(samples[i]!));
+            return value * gain;
+        };
+        return { ...input, ...meterSignal([peak(tap.left), peak(tap.right)],
+            channel === 'INPUT' && streamTrack?.getSettings().channelCount === 1) };
+    }
+
+    public setMixerInputMute(muted: boolean): void {
+        const tracks = this.currentMediaStream?.getAudioTracks();
+        if (!tracks?.length || tracks.some(t => t.readyState !== 'live' || t.muted))
+            throw new Error('Selected audio input is unavailable.');
+        for (const track of tracks) track.enabled = !muted;
+    }
+
     public getMixerState(): MixerState {
-        return mixerState([Math.round(this.mainGainNode.gain.value * 100), Math.round(this.masterGainNode.gain.value * 100), ...this.tracks.map(track => track.track.playLevel)]);
+        return mixerState([Math.round(this.mainMixGain.value * 100), Math.round(this.masterOutputGain.value * 100), ...this.tracks.map(track => track.track.playLevel)]);
     }
     public setMixerLevel(channel: MixerChannel, percent: number): void {
         assertMixerLevel(percent);
         const index = mixerChannelIndex(channel);
-        if (index < 2) (index === 0 ? this.mainGainNode : this.masterGainNode).gain.setValueAtTime(percent / 100, this.context.currentTime);
+        if (index < 2) (index === 0 ? this.mainMixGain : this.masterOutputGain).setValueAtTime(percent / 100, this.context.currentTime);
         else { const track = this.tracks[index - 2]!; track.track.playLevel = percent; track.updateSettings(); }
     }
     public mainGainNode: GainNode;
     public masterGainNode: GainNode;
+    public get masterOutputGain(): AudioParam { return this.wasmMixers?.outputGain ?? this.masterGainNode.gain; }
+    private get mainMixGain(): AudioParam { return this.wasmMixers?.mainGain ?? this.mainGainNode.gain; }
+    private get monitorMixGain(): AudioParam { return this.wasmMixers?.monitorGain ?? this.monitorGainNode!.gain; }
     private performanceRecorder: BrowserPerformanceRecorder | null = null;
 
     private getPerformanceRecorder(): BrowserPerformanceRecorder {
@@ -406,6 +499,7 @@ export class BrowserAudioEngine implements IAudioEngine {
     private fxWorkletModuleReady: Promise<void> | null = null;
     private fxWorkletGeneration = 0;
     private outputDspAlgorithmValue: BrowserFxAlgorithm | null = null;
+    private outputDspWasmEffectId: string | undefined;
     private outputDspParametersValue: BrowserFxParameters = {};
     private outputDspEnabledValue = false;
     private recoveryAdoptionState: 'new' | 'prepared' | 'claimed' | 'adopted' = 'new';
@@ -419,14 +513,18 @@ export class BrowserAudioEngine implements IAudioEngine {
     /** Explicit one-track source-transport overrides; they never enter shared A–D processing. */
     private trackLoopTransportOverrides = new Map<number, NativeLoopTransportConfig>();
     private handleTransportBpmChange(): void {
-        const bpm = Transport.getInstance().bpm;
+        const transport = Transport.getInstance();
+        this.syncFxClock(transport.bpm, transport.quarterNotesPerMeasure);
+        for (const track of this.tracks ?? []) track.refreshLoopTransportTempo();
+    }
+
+    private syncFxClock(bpm: number, quarterNotesPerMeasure: number): void {
         const legacyTempo = new Set(['beat-repeat', 'beat-scatter', 'roll', 'beat-shift', 'pattern-slicer', 'step-slicer', 'isolator', 'reverse-delay', 'reverse-reverb', 'osc-bot', 'warp']);
         for (const fx of [...this.trackFxInstances, ...this.inputFxInstances]) {
             if (fx instanceof BrowserWorkletFX && (legacyTempo.has(fx.algorithm) || BROWSER_OFFICIAL_STREAM_KEYS[fx.algorithm])) fx.setParam('bpm', bpm);
-            if (fx instanceof BrowserWorkletFX && BROWSER_OFFICIAL_STREAM_KEYS[fx.algorithm]) fx.setParam('quarterNotesPerMeasure', Transport.getInstance().quarterNotesPerMeasure);
-            if (fx instanceof BrowserAutoRiffFX) { fx.setParam('bpm', bpm); fx.setParam('quarterNotesPerMeasure', Transport.getInstance().quarterNotesPerMeasure); }
+            if (fx instanceof BrowserWorkletFX && BROWSER_OFFICIAL_STREAM_KEYS[fx.algorithm]) fx.setParam('quarterNotesPerMeasure', quarterNotesPerMeasure);
+            if (fx instanceof BrowserAutoRiffFX) { fx.setParam('bpm', bpm); fx.setParam('quarterNotesPerMeasure', quarterNotesPerMeasure); }
         }
-        for (const track of this.tracks ?? []) track.refreshLoopTransportTempo();
         for (const bank of this.perTrackFxChains ?? []) bank.setBpm(bpm);
     }
 
@@ -462,7 +560,7 @@ export class BrowserAudioEngine implements IAudioEngine {
         // Codes: 1 main configure, 2 main stop, 3 main invalidation, 4 processor error,
         // 5 worklet configure, 6 worklet stop, 7 timeline rewind, 8 timeline recovery,
         // 9 phase origin was missed.
-        this.rhythmPhaseEpochBuffer = new SharedArrayBuffer(Int32Array.BYTES_PER_ELEMENT * 4);
+        this.rhythmPhaseEpochBuffer = new SharedArrayBuffer(Int32Array.BYTES_PER_ELEMENT * (this.wantsWasmTransport ? 6 : 4));
         this.rhythmPhaseEpochView = new Int32Array(this.rhythmPhaseEpochBuffer);
 
         // Create monitor gain node (for software monitoring)
@@ -497,7 +595,8 @@ export class BrowserAudioEngine implements IAudioEngine {
         const trackTransport = options.trackTransport ?? Transport.getInstance();
 
         // Initialize Rhythm Engine
-        this.rhythmEngine = new RhythmEngine(this.context, () => this.emitStatus(), this.rhythmPhaseEpochBuffer, trackTransport);
+        this.rhythmEngine = new RhythmEngine(this.context, () => this.emitStatus(), this.rhythmPhaseEpochBuffer,
+            trackTransport, this.wantsWasmTransport);
         this.rhythmEngine.connect(this.mainGainNode);
 
         // Initialize 5 tracks
@@ -529,13 +628,17 @@ export class BrowserAudioEngine implements IAudioEngine {
         // publish a partially wired replacement when the required router
         // cannot be prepared; let the caller surface the failure and retain
         // the closed source engine for export/retry.
-        await this.ensureTrackFxApplyRouter();
         if (snapshot.pcmHistoryBudget.limitBytes < 0 || !Number.isSafeInteger(snapshot.pcmHistoryBudget.limitBytes)
             || this.tracks.some((track) => track.historyBudgetBytes !== snapshot.pcmHistoryBudget.limitBytes)) {
             throw new Error('Candidate Browser engine did not receive the saved shared PCM history budget.');
         }
-        const pcm = TrackAudio.restoreRecoverySnapshotsAtomically(this.tracks, snapshot.tracks);
-        if (!pcm.ok) throw new Error(pcm.reason || 'Candidate Browser engine could not restore all five PCM/history snapshots.');
+        if (snapshot.wasm) {
+            await this.restoreClosedWasmRack(snapshot, snapshot.wasm);
+        } else {
+            const pcm = TrackAudio.restoreRecoverySnapshotsAtomically(this.tracks, snapshot.tracks);
+            if (!pcm.ok) throw new Error(pcm.reason || 'Candidate Browser engine could not restore all five PCM/history snapshots.');
+        }
+        await this.ensureTrackFxApplyRouter();
 
         const rhythmApplied = this.rhythmEngine.setSettings({
             patternIndex: snapshot.rhythm.patternIndex,
@@ -612,7 +715,7 @@ export class BrowserAudioEngine implements IAudioEngine {
             if (!configured) throw new Error('Candidate Browser output DSP could not be created.');
         }
 
-        for (const [index, saved] of snapshot.tracks.entries()) {
+        for (const [index, saved] of (snapshot.wasm ? [] : snapshot.tracks).entries()) {
             const track = this.tracks[index]!;
             if (saved.pitch.mode === 'LIVE_MONO') {
                 await track.setLiveMonoPitchEnabled(true, {
@@ -631,21 +734,79 @@ export class BrowserAudioEngine implements IAudioEngine {
         this.restoreDisconnectedMidiTarget(snapshot.midi.target);
         this.trackMixNode.gain.setValueAtTime(snapshot.trackMixGainValue, this.context.currentTime);
         this.dryTrackMixGainNode.gain.setValueAtTime(snapshot.trackMixGainValue, this.context.currentTime);
-        this.mainGainNode.gain.value = snapshot.mainGainValue;
-        this.mainGainNode.gain.setValueAtTime(snapshot.mainGainValue, this.context.currentTime);
+        this.mainMixGain.value = snapshot.mainGainValue;
+        this.mainMixGain.setValueAtTime(snapshot.mainGainValue, this.context.currentTime);
         // AudioParam.value can continue reporting the intrinsic default while
         // a suspended context has a scheduled value at currentTime. Set the
         // immediate value too so the zero-gain invariant is observable and
         // remains in force if the context resumes before later setup.
-        this.monitorGainNode!.gain.value = 0;
-        this.monitorGainNode!.gain.setValueAtTime(0, this.context.currentTime);
-        this.masterGainNode.gain.value = 0;
-        this.masterGainNode.gain.setValueAtTime(0, this.context.currentTime);
+        this.monitorMixGain.value = 0;
+        this.monitorMixGain.setValueAtTime(0, this.context.currentTime);
+        this.masterOutputGain.value = 0;
+        this.masterOutputGain.setValueAtTime(0, this.context.currentTime);
         this.monitoringEnabled = false;
         if (this.context.state !== 'suspended') throw new Error('Candidate Browser AudioContext left the suspended state while restoring its graph.');
     }
 
-    private async waitForRecoveryFxReady(snapshot: BrowserRecoverySnapshot): Promise<void> {
+    private async restoreClosedWasmRack(snapshot: BrowserRecoverySnapshot, source: NonNullable<BrowserRecoverySnapshot['wasm']>): Promise<void> {
+        if (!this.wantsWasmTransport || this.wasmRack) throw new Error('The recovery context must use the C++ loop rack.');
+        snapshot.tracks.forEach((saved, index) => this.tracks[index]!.prepareMemorySettings(saved).commit());
+        source.trackFxApply.forEach((enabled, index) => {
+            this.trackFxApplyRequested[index] = enabled;
+            this.trackFxApplyApplied[index] = enabled;
+        });
+        this.recordPlaySettings = { ...source.recordPlay };
+        this.browserAutoRecSettings = { ...source.autoRec };
+        this.browserBounceSettings = normalizeBrowserBounceSettings(source.bounce);
+        this.masterOutputGain.value = 0;
+        await this.installWasmMixers();
+        const rack = await BrowserWasmRack.create(this.context, BROWSER_WASM_LOOP_CAPACITY_SECONDS, true, true,
+            this.rhythmPhaseEpochBuffer, {
+                tracks: source.tracks,
+                controls: snapshot.tracks.map((track, index) => ({
+                    oneShot: track.settings.oneShot === 'ON',
+                    reverse: track.isReverse,
+                    dubMode: ['OVERDUB', 'REPLACE1', 'REPLACE2'].indexOf(track.settings.dubMode),
+                    applyFx: source.trackFxApply[index]!,
+                    source: wasmSourceSettings(track.sourceTransport, snapshot.transport.bpm),
+                })),
+            });
+        try {
+            let expectedHistoryBytes = 0;
+            const confirmed = source.tracks.map(({ state: saved }, index) => {
+                const actual = rack.getTrack(index);
+                expectedHistoryBytes += saved.historyBytes + saved.markBytes;
+                if (!actual || actual.frames !== saved.frames || actual.state !== (saved.frames ? 2 : 0) ||
+                    actual.historyBytes !== saved.historyBytes || actual.markBytes !== saved.markBytes ||
+                    actual.canUndo !== saved.canUndo || actual.canRedo !== saved.canRedo ||
+                    actual.hasMark !== saved.hasMark || actual.markGeneration !== saved.markGeneration ||
+                    actual.committedOverdub !== saved.committedOverdub || actual.pitch.mode !== saved.pitch.mode ||
+                    actual.sourceMode !== saved.sourceMode ||
+                    actual.pitch.mode !== 0 && actual.pitch.semitones !== saved.pitch.semitones) {
+                    throw new Error(`The C++ recovery rack did not confirm track ${index + 1}.`);
+                }
+                return actual;
+            });
+            if (expectedHistoryBytes !== snapshot.pcmHistoryBudget.retainedBytes ||
+                confirmed.some(track => track.totalHistoryBytes !== expectedHistoryBytes) ||
+                this.context.state !== 'suspended') {
+                throw new Error('The C++ recovery rack did not confirm the stopped project and its history budget.');
+            }
+            this.inputFxChain.output.connect(rack.node, 0, 1);
+            this.tracks.forEach((track, index) => {
+                rack.node.connect(track.playbackSourceOutput, index, 0);
+                track.adoptRecoveredWasmTrack(rack, confirmed[index]!, snapshot.tracks[index]!);
+            });
+            this.wasmRack = rack;
+            this.observeWasmRack(rack);
+        } catch (error) {
+            disconnectAudioNodeIfConnected(this.inputFxChain.output, rack.node);
+            rack.dispose();
+            throw error;
+        }
+    }
+
+    private async waitForRecoveryFxReady(snapshot: BrowserRecoverySnapshot, restoredTransportOwnsClock = false): Promise<void> {
         const deadline = Date.now() + 12_000;
         while (true) {
             const privateStatuses = this.getTrackFxStatus();
@@ -662,15 +823,25 @@ export class BrowserAudioEngine implements IAudioEngine {
             if (Date.now() >= deadline) throw new Error('Candidate Browser FX readiness timed out; old PCM remains available.');
             await new Promise<void>((resolve) => setTimeout(resolve, 10));
         }
-        const privateActual = this.perTrackFxChains.map((bank) => bank.getRecoverySnapshot());
-        if (JSON.stringify(privateActual) !== JSON.stringify(snapshot.fx.privateTracks)) {
+        const comparable = (slots: readonly BrowserRecoveryFxSlot[]) => restoredTransportOwnsClock ? slots.map(slot => {
+            // Older Memory files omit the default meter or include the clock
+            // of the project they were converted from. Transport owns both.
+            const { bpm, quarterNotesPerMeasure, ...parameters } = slot.parameters;
+            return { ...slot, parameters };
+        }) : slots;
+        const privateActual = this.perTrackFxChains.map(bank => comparable(bank.getRecoverySnapshot()));
+        if (rc505MemoryContentKey(privateActual) !== rc505MemoryContentKey(snapshot.fx.privateTracks.map(comparable))) {
             throw new Error('Candidate Browser per-track FX parameters differ from the saved acknowledged configuration.');
         }
         for (const location of ['input', 'track'] as const) {
-            const actual = this.getSharedFxRecoverySnapshot(location);
-            const expected = location === 'input' ? snapshot.fx.input : snapshot.fx.sharedTrack;
-            if (JSON.stringify(actual) !== JSON.stringify(expected)) {
-                throw new Error(`Candidate Browser ${location} FX differ from the saved acknowledged configuration.`);
+            const actual = comparable(this.getSharedFxRecoverySnapshot(location));
+            const expected = comparable(location === 'input' ? snapshot.fx.input : snapshot.fx.sharedTrack);
+            if (rc505MemoryContentKey(actual) !== rc505MemoryContentKey(expected)) {
+                const index = actual.findIndex((slot, i) => rc505MemoryContentKey(slot) !== rc505MemoryContentKey(expected[i]));
+                const observed = actual[index], saved = expected[index];
+                const fields = observed && saved ? (Object.keys(observed) as (keyof BrowserRecoveryFxSlot)[])
+                    .filter(key => rc505MemoryContentKey(observed[key]) !== rc505MemoryContentKey(saved[key])) : [];
+                throw new Error(`Candidate Browser ${location} FX differ from the saved acknowledged configuration${observed ? ` at ${observed.slot} (${fields.join(', ')})` : ''}.`);
             }
         }
     }
@@ -712,6 +883,7 @@ export class BrowserAudioEngine implements IAudioEngine {
         if (this.transportBpmChangeSubscribed) return;
         Transport.getInstance().on('bpm-change', this.transportBpmChangeListener);
         Transport.getInstance().on('time-signature-change', this.transportBpmChangeListener);
+        Transport.getInstance().on('master-phase-change', this.wasmMasterPhaseChangeListener);
         this.transportBpmChangeSubscribed = true;
     }
 
@@ -719,6 +891,7 @@ export class BrowserAudioEngine implements IAudioEngine {
         if (!this.transportBpmChangeSubscribed) return;
         Transport.getInstance().off('bpm-change', this.transportBpmChangeListener);
         Transport.getInstance().off('time-signature-change', this.transportBpmChangeListener);
+        Transport.getInstance().off('master-phase-change', this.wasmMasterPhaseChangeListener);
         this.transportBpmChangeSubscribed = false;
     }
 
@@ -733,6 +906,7 @@ export class BrowserAudioEngine implements IAudioEngine {
         this.context.removeEventListener?.('statechange', this.handleAudioContextStateChange);
         this.midiInput.disconnect();
         for (const track of this.tracks) track.dispose();
+        for (const key of this.mixerTaps.keys()) this.releaseMixerTap(key);
         this.rhythmEngine.dispose();
         for (const bank of this.perTrackFxChains) bank.dispose();
         for (const effect of this.inputFxInstances) effect?.dispose?.();
@@ -752,6 +926,12 @@ export class BrowserAudioEngine implements IAudioEngine {
             try { this.trackFxRouterNode.disconnect(); } catch { /* old context is closed */ }
             try { this.trackFxRouterNode.port.close(); } catch { /* already closed */ }
             this.trackFxRouterNode = null;
+        }
+        if (this.wasmMixers) {
+            for (const node of [this.wasmMixers.tracks, this.wasmMixers.buses, this.wasmMixers.master]) {
+                try { disposeBrowserWasmMixer(node); } catch { /* old context is closed */ }
+            }
+            this.wasmMixers = null;
         }
         try { this.monitorGainNode?.disconnect(); } catch { /* old context is closed */ }
         try { this.trackMixNode.disconnect(); } catch { /* old context is closed */ }
@@ -798,6 +978,19 @@ export class BrowserAudioEngine implements IAudioEngine {
                 || snapshot.pcmHistoryBudget.retainedBytes !== current.pcmHistoryBudget.retainedBytes
                 || snapshot.pcmHistoryBudget.limitBytes !== current.pcmHistoryBudget.limitBytes
                 || snapshot.tracks.length !== current.tracks.length) return false;
+            if (!!snapshot.wasm !== !!current.wasm) return false;
+            if (snapshot.wasm && current.wasm) {
+                const { tracks: saved, ...savedSettings } = snapshot.wasm;
+                const { tracks: actual, ...actualSettings } = current.wasm;
+                if (JSON.stringify(savedSettings) !== JSON.stringify(actualSettings) || saved.some((track, index) => {
+                    const next = actual[index];
+                    if (!next || track.historyFlags !== next.historyFlags || track.undoFirstFrame !== next.undoFirstFrame ||
+                        track.undoCapacityFrames !== next.undoCapacityFrames || track.markGeneration !== next.markGeneration ||
+                        track.state.revision !== next.state.revision) return true;
+                    return (['pcm', 'undoPcm', 'markPcm'] as const).some(key => track[key].buffer !== next[key].buffer ||
+                        track[key].byteOffset !== next[key].byteOffset || track[key].length !== next[key].length);
+                })) return false;
+            }
             return snapshot.tracks.every((saved, index) => {
                 const now = current.tracks[index];
                 if (!now || saved.buffer !== now.buffer || saved.history.buffer !== now.history.buffer
@@ -836,7 +1029,7 @@ export class BrowserAudioEngine implements IAudioEngine {
             const currentMark = current.mark ?? { buffer: null, committedOverdub: false, retainedBytes: 0 };
             return current.buffer !== saved.buffer || current.history.buffer !== saved.history.buffer
                 || (currentMark.buffer ?? null) !== (savedMark.buffer ?? null)
-                || current.state !== (saved.buffer ? TrackState.STOPPED : TrackState.EMPTY)
+                || current.state !== (saved.buffer || snapshot.wasm?.tracks[index]?.pcm.length ? TrackState.STOPPED : TrackState.EMPTY)
                 || current.isReverse !== saved.isReverse
                 || JSON.stringify(current.settings) !== JSON.stringify(saved.settings)
                 || JSON.stringify(current.pitch) !== JSON.stringify(saved.pitch)
@@ -865,17 +1058,18 @@ export class BrowserAudioEngine implements IAudioEngine {
                 ? { path: this.selectedHrmAutoMidiTarget.path, slot: this.selectedHrmAutoMidiTarget.slot,
                     effectId: 'hrm_auto_m', trackId: null }
                 : null;
-        if (JSON.stringify(this.rhythmEngine.getRecoverySnapshot()) !== JSON.stringify(snapshot.rhythm)
-            || JSON.stringify(candidatePrivateFx) !== JSON.stringify(snapshot.fx.privateTracks)
-            || JSON.stringify(this.getSharedFxRecoverySnapshot('input')) !== JSON.stringify(snapshot.fx.input)
-            || JSON.stringify(this.getSharedFxRecoverySnapshot('track')) !== JSON.stringify(snapshot.fx.sharedTrack)
-            || JSON.stringify(candidateSourceOverrides) !== JSON.stringify(snapshot.fx.sourceOverrides)
-            || this.outputDspAlgorithmValue !== snapshot.fx.outputDsp.algorithm
-            || JSON.stringify(this.outputDspParametersValue) !== JSON.stringify(snapshot.fx.outputDsp.parameters)
-            || this.outputDspEnabledValue !== snapshot.fx.outputDsp.enabled
-            || JSON.stringify(candidateMidiTarget) !== JSON.stringify(snapshot.midi.target)) {
-            throw new Error('Recovery engine FX, rhythm, MIDI target, or source-reader settings do not match the prepared snapshot.');
-        }
+        const mismatched = [
+            ['Rhythm', this.rhythmEngine.getRecoverySnapshot(), snapshot.rhythm],
+            ['per-track FX', candidatePrivateFx, snapshot.fx.privateTracks],
+            ['Input FX', this.getSharedFxRecoverySnapshot('input'), snapshot.fx.input],
+            ['Track FX', this.getSharedFxRecoverySnapshot('track'), snapshot.fx.sharedTrack],
+            ['source reader', candidateSourceOverrides, snapshot.fx.sourceOverrides],
+            ['output DSP', {
+                algorithm: this.outputDspAlgorithmValue, parameters: this.outputDspParametersValue, enabled: this.outputDspEnabledValue,
+            }, snapshot.fx.outputDsp],
+            ['MIDI target', candidateMidiTarget, snapshot.midi.target],
+        ].find(([, observed, saved]) => rc505MemoryContentKey(observed) !== rc505MemoryContentKey(saved));
+        if (mismatched) throw new Error(`Recovery engine ${mismatched[0]} does not match the prepared snapshot.`);
         if (this.rhythmEngine.isRunning || this.monitoringEnabled || this.currentMediaStream || this.currentInputStream
             || this.inputCaptureNode || this.midiInputState !== 'disconnected') {
             throw new Error('Recovery engine must remain stopped, muted, disconnected from input and MIDI, and free of capture nodes.');
@@ -885,12 +1079,12 @@ export class BrowserAudioEngine implements IAudioEngine {
         }
         // The context is suspended, so these zeroes cannot produce an audible
         // transition. Keep it muted until an explicit user-activation resume.
-        this.monitorGainNode!.gain.value = 0;
-        this.monitorGainNode!.gain.setValueAtTime(0, this.context.currentTime);
-        this.masterGainNode.gain.value = 0;
-        this.masterGainNode.gain.setValueAtTime(0, this.context.currentTime);
-        this.mainGainNode.gain.value = snapshot.mainGainValue;
-        this.mainGainNode.gain.setValueAtTime(snapshot.mainGainValue, this.context.currentTime);
+        this.monitorMixGain.value = 0;
+        this.monitorMixGain.setValueAtTime(0, this.context.currentTime);
+        this.masterOutputGain.value = 0;
+        this.masterOutputGain.setValueAtTime(0, this.context.currentTime);
+        this.mainMixGain.value = snapshot.mainGainValue;
+        this.mainMixGain.setValueAtTime(snapshot.mainGainValue, this.context.currentTime);
         this.trackMixNode.gain.setValueAtTime(snapshot.trackMixGainValue, this.context.currentTime);
         this.dryTrackMixGainNode.gain.setValueAtTime(snapshot.trackMixGainValue, this.context.currentTime);
         this.selectedInputDeviceId = snapshot.source.inputDevicePreference;
@@ -1013,6 +1207,22 @@ export class BrowserAudioEngine implements IAudioEngine {
     }
 
     private async initializeOutputRuntime(): Promise<void> {
+        if (this.wantsWasmTransport && !this.wasmMixers) await this.installWasmMixers();
+        if (this.wantsWasmTransport && !this.wasmRack) {
+            const rack = await BrowserWasmRack.create(this.context, BROWSER_WASM_LOOP_CAPACITY_SECONDS, true, false, this.rhythmPhaseEpochBuffer);
+            try {
+                this.inputFxChain.output.connect(rack.node, 0, 1);
+                this.currentInputStream?.connect(rack.node, 0, 0);
+                for (const track of this.tracks) track.attachWasmTransport(rack);
+                this.wasmRack = rack;
+                this.observeWasmRack(rack);
+            } catch (error) {
+                disconnectAudioNodeIfConnected(this.inputFxChain.output, rack.node);
+                if (this.currentInputStream) disconnectAudioNodeIfConnected(this.currentInputStream, rack.node);
+                rack.dispose();
+                throw error;
+            }
+        }
         // These modules do not depend on one another. Loading them in series
         // made first activation pay every fetch/compile delay in turn (and
         // could spend up to 75s in their independent 15s deadlines). Start
@@ -1073,6 +1283,66 @@ export class BrowserAudioEngine implements IAudioEngine {
         }
     }
 
+    private async installWasmMixers(): Promise<void> {
+        const { tracks, buses, master } = await createBrowserWasmMixers(this.context);
+        const monitor = this.monitorGainNode!;
+        const rhythm = this.rhythmEngine.outputNode;
+        const program = this.mainGainNode;
+        const output = this.masterGainNode;
+        const mainGain = master.parameters.get('main');
+        const monitorGain = master.parameters.get('monitor');
+        const outputGain = master.parameters.get('output');
+        try {
+            if (!mainGain || !monitorGain || !outputGain) throw new Error('The Browser WASM master mixer controls are unavailable.');
+            mainGain.value = program.gain.value;
+            monitorGain.value = monitor.gain.value;
+            outputGain.value = output.gain.value;
+            for (const track of this.tracks) track.installWasmFader(tracks);
+            buses.connect(this.sharedTrackFxInputBus, 0, 0);
+            buses.connect(this.dryTrackFxMixBus, 1, 0);
+            program.connect(master, 0, 0);
+            rhythm.connect(master, 0, 1);
+            monitor.connect(master, 0, 2);
+            master.connect(output);
+            program.disconnect(output);
+            rhythm.disconnect(program);
+            monitor.disconnect(output);
+            for (const lane of [program, monitor, output]) {
+                lane.gain.cancelScheduledValues(this.context.currentTime);
+                lane.gain.value = 1;
+            }
+            monitorGain.setTargetAtTime(this.monitoringEnabled ? 1 : 0, this.context.currentTime, 0.01);
+            this.wasmMixers = { tracks, buses, master, mainGain, monitorGain, outputGain };
+        } catch (error) {
+            for (const track of this.tracks) track.removeWasmFader();
+            disconnectAudioNodeIfConnected(program, master);
+            disconnectAudioNodeIfConnected(rhythm, master);
+            disconnectAudioNodeIfConnected(monitor, master);
+            program.connect(output);
+            rhythm.connect(program);
+            monitor.connect(output);
+            for (const node of [tracks, buses, master]) disposeBrowserWasmMixer(node);
+            throw error;
+        }
+        tracks.onprocessorerror = buses.onprocessorerror = master.onprocessorerror = () => {
+            this.lastError = 'The Browser WASM mixer stopped unexpectedly.';
+            this.emitStatus();
+        };
+    }
+
+    private connectTrackFxRouterOutputs(router: AudioWorkletNode): void {
+        const buses = this.wasmMixers?.buses;
+        for (let track = 0; track < this.tracks.length; track++) {
+            if (buses) {
+                router.connect(buses, track * 2, track * 2);
+                router.connect(buses, track * 2 + 1, track * 2 + 1);
+            } else {
+                router.connect(this.sharedTrackFxInputBus, track * 2, 0);
+                router.connect(this.dryTrackFxMixBus, track * 2 + 1, 0);
+            }
+        }
+    }
+
     private async ensureTrackFxApplyRouter(): Promise<void> {
         if (this.trackFxRouterNode) return;
         if (typeof AudioWorkletNode === 'undefined') throw new Error('AudioWorkletNode is unavailable for per-track shared Track FX routing.');
@@ -1087,8 +1357,9 @@ export class BrowserAudioEngine implements IAudioEngine {
             processorOptions: { trackCount: 5, initialTrackFxApply: this.trackFxApplyApplied.slice() },
         });
         try {
+            this.connectTrackFxRouterOutputs(node);
             for (const track of this.tracks) {
-                track.installSharedTrackFxRouter(node, this.sharedTrackFxInputBus, this.dryTrackFxMixBus);
+                track.installSharedTrackFxRouter(node);
             }
         } catch (error) {
             try { node.disconnect(); } catch { /* unpublished router */ }
@@ -1171,67 +1442,25 @@ export class BrowserAudioEngine implements IAudioEngine {
         if (!this.context.audioWorklet || typeof AudioWorkletNode === 'undefined') return false;
 
         const generation = ++this.fxWorkletGeneration;
-        await this.ensureFxWorkletModule();
-        if (generation !== this.fxWorkletGeneration) return false;
-
-        const node = new AudioWorkletNode(this.context, 'rc505-fx-processor', {
-            numberOfInputs: 1,
-            numberOfOutputs: 1,
-            outputChannelCount: [2],
-            channelCount: 2,
-            channelCountMode: 'explicit',
-            processorOptions: {
-                algorithm,
-                sampleRate: this.context.sampleRate,
-                parameters,
-                bypassed: !enabled,
-            },
-        });
-
-        // Keep the old route intact until the actual processor confirms it has
-        // accepted the requested configuration. The temporary sink is muted;
-        // this also lets recovery validate output DSP while its context stays
-        // suspended, without publishing an unready stage to the master path.
-        let readinessSink: GainNode | null = null;
-        try {
-            readinessSink = this.context.createGain();
-            readinessSink.gain.value = 0;
-            readinessSink.connect(this.context.destination);
-            node.connect(readinessSink);
-            await this.waitForOutputDspReady(node, algorithm, parameters);
-        } catch (error) {
-            try { node.disconnect(); } catch { /* unpublished node */ }
-            try { readinessSink?.disconnect(); } catch { /* unpublished sink */ }
-            throw error;
-        }
-
-        // If another request won while the module/processor was becoming
-        // ready, discard this node before it can alter the live signal route.
+        const { node, effectId } = await this.prepareOutputDspStage(algorithm, parameters, enabled);
         if (generation !== this.fxWorkletGeneration) {
-            try { if (readinessSink) node.disconnect(readinessSink); } catch { /* unpublished node */ }
-            try { node.disconnect(); } catch { /* unpublished node */ }
-            try { readinessSink?.disconnect(); } catch { /* unpublished sink */ }
+            node.port.close?.();
             return false;
         }
 
-        // The global output DSP remains after TrackMix, as before the per-track
-        // wet/dry split was introduced.
         const output = this.sharedTrackFxJoinNode;
         const previous = this.outputDspFxNode;
-        try { if (readinessSink) node.disconnect(readinessSink); } catch { /* already detached */ }
-        try { readinessSink?.disconnect(); } catch { /* already detached */ }
         if (previous) {
             output.disconnect(previous);
             previous.disconnect();
+            previous.port.close?.();
         } else {
-            // The constructor's direct connection is retained until a DSP node
-            // is requested, so ordinary Browser audio is unchanged by default.
             output.disconnect(this.mainGainNode);
         }
-
         output.connect(node);
         node.connect(this.mainGainNode);
         this.outputDspFxNode = node;
+        this.outputDspWasmEffectId = effectId;
         this.outputDspAlgorithmValue = algorithm;
         this.outputDspParametersValue = { ...parameters };
         this.outputDspEnabledValue = enabled;
@@ -1241,6 +1470,47 @@ export class BrowserAudioEngine implements IAudioEngine {
             this.emitStatus();
         };
         return true;
+    }
+
+    private async prepareOutputDspStage(algorithm: BrowserFxAlgorithm, parameters: BrowserFxParameters, enabled: boolean): Promise<{
+        node: AudioWorkletNode; effectId: string | undefined;
+    }> {
+        const effectId = cppFxWorkletEffectId(algorithm);
+        const wasm = effectId ? await loadCppFxWorklet(this.context) : null;
+        if (!wasm) await this.ensureFxWorkletModule();
+
+        const wireParameters = effectId ? cppFxParameters(effectId, parameters) : parameters;
+        const node = new AudioWorkletNode(this.context, wasm ? 'rc505-cpp-wasm-fx' : 'rc505-fx-processor', {
+            numberOfInputs: 1,
+            numberOfOutputs: 1,
+            outputChannelCount: [2],
+            channelCount: 2,
+            channelCountMode: 'explicit',
+            processorOptions: {
+                algorithm,
+                sampleRate: this.context.sampleRate,
+                parameters: wireParameters,
+                bypassed: !enabled,
+                ...(wasm ? { module: wasm, effectId } : {}),
+            },
+        });
+
+        // The muted readiness edge keeps the new processor out of the live mix.
+        let readinessSink: GainNode | null = null;
+        try {
+            readinessSink = this.context.createGain();
+            readinessSink.gain.value = 0;
+            readinessSink.connect(this.context.destination);
+            node.connect(readinessSink);
+            await this.waitForOutputDspReady(node, algorithm, wireParameters);
+        } catch (error) {
+            node.port.close?.();
+            throw error;
+        } finally {
+            try { if (readinessSink) disconnectAudioNodeIfConnected(node, readinessSink); } catch { /* unpublished node */ }
+            try { readinessSink?.disconnect(); } catch { /* unpublished sink */ }
+        }
+        return { node, effectId };
     }
 
     private waitForOutputDspReady(
@@ -1305,7 +1575,8 @@ export class BrowserAudioEngine implements IAudioEngine {
     public configureOutputDspFx(parameters: BrowserFxParameters): void {
         if (!this.outputDspFxNode) return;
         this.outputDspParametersValue = { ...this.outputDspParametersValue, ...parameters };
-        this.outputDspFxNode?.port.postMessage({ type: 'configure', parameters });
+        const effectId = this.outputDspWasmEffectId;
+        this.outputDspFxNode.port.postMessage({ type: 'configure', parameters: effectId ? cppFxParameters(effectId, parameters) : parameters });
     }
 
     // ========================================
@@ -1544,8 +1815,8 @@ export class BrowserAudioEngine implements IAudioEngine {
             retainedBytes: this.tracks[0]!.historyTotalRetainedBytes,
             limitBytes: this.tracks[0]!.historyBudgetBytes,
         });
-        const outputGainValue = this.masterGainNode.gain.value;
-        const mainGainValue = this.mainGainNode.gain.value;
+        const outputGainValue = this.masterOutputGain.value;
+        const mainGainValue = this.mainMixGain.value;
         const trackMixGainValue = this.trackMixNode.gain.value;
         if (!Number.isFinite(this.context.sampleRate) || this.context.sampleRate <= 0
             || !Number.isFinite(outputGainValue) || !Number.isFinite(mainGainValue) || !Number.isFinite(trackMixGainValue)) {
@@ -1555,7 +1826,13 @@ export class BrowserAudioEngine implements IAudioEngine {
             || track.historyBudgetBytes !== historyBudget.limitBytes)) {
             throw new Error('Browser recovery snapshot was not captured because the five tracks do not share one consistent PCM history budget.');
         }
+        const projectRevisions = this.tracks.map(track => track.projectRevision);
         const tracks = Object.freeze(this.tracks.map((track) => track.getRecoverySnapshot()));
+        const wasmTracks = this.wasmRack?.captureClosedTracks();
+        const trackFxApply = wasmTracks ? this.getTrackFxApply() : null;
+        if (trackFxApply?.some(gate => gate.pending || gate.controlFaulted)) {
+            throw new Error('Recovery needs confirmed Track FX routing on all five tracks.');
+        }
         const trackFx = Object.freeze(this.perTrackFxChains.map((bank) => bank.getRecoverySnapshot()));
         const transportSnapshot = Object.freeze({
             bpm: transport.bpm,
@@ -1589,6 +1866,14 @@ export class BrowserAudioEngine implements IAudioEngine {
             transport: transportSnapshot,
             rhythm,
             tracks,
+            ...(wasmTracks && trackFxApply ? { wasm: Object.freeze({
+                tracks: wasmTracks,
+                allocatedLoopBytes: this.context.sampleRate * BROWSER_WASM_LOOP_CAPACITY_SECONDS * 5 * 8,
+                trackFxApply: Object.freeze(trackFxApply.map(gate => gate.applied)),
+                recordPlay: Object.freeze({ ...this.recordPlaySettings }),
+                autoRec: Object.freeze({ ...this.browserAutoRecSettings }),
+                bounce: Object.freeze(normalizeBrowserBounceSettings(this.browserBounceSettings)),
+            }) } : {}),
             pcmHistoryBudget: Object.freeze({
                 retainedBytes: historyBudget.retainedBytes,
                 limitBytes: historyBudget.limitBytes,
@@ -1620,7 +1905,7 @@ export class BrowserAudioEngine implements IAudioEngine {
         });
         if (transport.projectMutationRevision !== transportRevision
             || this.tracks.some((track, index) => track.historyBusy
-                || track.projectRevision !== tracks[index]!.projectPcmRevision
+                || track.projectRevision !== projectRevisions[index]
                 || track.state !== tracks[index]!.state)) {
             throw new Error('Browser recovery snapshot was canceled because audio or project transport changed during capture.');
         }
@@ -1988,7 +2273,12 @@ export class BrowserAudioEngine implements IAudioEngine {
                         this.emitStatus();
                     },
                     { ...(name === 'BEAT REPEAT' || name === 'BEAT SCATTER' || name === 'ROLL' || name === 'BEAT SHIFT' || name === 'ISOLATOR' || name === 'REVERSE DELAY' || name === 'REVERSE REVERB' || name === 'PATTERN SLICER' || name === 'STEP SLICER' || name === 'OSC BOT' || name === 'WARP' ? { bpm: Transport.getInstance().bpm } : name === 'OSC VOC (M)' ? { oscVocWaveform: 0, oscVocMidiChannel: 1, oscVocOctave: 0, oscVocBands: 16, mix: 0.7 } : name === 'VOCODER' ? { vocoderBands: 16, vocoderCarrier: 1, mix: 0.7 } : name === 'ELECTRIC' ? { electricCharacter: 0, electricPitchSnapPercent: 50, electricToneHz: 5000, mix: 0.7 } : {}), ...(BROWSER_OFFICIAL_STREAM_KEYS[BROWSER_WORKLET_FX_TYPES[name]] ? { bpm: Transport.getInstance().bpm, ...(Transport.getInstance().quarterNotesPerMeasure !== 4 ? { quarterNotesPerMeasure: Transport.getInstance().quarterNotesPerMeasure } : {}) } : {}) },
-                    { sourceAwareLoopTransport: name === 'BEAT SHIFT' || name === 'VINYL FLICK', legacyVocoderMixPercent: name === 'VOCODER', getVocoderCarrierSource: (trackId) => this.tracks?.[trackId - 1]?.playbackSourceOutput ?? null },
+                    {
+                        sourceAwareLoopTransport: name === 'BEAT SHIFT' || name === 'VINYL FLICK',
+                        sourceRackProcessesAudio: this.wantsWasmTransport,
+                        legacyVocoderMixPercent: name === 'VOCODER',
+                        getVocoderCarrierSource: (trackId) => this.tracks?.[trackId - 1]?.playbackSourceOutput ?? null,
+                    },
                 );
             }
             case 'TRANSPOSE': {
@@ -2238,6 +2528,12 @@ export class BrowserAudioEngine implements IAudioEngine {
         this.clearHrmAutoMidiTarget();
         const target = this.selectedTrackMidiTarget;
         if (target) this.getPerTrackFxChain(target.trackId)?.clearMidiNotes(target.slotIndex, this.nextMidiFrame());
+        if (this.midiRoutingMode === 'legacy-broadcast') {
+            const frame = this.nextMidiFrame();
+            for (const fx of [...this.inputFxInstances, ...this.trackFxInstances]) {
+                if (fx instanceof BrowserWorkletFX && fx.algorithm === 'osc-voc') fx.clearMidiNotes(frame);
+            }
+        }
         this.selectedTrackMidiTarget = null;
         this.midiRoutingMode = 'none';
     }
@@ -2494,7 +2790,7 @@ export class BrowserAudioEngine implements IAudioEngine {
 
         if (this.monitorGainNode) {
             // Smooth transition to prevent clicks
-            this.monitorGainNode.gain.setTargetAtTime(
+            this.monitorMixGain.setTargetAtTime(
                 enabled ? 1.0 : 0.0,
                 this.context.currentTime,
                 0.01
@@ -2651,7 +2947,7 @@ export class BrowserAudioEngine implements IAudioEngine {
             },
             rhythm: this.rhythmEngine.getRecoverySnapshot(),
             trackFxApply: this.getTrackFxApply().map((gate) => gate.applied),
-            outputGain: this.masterGainNode.gain.value, mainGain: this.mainGainNode.gain.value, trackMixGain: this.trackMixNode.gain.value,
+            outputGain: this.masterOutputGain.value, mainGain: this.mainMixGain.value, trackMixGain: this.trackMixNode.gain.value,
             recordPlay: { ...this.recordPlaySettings },
             autoRec: { ...this.browserAutoRecSettings },
             bounce: this.getBrowserBounceSettings() as BrowserBounceSettings,
@@ -2751,7 +3047,7 @@ export class BrowserAudioEngine implements IAudioEngine {
             const nextRouter = router, nextCapture = capture;
             const trackEdges = this.tracks.map((track) => track.prepareMemoryTrackFxRouter(oldRouter, nextRouter));
             // Preconnect silent selector outputs: no track feeds the candidate until the fence.
-            for (let index = 0; index < 5; index++) { nextRouter.connect(this.sharedTrackFxInputBus, index * 2, 0); nextRouter.connect(this.dryTrackFxMixBus, index * 2 + 1, 0); }
+            this.connectTrackFxRouterOutputs(nextRouter);
             return {
                 assertReady: () => { if (processorFailure) throw processorFailure; },
                 commit: () => {
@@ -2826,7 +3122,10 @@ export class BrowserAudioEngine implements IAudioEngine {
         if (!Number.isFinite(saved.rhythm.volumePercent) || saved.rhythm.volumePercent < 0 || saved.rhythm.volumePercent > 100
             || saved.rhythm.wasRunning !== false) throw new Error('Memory Rhythm must have a valid volume and stopped capture state.');
         const settings = this.tracks.map((track, index) => track.prepareMemorySettings(saved.tracks[index]!));
-        const pcm = this.prepareProjectArchive(project, archiveBytes, this.captureProjectRestoreToken(), 'memory-boundary');
+        const token = this.captureProjectRestoreToken();
+        const pcm = this.wantsWasmTransport
+            ? await this.prepareWasmProjectArchive(project, archiveBytes, token, saved.trackFxApply, assertCurrent, saved.tracks)
+            : this.prepareProjectArchive(project, archiveBytes, token, 'memory-boundary');
         // A prototype host reuses adapter factories, but owns every mutable bank and anchor.
         // It never creates another engine/context or subscribes to transport/device input.
         const stage = Object.create(this) as BrowserAudioEngine;
@@ -2847,6 +3146,7 @@ export class BrowserAudioEngine implements IAudioEngine {
             () => committed ? Transport.getInstance().quarterNotesPerMeasure : project.transport.timeSignatureNumerator * 4 / project.transport.timeSignatureDenominator,
             (trackId) => this.tracks[trackId - 1]?.playbackSourceOutput ?? null));
         let candidateOutput: AudioWorkletNode | null = null;
+        let candidateOutputWasmEffectId: string | undefined;
         let gates: Awaited<ReturnType<BrowserAudioEngine['prepareMemoryGatePair']>> = null;
         let outputFailure: Error | null = null;
         const preparedOutputParameters = { ...saved.fx.outputDsp.parameters } as BrowserFxParameters;
@@ -2896,14 +3196,13 @@ export class BrowserAudioEngine implements IAudioEngine {
             try {
                 if (!rhythm.setSettings(saved.rhythm as Parameters<RhythmEngine['setSettings']>[0])) throw new Error('Memory Rhythm settings rejected.');
             } finally { rhythm.outputNode.disconnect(); }
-            await stage.waitForRecoveryFxReady({ fx: saved.fx } as BrowserRecoverySnapshot);
+            stage.syncFxClock(project.bpm, project.transport.timeSignatureNumerator * 4 / project.transport.timeSignatureDenominator);
+            await stage.waitForRecoveryFxReady({ fx: saved.fx } as BrowserRecoverySnapshot, true);
             if (saved.fx.outputDsp.algorithm !== null) {
-                await this.ensureFxWorkletModule();
-                candidateOutput = new AudioWorkletNode(this.context, 'rc505-fx-processor', {
-                    numberOfInputs: 1, numberOfOutputs: 1, outputChannelCount: [2], channelCount: 2, channelCountMode: 'explicit',
-                    processorOptions: { algorithm: saved.fx.outputDsp.algorithm, sampleRate: this.context.sampleRate, parameters: saved.fx.outputDsp.parameters, bypassed: !saved.fx.outputDsp.enabled },
-                });
-                await this.waitForOutputDspReady(candidateOutput, saved.fx.outputDsp.algorithm as BrowserFxAlgorithm, saved.fx.outputDsp.parameters as BrowserFxParameters);
+                const output = await this.prepareOutputDspStage(saved.fx.outputDsp.algorithm as BrowserFxAlgorithm,
+                    preparedOutputParameters, saved.fx.outputDsp.enabled);
+                candidateOutput = output.node;
+                candidateOutputWasmEffectId = output.effectId;
                 candidateOutput.onprocessorerror = () => { outputFailure = new Error('Prepared Memory output DSP failed.'); };
             }
             for (const { trackId, config } of saved.fx.sourceOverrides) if (!Number.isInteger(trackId) || trackId < 1 || trackId > 5 || !isNativeLoopTransportConfig(config)) throw new Error('Memory loop source override is invalid.');
@@ -2916,7 +3215,7 @@ export class BrowserAudioEngine implements IAudioEngine {
             commit: async () => {
                 if (disposed || committed) throw new Error('Memory candidate is no longer prepared.');
                 if (outputFailure) throw outputFailure;
-                await stage.waitForRecoveryFxReady({ fx: saved.fx } as BrowserRecoverySnapshot);
+                await stage.waitForRecoveryFxReady({ fx: saved.fx } as BrowserRecoverySnapshot, true);
                 assertCurrent();
                 gates?.assertReady();
                 const wasRunning = this.context.state === 'running';
@@ -2959,7 +3258,7 @@ export class BrowserAudioEngine implements IAudioEngine {
                         else outputSource.connect(this.mainGainNode);
                         settings.forEach((setting) => setting.commit());
                         this.rhythmEngine.setSettings(saved.rhythm as Parameters<RhythmEngine['setSettings']>[0]); this.rhythmEngine.setVolume(saved.rhythm.volumePercent);
-                        this.masterGainNode.gain.value = saved.outputGain; this.mainGainNode.gain.value = saved.mainGain; this.trackMixNode.gain.value = saved.trackMixGain; this.dryTrackMixGainNode.gain.value = saved.trackMixGain;
+                        this.masterOutputGain.value = saved.outputGain; this.mainMixGain.value = saved.mainGain; this.trackMixNode.gain.value = saved.trackMixGain; this.dryTrackMixGainNode.gain.value = saved.trackMixGain;
                         this.recordPlaySettings = { ...saved.recordPlay };
                         this.browserAutoRecSettings = { ...preparedAutoRec };
                         this.browserBounceSettings = normalizeBrowserBounceSettings(preparedBounce);
@@ -2976,7 +3275,7 @@ export class BrowserAudioEngine implements IAudioEngine {
                         outputSource.disconnect(); outputSource.connect(oldOutput ?? this.mainGainNode);
                         settings.forEach((setting) => setting.rollback());
                         this.rhythmEngine.setSettings(old.rhythm as Parameters<RhythmEngine['setSettings']>[0]); this.rhythmEngine.setVolume(old.rhythm.volumePercent);
-                        this.masterGainNode.gain.value = old.outputGain; this.mainGainNode.gain.value = old.mainGain; this.trackMixNode.gain.value = old.trackMixGain; this.dryTrackMixGainNode.gain.value = old.trackMixGain;
+                        this.masterOutputGain.value = old.outputGain; this.mainMixGain.value = old.mainGain; this.trackMixNode.gain.value = old.trackMixGain; this.dryTrackMixGainNode.gain.value = old.trackMixGain;
                         this.recordPlaySettings = { ...old.recordPlay };
                         this.browserAutoRecSettings = { ...(old.autoRec ?? DEFAULT_BROWSER_AUTO_REC) };
                         this.browserBounceSettings = normalizeBrowserBounceSettings(old.bounce);
@@ -2997,6 +3296,7 @@ export class BrowserAudioEngine implements IAudioEngine {
                     this.inputFxAmounts = stage.inputFxAmounts; this.trackFxAmounts = stage.trackFxAmounts;
                     this.officialFxParameterOverrides = stage.officialFxParameterOverrides;
                     this.perTrackFxChains = stage.perTrackFxChains; this.outputDspFxNode = candidateOutput;
+                    this.outputDspWasmEffectId = candidateOutputWasmEffectId;
                     if (candidateOutput) candidateOutput.onprocessorerror = () => { this.lastError = 'Memory output DSP processor failed.'; this.emitStatus(); };
                     this.outputDspAlgorithmValue = saved.fx.outputDsp.algorithm as BrowserFxAlgorithm | null;
                     this.outputDspParametersValue = preparedOutputParameters; this.outputDspEnabledValue = saved.fx.outputDsp.enabled;
@@ -3008,7 +3308,7 @@ export class BrowserAudioEngine implements IAudioEngine {
                     // Resume the restored project with input monitoring muted.
                     // Keep the incumbent monitoring unchanged if publication fails.
                     if (this.monitoringEnabled) {
-                        this.monitorGainNode?.gain.setValueAtTime(0, this.context.currentTime);
+                        this.monitorMixGain.setValueAtTime(0, this.context.currentTime);
                         this.monitoringEnabled = false;
                         for (const listener of this.monitoringListeners) {
                             try { listener(false); } catch (error) { console.error('Memory monitoring observer failed:', error); }
@@ -3031,11 +3331,6 @@ export class BrowserAudioEngine implements IAudioEngine {
     public async exportProjectArchive(name: string): Promise<Uint8Array> {
         if (this.tracks.length !== 5) throw new Error('Project memory export requires all five Browser tracks');
         const revisions = this.tracks.map((track) => track.projectRevision);
-        const snapshots = this.tracks.map((track) => track.getProjectPcmSnapshot());
-        const pcmBytes = snapshots.reduce((sum, snapshot) => sum + (snapshot ? snapshot.frameCount * snapshot.channels * Float32Array.BYTES_PER_ELEMENT : 0), 0);
-        if (!Number.isSafeInteger(pcmBytes) || pcmBytes > PROJECT_ARCHIVE_LIMITS.maxPayloadBytes) {
-            throw new Error(`Project PCM exceeds the ${Math.floor(PROJECT_ARCHIVE_LIMITS.maxPayloadBytes / (1024 * 1024))} MiB archive payload limit`);
-        }
         const transport = Transport.getInstance();
         const transportSnapshot = {
             bpm: transport.bpm,
@@ -3045,6 +3340,25 @@ export class BrowserAudioEngine implements IAudioEngine {
             timeSignatureNumerator: transport.timeSignature[0],
             timeSignatureDenominator: transport.timeSignature[1],
         };
+        const rackTracks = this.wasmRack ? await this.wasmRack.inspectProject() : null;
+        const legacySnapshots = rackTracks ? null : this.tracks.map(track => track.getProjectPcmSnapshot());
+        const pcmSamples = rackTracks
+            ? rackTracks.reduce((sum, track) => sum + track.frames * 2, 0)
+            : legacySnapshots!.reduce((sum, snapshot) => sum + (snapshot ? snapshot.frameCount * snapshot.channels : 0), 0);
+        const pcmBytes = pcmSamples * Float32Array.BYTES_PER_ELEMENT;
+        if (!Number.isSafeInteger(pcmBytes) || pcmBytes > PROJECT_ARCHIVE_LIMITS.maxPayloadBytes) {
+            throw new Error(`Project PCM exceeds the ${Math.floor(PROJECT_ARCHIVE_LIMITS.maxPayloadBytes / (1024 * 1024))} MiB archive payload limit`);
+        }
+        const snapshots: (ProjectTrackPcmSnapshot | null)[] = rackTracks
+            ? (await this.wasmRack!.readProjectPcm(rackTracks)).map((channelData, index) => channelData ? {
+                revision: rackTracks[index]!.revision,
+                sampleRate: this.context.sampleRate,
+                frameCount: channelData[0].length,
+                channels: 2,
+                originalRecordingBpm: this.tracks[index]!.originalRecordingBpm,
+                channelData,
+            } : null)
+            : legacySnapshots!;
         if (transportSnapshot.masterTrackId !== null) {
             const master = snapshots[transportSnapshot.masterTrackId - 1];
             if (!master || master.frameCount !== transportSnapshot.masterLoopLengthSamples) {
@@ -3082,8 +3396,10 @@ export class BrowserAudioEngine implements IAudioEngine {
         // Preserve known source BPM in v2. When every track is unknown, keep
         // emitting the v1-compatible archive so older Native hosts can import it.
         const archive = await encodeProjectArchive(input, { version: archiveVersion });
+        const rackChanged = rackTracks && (await this.wasmRack!.inspectProject()).some((track, index) =>
+            track.revision !== rackTracks[index]!.revision || track.frames !== rackTracks[index]!.frames);
         const currentTransport = Transport.getInstance();
-        if (this.tracks.some((track, index) => track.projectRevision !== revisions[index] || track.historyBusy)
+        if (rackChanged || this.tracks.some((track, index) => track.projectRevision !== revisions[index] || track.historyBusy)
             || currentTransport.bpm !== transportSnapshot.bpm
             || currentTransport.masterTrackId !== transportSnapshot.masterTrackId
             || currentTransport.measureLength !== transportSnapshot.measureLengthSeconds
@@ -3142,16 +3458,17 @@ export class BrowserAudioEngine implements IAudioEngine {
             && transport.timeSignature[1] === token.transport.timeSignatureDenominator;
     }
 
-    /** Prepare five new AudioBuffers off to the side, then atomically publish them. */
-    public restoreProjectArchive(project: ProjectArchive, archiveBytes: number, operationToken: BrowserProjectRestoreToken): void {
+    /** Prepare the five tracks off the live graph, then publish the result together. */
+    public restoreProjectArchive(project: ProjectArchive, archiveBytes: number, operationToken: BrowserProjectRestoreToken,
+        assertCurrent: () => void = () => {}): void | Promise<void> {
+        if (this.wantsWasmTransport) {
+            return this.restoreWasmProjectArchive(project, archiveBytes, operationToken, assertCurrent);
+        }
         const prepared = this.prepareProjectArchive(project, archiveBytes, operationToken);
         try { prepared.commit(); } finally { prepared.dispose(); }
     }
 
-    /** Allocate and validate the complete candidate without publishing PCM. */
-    public prepareProjectArchive(project: ProjectArchive, archiveBytes: number, operationToken: BrowserProjectRestoreToken, historyPolicy: 'retain-undo' | 'memory-boundary' = 'retain-undo'): {
-        commit(): void; dispose(): void;
-    } {
+    private validateProjectArchive(project: ProjectArchive, archiveBytes: number, operationToken: BrowserProjectRestoreToken): number {
         if (this.tracks.length !== 5 || project.tracks.length !== 5) throw new Error('Project memory import requires exactly five Browser tracks');
         if (!Number.isSafeInteger(archiveBytes) || archiveBytes < 1 || archiveBytes > PROJECT_ARCHIVE_LIMITS.maxArchiveBytes) {
             throw new Error('Project archive size is outside the supported import limit');
@@ -3159,7 +3476,6 @@ export class BrowserAudioEngine implements IAudioEngine {
         if (operationToken.tracks.some((track) => track.historyBusy) || !this.matchesProjectRestoreToken(operationToken)) {
             throw new Error('Project load canceled because a track, PCM history, or transport changed while the archive was being read; retry after edits finish');
         }
-        const transport = Transport.getInstance();
         const transportState = project.transport;
         if (!Number.isFinite(project.bpm) || project.bpm < 40 || project.bpm > 300
             || !Number.isFinite(transportState.measureLengthSeconds) || transportState.measureLengthSeconds < 0
@@ -3206,6 +3522,154 @@ export class BrowserAudioEngine implements IAudioEngine {
         if (!Number.isSafeInteger(incomingPcmBytes) || incomingPcmBytes > PROJECT_ARCHIVE_LIMITS.maxPayloadBytes) {
             throw new Error('Project PCM exceeds the supported aggregate payload limit');
         }
+        return incomingPcmBytes;
+    }
+
+    private async restoreWasmProjectArchive(project: ProjectArchive, archiveBytes: number, token: BrowserProjectRestoreToken,
+        assertCurrent: () => void): Promise<void> {
+        const prepared = await this.prepareWasmProjectArchive(project, archiveBytes, token, [...this.trackFxApplyApplied], assertCurrent);
+        try {
+            assertCurrent();
+            prepared.commit();
+        } finally {
+            prepared.dispose();
+        }
+    }
+
+    private observeWasmRack(rack: BrowserWasmRack): void {
+        rack.onState(({ tracks }) => {
+            if (this.wasmRack !== rack) return;
+            tracks.forEach((status, index) => this.tracks[index]!.adoptWasmTransportState(status));
+        });
+    }
+
+    private async prepareWasmProjectArchive(project: ProjectArchive, archiveBytes: number,
+        token: BrowserProjectRestoreToken, gates: readonly boolean[], assertCurrent: () => void,
+        memoryTracks?: BrowserMemoryConfiguration['tracks']): Promise<{
+        commit(): void; dispose(): void;
+    }> {
+        const live = this.wasmRack;
+        if (!live || this.context.state !== 'running') throw new Error('Start Browser WASM audio before loading a project.');
+        if (token.transport.state !== TransportState.STOPPED || this.rhythmEngine.isRunning) {
+            throw new Error('Stop all loop tracks and rhythm before loading a WASM project.');
+        }
+        this.validateProjectArchive(project, archiveBytes, token);
+        const capacity = this.context.sampleRate * BROWSER_WASM_LOOP_CAPACITY_SECONDS;
+        if (project.tracks.some(track => track && wasmProjectFrames(track, this.context.sampleRate) > capacity)) {
+            throw new Error('A project track exceeds the Browser WASM limit of 300 seconds.');
+        }
+        const transport = Transport.getInstance();
+        const clockRevision = transport.projectMutationRevision;
+        const stateBefore = await live.inspectProject();
+        if (stateBefore.some(track => track.state !== 0 && track.state !== 2)) throw new Error('Stop all loop tracks before loading a WASM project.');
+        const assertUnchanged = () => {
+            if (this.wasmRack !== live || !live.isSettled || this.context.state === 'closed'
+                || transport.projectMutationRevision !== clockRevision || !this.matchesProjectRestoreToken(token)
+                || this.tracks.some(track => track.state !== TrackState.EMPTY && track.state !== TrackState.STOPPED)) {
+                throw new Error('Browser tracks or transport changed while preparing the WASM project.');
+            }
+        };
+        const fence = () => { assertCurrent(); assertUnchanged(); };
+        fence();
+        const candidate = await BrowserWasmRack.create(this.context, BROWSER_WASM_LOOP_CAPACITY_SECONDS, true, true, this.rhythmPhaseEpochBuffer);
+        let committed = false;
+        let disposed = false;
+        try {
+            await Promise.all(gates.map((enabled, track) => candidate.command({ type: 'stageInputFx', track, enabled })));
+            await Promise.all(this.tracks.map(async (controller, track) => {
+                const saved = memoryTracks?.[track];
+                if (saved) await candidate.command({
+                    type: 'trackConfig', track, oneShot: saved.settings.oneShot === 'ON', reverse: saved.isReverse,
+                    dubMode: ['OVERDUB', 'REPLACE1', 'REPLACE2'].indexOf(saved.settings.dubMode),
+                });
+                const source = wasmSourceSettings((saved ?? controller.getRecoverySnapshot()).sourceTransport, project.bpm);
+                if (source.mode !== 0) await candidate.command({ type: 'sourceConfig', track, ...source });
+            }));
+            await Promise.all(stateBefore.map(({ pitch }, track) => {
+                const saved = memoryTracks?.[track]?.pitch;
+                if (saved?.mode === 'off' || (!saved && pitch.mode === 0)) return;
+                if (saved?.mode === 'LIVE_POLY' && saved.livePoly.playbackRate !== 1) {
+                    throw new Error(`Track ${track + 1} Memory needs a LIVE_POLY playback rate unavailable in the C++ engine.`);
+                }
+                const controls = saved ? {
+                    mode: saved.mode === 'LIVE_MONO' ? 1 as const : 2 as const,
+                    semitones: saved.mode === 'LIVE_MONO' ? saved.liveMono.semitones : saved.livePoly.semitones,
+                    minimumFrequencyHz: saved.liveMono.minimumFrequencyHz,
+                    maximumFrequencyHz: saved.liveMono.maximumFrequencyHz,
+                    tonalityLimitHz: Math.min(saved.livePoly.tonalityLimitHz, this.context.sampleRate / 2),
+                } : {
+                    mode: pitch.mode, semitones: pitch.semitones,
+                    minimumFrequencyHz: pitch.minimumFrequencyHz, maximumFrequencyHz: pitch.maximumFrequencyHz,
+                    tonalityLimitHz: pitch.tonalityLimitHz,
+                };
+                return candidate.command({ type: 'pitchConfig', track, ...controls });
+            }));
+            fence();
+            const tracks = await candidate.importProjectPcm(this.context, project.tracks, fence);
+            const finalLive = await live.inspectProject();
+            if (finalLive.some((track, index) => track.revision !== stateBefore[index]?.revision)) {
+                throw new Error('The active WASM transport changed while preparing the project.');
+            }
+            fence();
+            return {
+                commit: () => {
+                    if (committed || disposed || !candidate.isSettled) throw new Error('The WASM project candidate is unavailable.');
+                    assertUnchanged();
+                    const input = this.currentInputStream;
+                    const processed = this.inputFxChain.output;
+                    const saved = project.transport;
+                    const previous = token.transport;
+                    try {
+                        input?.connect(candidate.node, 0, 0);
+                        processed.connect(candidate.node, 0, 1);
+                        this.tracks.forEach((track, index) => candidate.node.connect(track.playbackSourceOutput, index, 0));
+                        transport.clearMasterPhaseOrigin();
+                        transport.timeSignature = [saved.timeSignatureNumerator, saved.timeSignatureDenominator];
+                        transport.masterTrackId = saved.masterTrackId;
+                        transport.measureLength = saved.measureLengthSeconds;
+                        transport.masterLoopLengthSamples = saved.masterTrackId === null ? 0 : tracks[saved.masterTrackId - 1]!.frames;
+                        transport.setBpm(project.bpm);
+                    } catch (error) {
+                        try { transport.timeSignature = [previous.timeSignatureNumerator, previous.timeSignatureDenominator]; } catch { /* observers may throw after storing */ }
+                        transport.masterTrackId = previous.masterTrackId;
+                        transport.measureLength = previous.measureLengthSeconds;
+                        transport.masterLoopLengthSamples = previous.masterLoopLengthSamples;
+                        transport.bpm = previous.bpm;
+                        if (input) disconnectAudioNodeIfConnected(input, candidate.node);
+                        disconnectAudioNodeIfConnected(processed, candidate.node);
+                        throw error;
+                    }
+                    // The replacement is stopped. Switch the owners without
+                    // scheduling any transport against one rack while rendering another.
+                    this.wasmRack = candidate;
+                    this.tracks.forEach((track, index) => track.adoptImportedWasmTrack(candidate, tracks[index]!,
+                        project.tracks[index]?.originalTempoBpm ?? null));
+                    this.observeWasmRack(candidate);
+                    committed = true;
+                    if (input) disconnectAudioNodeIfConnected(input, live.node);
+                    disconnectAudioNodeIfConnected(processed, live.node);
+                    live.dispose();
+                },
+                dispose: () => {
+                    if (disposed) return;
+                    disposed = true;
+                    if (!committed) candidate.dispose();
+                },
+            };
+        } catch (error) {
+            candidate.dispose();
+            throw error;
+        }
+    }
+
+    /** Allocate and validate the complete legacy Browser candidate without publishing PCM. */
+    public prepareProjectArchive(project: ProjectArchive, archiveBytes: number, operationToken: BrowserProjectRestoreToken, historyPolicy: 'retain-undo' | 'memory-boundary' = 'retain-undo'): {
+        commit(): void; dispose(): void;
+    } {
+        const incomingPcmBytes = this.validateProjectArchive(project, archiveBytes, operationToken);
+        const transport = Transport.getInstance();
+        const transportState = project.transport;
+        const masterId = transportState.masterTrackId;
         const currentPcmBytes = this.tracks.reduce((sum, track) => {
             const snapshot = track.getProjectPcmSnapshot();
             return sum + (snapshot ? snapshot.frameCount * snapshot.channels * Float32Array.BYTES_PER_ELEMENT : 0);
@@ -3514,7 +3978,7 @@ export class BrowserAudioEngine implements IAudioEngine {
 
     public clearTrack(trackIndex: number) {
         if (this.tracks[trackIndex]) {
-            this.tracks[trackIndex].clear();
+            return this.tracks[trackIndex].clear();
         }
     }
 
@@ -3547,6 +4011,9 @@ export class BrowserAudioEngine implements IAudioEngine {
     }
 
     public stopAllTracks() {
+        if (this.wasmRack) return this.sendWasmTransportBatch('stop', track => track.state === TrackState.RECORDING
+            || track.state === TrackState.REC_STANDBY || track.state === TrackState.REC_FINISHING
+            || track.state === TrackState.PLAYING || track.state === TrackState.OVERDUBBING);
         this.tracks.forEach(track => {
             if (track.state !== TrackState.EMPTY) {
                 track.triggerStop();
@@ -3555,10 +4022,20 @@ export class BrowserAudioEngine implements IAudioEngine {
     }
 
     public playAllTracks() {
+        if (this.wasmRack) return this.sendWasmTransportBatch('play', track => track.state === TrackState.STOPPED);
         this.tracks.forEach(track => {
             if (track.state === TrackState.STOPPED) {
                 track.play();
             }
+        });
+    }
+
+    private sendWasmTransportBatch(action: 'play' | 'stop', eligible: (track: TrackAudio) => boolean): void {
+        const tracks = this.tracks.flatMap((track, index) => eligible(track) ? [index] : []);
+        if (!tracks.length) return;
+        void this.wasmRack!.command({ type: 'transportBatch', action, tracks }).catch(error => {
+            this.lastError = error instanceof Error ? error.message : String(error);
+            this.emitStatus();
         });
     }
 
@@ -3631,6 +4108,7 @@ export class BrowserAudioEngine implements IAudioEngine {
             || this.currentInputRequestGeneration !== requestGeneration) return;
 
         this.detachInputTrackEndedHandlers(stream);
+        this.wasmRack?.invalidateInputGrid();
         try { source.disconnect(); } catch { /* the source may already be disconnected */ }
         this.currentInputStream = null;
         this.currentMediaStream = null;
@@ -3678,6 +4156,7 @@ export class BrowserAudioEngine implements IAudioEngine {
         try {
             nextInput = this.context.createMediaStreamSource(stream);
             nextInput.connect(this.inputFxChain.input);
+            if (this.wasmRack) nextInput.connect(this.wasmRack.node, 0, 0);
         } catch (error) {
             nextInput?.disconnect();
             this.stopInputMediaStream(stream);
@@ -3701,6 +4180,7 @@ export class BrowserAudioEngine implements IAudioEngine {
         }
 
         if (this.currentInputStream) {
+            this.wasmRack?.invalidateInputGrid();
             this.currentInputStream.disconnect();
             console.log('  ? Disconnected old input node');
         }
@@ -4236,8 +4716,19 @@ export class BrowserAudioEngine implements IAudioEngine {
         this.trackFxApplyErrors[trackIndex] = '';
         try {
             const request = { type: 'SET_TRACK_FX_APPLY', trackIndex, enabled, revision, applyFrame };
-            capture.port.postMessage(request);
             router.port.postMessage(request);
+            const rack = this.wasmRack;
+            if (rack) {
+                const response = { ...request, type: 'TRACK_FX_APPLY_ACK', route: 'input', requestedFrame: applyFrame };
+                void rack.command({ type: 'scheduleInputFx', track: trackIndex, enabled, sampleFrame: applyFrame }).then(
+                    receipt => this.handleTrackFxApplyAcknowledgement({ ...response, ok: this.wasmRack === rack,
+                        appliedFrame: receipt.appliedFrame }),
+                    error => this.handleTrackFxApplyAcknowledgement({ ...response, ok: false, appliedFrame: -1,
+                        reason: error instanceof Error ? error.message : String(error) }),
+                );
+            } else {
+                capture.port.postMessage(request);
+            }
         } catch (error) {
             const waiter = this.trackFxApplyWaiters.get(key);
             if (waiter) {
@@ -4589,6 +5080,7 @@ export class BrowserAudioEngine implements IAudioEngine {
         this.detachInputTrackEndedHandlers();
         const source = this.currentInputStream;
         const stream = this.currentMediaStream;
+        this.wasmRack?.invalidateInputGrid();
         this.currentInputStream = null;
         this.currentMediaStream = null;
         source?.disconnect();

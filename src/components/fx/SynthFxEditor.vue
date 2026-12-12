@@ -1,31 +1,31 @@
 <template>
   <section class="synth-editor" aria-label="SYNTH settings" data-synth-editor>
     <header class="editor-heading">
-      <strong>SYNTH</strong>
+      <strong>{{ t('SYNTH') }}</strong>
       <span>5 CONTROL / CLEAN-ROOM MODEL</span>
     </header>
 
     <div class="synth-controls">
       <label class="synth-control">
-        <span>SENSITIVITY {{ Math.round(parameters.sensitivity) }}%</span>
+        <span>{{ t('SENSITIVITY') }} {{ Math.round(parameters.sensitivity) }}%</span>
         <input aria-label="Synth tracking sensitivity" type="range" min="0" max="100" step="1" :value="parameters.sensitivity" @input="setNumber('sensitivity', $event)" />
       </label>
       <label class="synth-control">
-        <span>WAVEFORM</span>
+        <span>{{ t('WAVEFORM') }}</span>
         <select aria-label="Synth oscillator waveform" :value="parameters.waveform" @change="setNumber('waveform', $event)">
           <option v-for="(waveform, index) in SYNTH_WAVEFORMS" :key="waveform" :value="index">{{ waveform }}</option>
         </select>
       </label>
       <label class="synth-control">
-        <span>OCTAVE {{ parameters.octave > 0 ? '+' : '' }}{{ parameters.octave }} st</span>
+        <span>{{ t('OCTAVE') }} {{ parameters.octave > 0 ? '+' : '' }}{{ parameters.octave }} {{ t('st') }}</span>
         <input aria-label="Synth oscillator octave" type="range" min="-24" max="24" step="1" :value="parameters.octave" @input="setNumber('octave', $event)" />
       </label>
       <label class="synth-control">
-        <span>TONE {{ Math.round(parameters.tone) }} Hz</span>
+        <span>{{ t('TONE') }} {{ Math.round(parameters.tone) }} {{ t('Hz') }}</span>
         <input aria-label="Synth tone cutoff hertz" type="range" min="100" max="16000" step="1" :value="parameters.tone" @input="setNumber('tone', $event)" />
       </label>
       <label class="synth-control">
-        <span>MIX {{ Math.round(parameters.mix) }}%</span>
+        <span>{{ t('MIX') }} {{ Math.round(parameters.mix) }}%</span>
         <input aria-label="Synth effect mix percent" type="range" min="0" max="100" step="1" :value="parameters.mix" @input="setNumber('mix', $event)" />
       </label>
     </div>
@@ -33,6 +33,10 @@
 </template>
 
 <script setup lang="ts">
+import { useUiLanguage } from '../../composables/useUiLanguage';
+
+const { t } = useUiLanguage();
+
 import { computed } from 'vue';
 import { sanitizeSynthParameters, SYNTH_WAVEFORMS, type SynthParameters } from '../../audio/synthParameters';
 

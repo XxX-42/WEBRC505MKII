@@ -1,9 +1,14 @@
+import { reactive } from 'vue';
+
 /** Coalesce continuous mixer gestures while preserving confirmed backend writes. */
 export class LatestMixerWrites {
-  private readonly pending = new Map<string, { latest: number | null; target: number; invalidated: boolean; settled: Array<() => void> }>();
+  private readonly pending = reactive(new Map<string, { latest: number | null; target: number; invalidated: boolean; settled: Array<() => void> }>());
   hasPending(): boolean { return this.pending.size > 0; }
   invalidate(): void { for (const state of this.pending.values()) { state.latest = null; state.invalidated = true; } }
-  target(key: string, fallback: number): number { return this.pending.get(key)?.target ?? fallback; }
+  target(key: string, fallback: number): number {
+    const state = this.pending.get(key);
+    return state && !state.invalidated ? state.target : fallback;
+  }
   submit(key: string, value: number, write: (value: number) => Promise<void>, valid: () => boolean, onError: (error: unknown) => void | Promise<void>, onSettled: () => void = () => {}): void {
     const current = this.pending.get(key);
     if (current) { current.settled.push(onSettled); if (!current.invalidated) { current.latest = value; current.target = value; } return; }

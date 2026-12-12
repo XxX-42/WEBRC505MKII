@@ -109,6 +109,48 @@ describe('useTrackStripState STOP interactions', () => {
     wrapper.unmount();
   });
 
+  it.each(['ok', 'failed', 'new recording', 'new host', 'unmount'])('queues only a matching CLEAR behind a slow STOP (%s)', async outcome => {
+    const { wrapper, state, trackAudio, engine } = await mountStripState(true, true);
+    trackAudio.state = 'PLAYING';
+    let finish!: () => void;
+    trackAudio.triggerStop.mockImplementation(() => new Promise<void>((resolve, reject) => {
+      finish = () => outcome === 'failed' ? reject(new Error('STOP rejected')) : resolve();
+    }));
+    for (let n = 0; n < 2; n++) {
+      state.startStopPress('pointer');
+      state.endStopPress('pointer');
+    }
+    state.clearTrackFromStop();
+    expect(trackAudio.triggerStop).toHaveBeenCalledOnce();
+    expect(trackAudio.clear).not.toHaveBeenCalled();
+    trackAudio.state = outcome === 'new recording' ? 'RECORDING' : 'STOPPED';
+    if (outcome === 'new host') engine.getMixerControlIdentity = () => 'other';
+    if (outcome === 'unmount') wrapper.unmount();
+    finish();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(trackAudio.clear).toHaveBeenCalledTimes(outcome === 'ok' ? 1 : 0);
+    if (outcome !== 'unmount') wrapper.unmount();
+  });
+
+  it('uses the live transport after a recording commit even when the last UI poll saw the tempo barrier', async () => {
+    const { wrapper, state, trackAudio } = await mountStripState(true, true);
+    let finish!: () => void;
+    trackAudio.state = 'RECORDING';
+    trackAudio.triggerStop.mockReturnValueOnce(new Promise<void>(resolve => { finish = resolve; }));
+    state.startStopPress('pointer');
+    state.endStopPress('pointer');
+    state.clearTrackFromStop();
+    trackAudio.transportEnabled = false;
+    await vi.advanceTimersByTimeAsync(50);
+    expect(state.trackTransportEnabled.value).toBe(false);
+    trackAudio.state = 'STOPPED';
+    trackAudio.transportEnabled = true;
+    finish();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(trackAudio.clear).toHaveBeenCalledOnce();
+    wrapper.unmount();
+  });
+
   it('reports one rejected STOP without retrying', async () => {
     const { wrapper, state, trackAudio } = await mountStripState(true, true);
     trackAudio.triggerStop.mockRejectedValueOnce(new Error('AUTO REC STOP outcome unknown'));

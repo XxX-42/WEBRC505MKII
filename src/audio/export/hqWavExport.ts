@@ -213,6 +213,7 @@ export function createHqWavExport(
   channels: readonly Float32Array[],
   options: HqWavExportOptions,
   onProgress?: (fraction: number) => void,
+  inputOwnership: 'copy' | 'transfer' = 'copy',
 ): Promise<HqWavExportResult> {
   if (typeof Worker === 'undefined') {
     return Promise.reject(new Error('HQ WAV export requires Web Worker support'));
@@ -282,9 +283,9 @@ export function createHqWavExport(
       reject(new Error('HQ WAV export worker returned an unreadable message'));
     };
 
-    // AudioBuffer-owned storage must not be detached from the playing track.
-    const workerChannels = channels.map((channel) => new Float32Array(channel));
-    const transfer = workerChannels.map((channel) => channel.buffer);
+    // The WASM snapshot belongs to this export. Legacy AudioBuffer views
+    // remain owned by the playing track and need a copy.
+    const workerChannels = inputOwnership === 'transfer' ? [...channels] : channels.map((channel) => new Float32Array(channel));
     const request: HqWavWorkerRequest = {
       type: 'render',
       channels: workerChannels,
@@ -294,6 +295,15 @@ export function createHqWavExport(
       format: options.format,
       memoryBudgetBytes: options.memoryBudgetBytes ?? DEFAULT_HQ_WAV_MEMORY_BUDGET_BYTES,
     };
-    worker.postMessage(request, transfer);
+    try {
+      const transfer = workerChannels.map(channel => {
+        if (!(channel.buffer instanceof ArrayBuffer)) throw new Error('HQ WAV export requires transferable PCM storage');
+        return channel.buffer;
+      });
+      worker.postMessage(request, transfer);
+    } catch (error) {
+      finish();
+      reject(error);
+    }
   });
 }

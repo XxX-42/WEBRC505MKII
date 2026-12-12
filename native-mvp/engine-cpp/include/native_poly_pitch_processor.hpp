@@ -25,6 +25,10 @@ public:
     // Lower-latency Signalsmith configuration used by catalog FX. The existing
     // LIVE_POLY playback route keeps its cheaper, 140 ms preset via prepare().
     [[nodiscard]] bool prepareForFx(unsigned int sampleRate, float semitones = 0.0f) noexcept;
+    // Streaming Web Audio preset, shared with the existing 24 ms LIVE_FX route.
+    [[nodiscard]] bool prepareConnectedFx(unsigned int sampleRate, unsigned int channels) noexcept;
+    [[nodiscard]] bool setConnectedFxShape(float semitones, float tonalityHz, float formantSemitones,
+        float formantBaseHz, bool compensatePitch) noexcept;
     [[nodiscard]] bool setSemitones(float semitones) noexcept;
     // Official PITCH BEND supports -3..+4 octaves. Keep the legacy setter
     // and playback-domain limits unchanged. Scalar, allocation-free update.
@@ -43,6 +47,9 @@ public:
 
     [[nodiscard]] unsigned int sampleRate() const noexcept { return sampleRate_; }
     [[nodiscard]] unsigned int latencySamples() const noexcept { return latencySamples_; }
+    [[nodiscard]] unsigned int outputLatencySamples() const noexcept {
+        return prepared_ ? static_cast<unsigned int>(engine_.outputLatency()) : 0U;
+    }
     [[nodiscard]] bool prepared() const noexcept { return prepared_; }
     [[nodiscard]] float semitones() const noexcept { return targetSemitones_; }
     [[nodiscard]] float formantSemitones() const noexcept { return targetFormantSemitones_; }
@@ -61,7 +68,8 @@ private:
         float semitones,
         unsigned int blockMilliseconds,
         unsigned int intervalMilliseconds,
-        bool splitComputation
+        bool splitComputation,
+        unsigned int engineChannels = kEngineChannels
     ) noexcept;
 
     // Fixed seed avoids random_device activity during engine construction and
@@ -73,6 +81,7 @@ private:
     unsigned int latencySamples_ = 0U;
     unsigned int inputChannels_ = 0U;
     float targetSemitones_ = 0.0f;
+    float tonalityLimitHz_ = 8000.0f;
     float targetFormantSemitones_ = 0.0f;
     float formantBaseHz_ = 0.0f;
     bool formantCompensation_ = false;

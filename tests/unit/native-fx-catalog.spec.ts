@@ -5,6 +5,7 @@ import {
   nativeCatalogEffectId,
   nativeCatalogFxOptions,
   nativeCatalogMacroParameters,
+  nativeFilterAmount,
   nativeCatalogSlotConfig,
 } from '../../src/audio/nativeFxCatalog';
 
@@ -751,4 +752,12 @@ describe('Native source-aware BEAT SHIFT catalog adapter', () => {
       parameters: { official_shift: -1, official_type: 0 } })).toMatchObject({ effectId: 'beat_shift',
         parameters: { official_shift: -1, official_type: 0 }, bypassed: false });
   });
+});
+
+it('recovers Native filter amounts from official and legacy snapshots without treating zero as missing', () => {
+  for (const amount of [0, 25, 50, 100]) {
+    expect(nativeFilterAmount('filter.lpf', { official_cutoff: amount, cutoff_hz: 4000 })).toBe(amount);
+    expect(nativeFilterAmount('filter.bpf', nativeCatalogMacroParameters('DSP BPF', amount))).toBeCloseTo(amount);
+  }
+  expect(nativeFilterAmount('radio', { official_cutoff: 80 })).toBeUndefined();
 });

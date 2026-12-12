@@ -2,26 +2,26 @@
   <section class="osc-voc-editor" aria-label="OSC VOC (M) settings" data-osc-voc-editor>
     <div class="editor-title">OSC VOC (M)</div>
     <label class="control-row">
-      <span>Carrier waveform</span>
+      <span>{{ t('Carrier waveform') }}</span>
       <select aria-label="OSC VOC carrier waveform" :value="parameters.waveform" @change="setNumber('waveform', $event)">
-        <option :value="0">Saw</option>
-        <option :value="1">Square</option>
-        <option :value="2">Pulse</option>
+        <option :value="0">{{ t('Saw') }}</option>
+        <option :value="1">{{ t('Square') }}</option>
+        <option :value="2">{{ t('Pulse') }}</option>
       </select>
     </label>
     <label class="control-row">
-      <span>MIDI channel</span>
+      <span>{{ t('MIDI channel') }}</span>
       <select aria-label="OSC VOC MIDI channel" :value="parameters.midiChannel" @change="setNumber('midiChannel', $event)">
         <option v-for="channel in 16" :key="channel" :value="channel">{{ channel }}</option>
       </select>
     </label>
     <label class="control-row">
-      <span>Carrier transpose</span>
+      <span>{{ t('Carrier transpose') }}</span>
       <input aria-label="OSC VOC octave transpose" type="range" min="-24" max="24" step="1" :value="parameters.octaveSemitones" @input="setNumber('octaveSemitones', $event)" />
-      <output>{{ parameters.octaveSemitones }} st</output>
+      <output>{{ parameters.octaveSemitones }} {{ t('st') }}</output>
     </label>
     <label class="control-row">
-      <span>Effect mix</span>
+      <span>{{ t('Effect mix') }}</span>
       <input aria-label="OSC VOC effect mix" type="range" min="0" max="100" step="1" :value="parameters.mixPercent" @input="setNumber('mixPercent', $event)" />
       <output>{{ Math.round(parameters.mixPercent) }}%</output>
     </label>
@@ -31,11 +31,15 @@
       </button>
       <span role="status" aria-live="polite" data-midi-status>{{ midiStateText }}</span>
     </div>
-    <p class="hint">MIDI permission is requested only when Connect MIDI is pressed. {{ carrierVoiceHint }}</p>
+    <p class="hint">{{ t('MIDI permission is requested only when Connect MIDI is pressed.') }} {{ carrierVoiceHint }}</p>
   </section>
 </template>
 
 <script setup lang="ts">
+import { useUiLanguage } from '../../composables/useUiLanguage';
+
+const { t } = useUiLanguage();
+
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import { AudioEngine, type TrackFxMidiTarget } from '../../audio/AudioEngine';
 import type { MidiInputState } from '../../audio/MidiInputController';

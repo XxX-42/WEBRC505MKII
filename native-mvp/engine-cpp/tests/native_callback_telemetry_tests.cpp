@@ -52,9 +52,26 @@ struct NativeAudioCoreTestAccess {
     static void reset(NativeAudioCore& core) {core.resetRuntimeStateLocked();}
     static void running(NativeAudioCore& core,bool value) {core.engineRunning_.store(value);}
     static void fillAudioQueue(NativeAudioCore& core,bool nonFinite=false) {
-        NativeAudioCore::AudioBlock block;block.frames=128U;block.samples.fill(0.25f);
-        if(nonFinite) block.samples[0U]=std::numeric_limits<float>::quiet_NaN();
-        while(core.outputQueue_.push(block)) {}
+        std::array<float, 256U> block{};
+        block.fill(0.25f);
+        if (nonFinite) block[0U] = std::numeric_limits<float>::quiet_NaN();
+        while (core.outputQueue_.push(block.data(), block.size() / 2U)) {}
+    }
+    static void testAsymmetricRoute(NativeAudioCore& core) {
+        const std::array<float, 12U> input{1, 0, 2, 0, 3, 0, 4, 0, 5, 0, 6, 0};
+        assert(core.outputQueue_.push(input.data(), 2U));
+        assert(core.outputQueue_.push(input.data() + 4U, 4U));
+        prime(core);
+
+        std::array<float, 6U> stereo{};
+        run(core, 2U, stereo.data(), nullptr, 3U);
+        assert((stereo == std::array<float, 6U>{1, 0, 2, 0, 3, 0}));
+
+        core.deviceOutputChannels_ = 1U;
+        std::array<float, 6U> mono{0, 0, 0, -1, std::numeric_limits<float>::quiet_NaN(), 0};
+        run(core, 2U, mono.data(), nullptr, 3U);
+        assert(mono[0] == 2 && mono[1] == 2.5f && mono[2] == 3 && mono[3] == -1);
+        assert(core.telemetryNonFiniteOutput_.load() == 0U);
     }
     static void clearAndPrime(NativeAudioCore& core) {core.outputQueue_.clear();core.renderPrimed_.store(true);}
     static void prime(NativeAudioCore& core) {core.renderPrimed_.store(true);}
@@ -201,6 +218,11 @@ void testSeparateFlagsAndLifetimeReset() {
 }
 
 void testEarlyReturnsAndOversizeAreTimed() {
+    {
+        auto routed = std::make_unique<NativeAudioCore>();
+        NativeAudioCoreTestAccess::prepare(*routed);
+        NativeAudioCoreTestAccess::testAsymmetricRoute(*routed);
+    }
     NativeAudioCore core;NativeAudioCoreTestAccess::prepare(core);
     std::array<float,256U> output{};
     NativeAudioCoreTestAccess::run(core,2U,nullptr,nullptr);

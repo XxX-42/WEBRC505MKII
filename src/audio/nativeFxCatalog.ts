@@ -95,6 +95,17 @@ export function nativeCatalogFxOptions(status: NativeStatus | null, path: Native
     .map((entry) => NATIVE_CATALOG_FX_LABELS[entry.effectId]!);
 }
 
+// A reconnected filter has a cutoff, not a wet/dry mix. Recover the same
+// panel amount before it is used to initialize a different effect.
+export function nativeFilterAmount(effectId: string | null | undefined, parameters: Record<string, number>): number | undefined {
+  if (effectId !== 'filter.lpf' && effectId !== 'filter.bpf' && effectId !== 'filter.hpf') return undefined;
+  const cutoff = parameters.official_cutoff;
+  if (cutoff !== undefined && Number.isFinite(cutoff)) return Math.max(0, Math.min(100, cutoff));
+  const hz = parameters.cutoff_hz;
+  if (hz === undefined || !Number.isFinite(hz) || hz <= 0) return undefined;
+  return Math.max(0, Math.min(100, 100 * Math.log(hz / 20) / Math.log(1000)));
+}
+
 /** Generic 0–100 panel amount mapped to the Native catalog's semantic controls. */
 export function nativeCatalogMacroParameters(type: string, amount: number): Record<string, number> {
   const value = Number.isFinite(amount) ? Math.max(0, Math.min(100, amount)) / 100 : 0;

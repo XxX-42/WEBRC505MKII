@@ -1,4 +1,4 @@
-import type { LcdRgb } from './Rc505LcdRaster'
+import type { LcdInversion, LcdRgb } from './Rc505LcdRaster'
 
 interface AxisCoverage {
   offsets: Uint32Array
@@ -44,6 +44,10 @@ export class Rc505LcdProjection {
   private readonly rowPrefix: Uint32Array
   private readonly rowSample: Float32Array
   private readonly rowCoverage: Float32Array
+  private readonly foregroundRow: Uint8Array
+  private readonly negative: Uint8Array
+  private readonly sampleX?: Uint32Array
+  private readonly sampleY?: Uint32Array
   private target?: Uint8ClampedArray
   private packed?: Uint32Array
 
@@ -53,7 +57,7 @@ export class Rc505LcdProjection {
   readonly outputHeight: number
   readonly threshold: number
 
-  constructor(sourceWidth: number, sourceHeight: number, outputWidth: number, outputHeight: number, threshold = 0.25) {
+  constructor(sourceWidth: number, sourceHeight: number, outputWidth: number, outputHeight: number, threshold = 0.25, nativeGrid = false) {
     this.sourceWidth = sourceWidth
     this.sourceHeight = sourceHeight
     this.outputWidth = outputWidth
@@ -63,6 +67,12 @@ export class Rc505LcdProjection {
       throw new RangeError('LCD dimensions must be positive integers')
     }
     if (!Number.isFinite(threshold) || threshold <= 0 || threshold > 1) throw new RangeError('LCD threshold must be in (0, 1]')
+    // Sample inside each dot. Area pooling would thicken one-dot strokes
+    // when the backing raster is larger than the physical LCD canvas.
+    if (nativeGrid && outputWidth >= 128 && outputHeight >= 64) {
+      this.sampleX = Uint32Array.from({ length: outputWidth }, (_, x) => Math.floor((x + .5) * sourceWidth / outputWidth))
+      this.sampleY = Uint32Array.from({ length: outputHeight }, (_, y) => Math.floor((y + .5) * sourceHeight / outputHeight) * sourceWidth)
+    }
     const x = coverage(sourceWidth, outputWidth)
     this.y = coverage(sourceHeight, outputHeight)
     this.firstColumn = new Uint32Array(outputWidth)
@@ -70,6 +80,8 @@ export class Rc505LcdProjection {
     this.firstWeight = new Float32Array(outputWidth)
     this.lastWeight = new Float32Array(outputWidth)
     this.rowPrefix = new Uint32Array(sourceWidth + 1)
+    this.foregroundRow = new Uint8Array(sourceWidth)
+    this.negative = new Uint8Array(outputWidth)
     this.rowSample = new Float32Array(outputWidth)
     this.rowCoverage = new Float32Array(outputWidth)
     for (let px = 0; px < outputWidth; px++) {
@@ -81,7 +93,7 @@ export class Rc505LcdProjection {
     }
   }
 
-  writeRgba(source: Uint8Array, target: Uint8ClampedArray, offRgb: LcdRgb, onRgb: LcdRgb): void {
+  writeRgba(source: Uint8Array, target: Uint8ClampedArray, offRgb: LcdRgb, onRgb: LcdRgb, inversions: readonly LcdInversion[] = []): void {
     if (source.length !== this.sourceWidth * this.sourceHeight || target.length !== this.outputWidth * this.outputHeight * 4) {
       throw new RangeError('LCD projection buffer has incorrect length')
     }
@@ -90,6 +102,14 @@ export class Rc505LcdProjection {
       this.packed = target.byteOffset % 4 === 0 ? new Uint32Array(target.buffer, target.byteOffset, target.length / 4) : undefined
     }
     const off = pack(offRgb), on = pack(onRgb)
+    if (this.sampleX && this.sampleY && this.packed) {
+      let p = 0
+      for (let y = 0; y < this.outputHeight; y++) {
+        const row = this.sampleY[y]!
+        for (let x = 0; x < this.outputWidth; x++) this.packed[p++] = source[row + this.sampleX[x]!] ? on : off
+      }
+      return
+    }
     const y = this.y
     const rowSample = this.rowSample
     const rowCoverage = this.rowCoverage
@@ -99,14 +119,34 @@ export class Rc505LcdProjection {
       for (let yi = y.offsets[py]!; yi < y.offsets[py + 1]!; yi++) {
         const row = y.indices[yi]!
         if (row !== previousRow) {
-          this.sampleRow(source, row)
+          // Filter ink coverage in both polarities before applying the background.
+          // Only copy rows intersecting inverse video. Never mutate the framebuffer.
+          let normalized = false
+          for (const [left, top, right, bottom] of inversions) {
+            if (row < top || row >= bottom) continue
+            const offset = row * this.sourceWidth
+            if (!normalized) {
+              for (let x = 0; x < this.sourceWidth; x++) this.foregroundRow[x] = source[offset + x]!
+              normalized = true
+            }
+            for (let x = left; x < right; x++) this.foregroundRow[x] = 1 - source[offset + x]!
+          }
+          if (normalized) this.sampleRow(this.foregroundRow, 0)
+          else this.sampleRow(source, row)
           previousRow = row
         }
         const weight = y.weights[yi]!
         for (let px = 0; px < this.outputWidth; px++) rowCoverage[px] = rowCoverage[px]! + rowSample[px]! * weight
       }
+      this.negative.fill(0)
+      const center = (py + .5) * this.sourceHeight / this.outputHeight
+      const ratio = this.outputWidth / this.sourceWidth
+      for (const [left, top, right, bottom] of inversions) {
+        if (center >= top && center < bottom)
+          this.negative.fill(1, Math.ceil(left * ratio - .5), Math.ceil(right * ratio - .5))
+      }
       for (let px = 0; px < this.outputWidth; px++) {
-        const lit = rowCoverage[px]! + 1e-7 >= this.threshold
+        const lit = (rowCoverage[px]! + 1e-7 >= this.threshold) !== Boolean(this.negative[px])
         const index = py * this.outputWidth + px
         if (this.packed) this.packed[index] = lit ? on : off
         else {

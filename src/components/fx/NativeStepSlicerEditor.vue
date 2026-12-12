@@ -1,33 +1,33 @@
 <template>
   <section class="native-step-slicer" aria-label="Native Step Slicer settings" data-native-step-slicer-editor>
     <header class="editor-heading">
-      <strong>STEP SLICER</strong>
-      <span>{{ parameters.step_count }} STEPS</span>
+      <strong>{{ t('STEP SLICER') }}</strong>
+      <span>{{ parameters.step_count }} {{ t('STEPS') }}</span>
     </header>
 
     <div class="global-controls">
       <label>
-        <span>STEPS</span>
+        <span>{{ t('STEPS') }}</span>
         <select aria-label="Step count" :value="parameters.step_count" @change="setNumber('step_count', $event)">
           <option v-for="count in STEP_SLICER_COUNT_OPTIONS" :key="count" :value="count">{{ count }}</option>
         </select>
       </label>
       <label>
-        <span>RATE (BEATS)</span>
+        <span>{{ t('RATE (BEATS)') }}</span>
         <select aria-label="Step rate in beats" :value="parameters.rate_beats" @change="setNumber('rate_beats', $event)">
           <option v-for="rate in STEP_SLICER_RATE_OPTIONS" :key="rate" :value="rate">{{ rate }}</option>
         </select>
       </label>
       <label>
-        <span>DEPTH {{ Math.round(parameters.depth_percent) }}%</span>
+        <span>{{ t('DEPTH') }} {{ Math.round(parameters.depth_percent) }}%</span>
         <input aria-label="Depth percent" type="range" min="0" max="100" step="1" :value="parameters.depth_percent" @input="setNumber('depth_percent', $event)" />
       </label>
       <label>
-        <span>PAN {{ Math.round(parameters.pan_depth_percent) }}%</span>
+        <span>{{ t('PAN') }} {{ Math.round(parameters.pan_depth_percent) }}%</span>
         <input aria-label="Pan depth percent" type="range" min="0" max="100" step="1" :value="parameters.pan_depth_percent" @input="setNumber('pan_depth_percent', $event)" />
       </label>
       <label>
-        <span>FILTER {{ Math.round(parameters.filter_hz) }} HZ</span>
+        <span>{{ t('FILTER') }} {{ Math.round(parameters.filter_hz) }} {{ t('HZ') }}</span>
         <input aria-label="Filter cutoff in hertz" type="range" min="20" max="20000" step="10" :value="parameters.filter_hz" @input="setNumber('filter_hz', $event)" />
       </label>
     </div>
@@ -51,6 +51,10 @@
 </template>
 
 <script setup lang="ts">
+import { useUiLanguage } from '../../composables/useUiLanguage';
+
+const { t } = useUiLanguage();
+
 import { computed } from 'vue';
 import {
   createDefaultNativeStepSlicerParameters,

@@ -274,7 +274,11 @@ export interface NativeCallbackTelemetry {
   duration: {sourceKind: string; scope: string; samples: number | null; sampleResolutionFraction: number | null; recommendedMinimumSamplesForP999: number; binWidthNs: number; binCount: number; overflowSamples: number | null; histogram: number[] | null; p99UpperBoundNs: number | null; p999UpperBoundNs: number | null; quantileUnavailableReason: string | null; maximumNs: number | null};
 }
 
-export interface NativeStatus {
+export interface NativeStatus extends NativeAudioRouteFields {
+  systemUiLanguage?: string;
+  requestedBufferFrames?: number;
+  inputBufferFrames?: number;
+  outputBufferFrames?: number;
   /** Cryptographically random process incarnation; missing means the host cannot be safely correlated across restarts. */
   hostIncarnationId?: string;
   nativeStopTrackAcknowledgement?: { trackId: number; requestedRevision: number; appliedRevision: number; committedRevision: number };
@@ -291,6 +295,12 @@ export interface NativeStatus {
   nativeBounce?: { version: 1; bounceSw: boolean; bounceIn: boolean[]; bounceTrack: boolean[]; requestedRevision: number; appliedRevision: number; acceptedRevision?: number; sourceTap: 'pre-track-insert'; hardwareFxPlacementVerified: false };
   callbackTelemetry?: NativeCallbackTelemetry;
   mixerLevels?: number[];
+  mixerMeters?: {
+    version: number;
+    peaks: [number, number][];
+    inputMuted: boolean;
+    inputMuteRequested: boolean;
+  };
   nativeRecordPlay?: { version: 1; recActionAvailable: boolean; quantizeAvailable: boolean; quantize?: 'OFF' | 'MEASURE';
     recAction: 'REC->PLAY' | 'REC->DUB'; requestedRevision: number; appliedRevision: number;
     finishRequested: number[]; finishApplied: number[]; finishCancelled?: number[];
@@ -416,6 +426,8 @@ export interface NativeStatus {
     parameterSchemaVersion?: number;
     /** Host accepts complete authored snapshots; live removals may require stopped audio. */
     catalogParameterReplacement?: boolean;
+    liveSharedCatalogReplacement?: boolean;
+    liveSharedFilterReplacement?: boolean;
     implementedCatalogEffects?: string[];
     catalogEffectAvailability?: Array<{
       effectId: string;
@@ -642,7 +654,35 @@ export interface NativeHqRenderResult extends NativeTrackMetadata {
   readonly latencySamples: 0;
 }
 
-export interface NativeConfig {
+export interface NativeAudioRouteFields {
+  outputBackend?: NativeBackend;
+  inputChannel?: number;
+  inputChannelCount?: number;
+  outputChannel?: number;
+  outputChannelCount?: number;
+}
+
+export interface NativeAudioInterface {
+  id: string;
+  deviceId?: string;
+  name: string;
+  backend: NativeBackend;
+  channels: number;
+  sampleRates?: number[];
+  channelNames?: string[];
+  available?: boolean;
+}
+
+export interface NativeAudioRouteCatalog {
+  ok: boolean;
+  inputs: NativeAudioInterface[];
+  outputs: NativeAudioInterface[];
+  asioError?: string;
+}
+
+export interface NativeConfig extends NativeAudioRouteFields {
+  inputDeviceName?: string;
+  outputDeviceName?: string;
   backend: NativeBackend;
   inputDeviceId: string;
   outputDeviceId: string;
@@ -925,6 +965,10 @@ export class NativeBridgeClient {
 
   public async getDevices(): Promise<NativeDeviceCatalog> {
     return this.request<NativeDeviceCatalog>('/v1/devices');
+  }
+
+  public async getAudioRoutes(): Promise<NativeAudioRouteCatalog> {
+    return this.request<NativeAudioRouteCatalog>('/v1/audio/routes');
   }
 
   public async getStatus(): Promise<NativeStatus> {
@@ -2318,6 +2362,12 @@ export class NativeBridgeClient {
     globalThis.sessionStorage.removeItem(`${key}.releasePending`);
   }
 
+  public async setMixerInputMute(muted: boolean, hostIncarnationId: string): Promise<NativeStatus> {
+    return this.request<NativeStatus>('/v1/mixer/input-mute', {
+      method: 'POST', body: JSON.stringify({ muted, hostIncarnationId }),
+    });
+  }
+
   public async setMixerLevel(channel: number, percent: number): Promise<NativeStatus> {
     if (!Number.isInteger(channel) || channel < 0 || channel > 6 || !Number.isInteger(percent) || percent < 0 || percent > 200) throw new RangeError("Invalid mixer channel or level");
     return this.request<NativeStatus>('/v1/mixer/level', { method: 'POST', body: JSON.stringify({ channel, percent }) });
@@ -2673,33 +2723,41 @@ export class NativeBridgeClient {
     return this.request<NativeStatus>('/v1/transport/stop', { method: 'POST' });
   }
 
-  public async stopTrack(trackId: number, tempo?: NativeRecordTempoToken, callbackAckSupported = tempo !== undefined): Promise<NativeStatus> {
+  public async stopTrack(trackId: number, tempo?: NativeRecordTempoToken, callbackAckSupported = tempo !== undefined,
+    wasRecording = tempo !== undefined): Promise<NativeStatus> {
     const status = await this.requestTrackTransport('/v1/transport/stop', trackId, tempo);
-    return this.waitForStopAcknowledgement(trackId, status, callbackAckSupported);
+    return this.waitForStopAcknowledgement(trackId, status, callbackAckSupported, wasRecording);
   }
 
   public async emergencyStopTrack(trackId: number, tempo?: NativeRecordTempoToken): Promise<NativeStatus> {
     const status = await this.requestTrackTransport('/v1/transport/emergency-stop', trackId, tempo);
-    return this.waitForStopAcknowledgement(trackId, status, true, true);
+    return this.waitForStopAcknowledgement(trackId, status, true, true, true);
   }
 
   private async waitForStopAcknowledgement(trackId: number, initialStatus: NativeStatus, callbackAckSupported: boolean,
-    emergencySynchronizedStop = false): Promise<NativeStatus> {
+    requireCommit: boolean, emergencySynchronizedStop = false): Promise<NativeStatus> {
     let status = initialStatus;
     if (!callbackAckSupported) return status;
     const revision = status.nativeRecordPlay?.acceptedStopRequestRevision;
     if (!Number.isSafeInteger(revision) || revision! <= 0) throw new Error('Native STOP callback acknowledgement is unavailable.');
     const deadline = Date.now() + NATIVE_BRIDGE_REQUEST_TIMEOUT_MS;
     for (;;) {
+      if (status.hostIncarnationId !== initialStatus.hostIncarnationId) throw new Error('Native host changed during STOP.');
       if (status.nativeRecordPlay?.stopRequested?.[trackId - 1] !== revision) throw new Error('Native STOP request was superseded before callback acknowledgement.');
       if (emergencySynchronizedStop && status.nativeRecordPlay?.stopCancelled?.[trackId - 1] === revision) {
         throw new NativeBridgeHttpError('Native Rhythm phase changed before emergency STOP applied; the recording is retained. Retry measure STOP when phase is stable.', 409);
       }
+      if (status.nativeRecordPlay?.stopCancelled?.[trackId - 1] === revision) throw new Error('Native STOP was cancelled.');
       const appliedRevision = status.nativeRecordPlay?.stopApplied?.[trackId - 1];
       if (appliedRevision === revision) {
         const committedRevision = status.nativeRecordPlay?.stopCommittedRevision?.[trackId - 1];
         const stoppedTrack = status.nativeTracks?.find(track => track.trackId === trackId);
-        if (committedRevision === revision && stoppedTrack?.state === 'Stopped' &&
+        // Only finishing a take publishes a committed revision. Playback,
+        // overdub and idle STOP publish the applied revision with commit 0.
+        const committed = committedRevision === revision && stoppedTrack?.state === 'Stopped';
+        const ordinary = !requireCommit && committedRevision === 0 &&
+          (stoppedTrack?.state === 'Stopped' || stoppedTrack?.state === 'Empty');
+        if (stoppedTrack && (committed || ordinary) &&
             Number.isSafeInteger(stoppedTrack.contentRevision) &&
             Number.isSafeInteger(stoppedTrack.loopLengthSamples) && stoppedTrack.loopLengthSamples! >= 0) {
           return { ...status, nativeStopTrackAcknowledgement: {

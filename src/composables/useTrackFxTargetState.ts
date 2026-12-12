@@ -12,6 +12,7 @@ export type TrackFxTarget = BrowserTrackFxTarget | NativeTrackFxTarget;
 export interface TrackFxTargetRuntimeStatus {
   readonly pendingRestart?: boolean;
   readonly pendingApply?: boolean;
+  readonly bypassOnlyPending?: boolean;
   readonly outcomeUnknown?: boolean;
   readonly error?: string | null;
   readonly processingFaulted?: boolean;

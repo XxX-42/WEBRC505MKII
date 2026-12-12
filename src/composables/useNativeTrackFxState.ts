@@ -1,7 +1,7 @@
 import { sameNativeControlSnapshot } from '../audio/nativeFxParameterSnapshots';
 import { computed, nextTick, reactive, readonly, ref } from 'vue';
 import { AudioEngine } from '../audio/AudioEngine';
-import { nativeCatalogEffectId, nativeCatalogMacroParameters, NATIVE_CATALOG_EMPTY_LABEL, NATIVE_CATALOG_FX_LABELS } from '../audio/nativeFxCatalog';
+import { nativeCatalogEffectId, nativeCatalogMacroParameters, nativeFilterAmount, NATIVE_CATALOG_EMPTY_LABEL, NATIVE_CATALOG_FX_LABELS } from '../audio/nativeFxCatalog';
 import type { FxSlotId } from './usePanelFocus';
 
 export const NATIVE_TRACK_FX_STORAGE_KEY = 'webrc505_native_per_track_fx_v1';
@@ -53,7 +53,7 @@ export function readConfirmedNativeFxUiBank(path: 'input' | 'track', trackId = 0
     if (!type || !parameters || effect && slot.prepared !== true || Object.values(parameters).some((value) => !Number.isFinite(value))) throw new Error('Native FX readback contains unsupported authored parameters.');
     const value = effect === 'transpose' ? ((parameters.shift_semitones ?? 0) + 24) / 48 * 100
       : effect === 'pitch_bend' ? (parameters.range ?? 0) / 24 * 100
-        : parameters.mix_percent ?? parameters.mix ?? (parameters.wet_mix !== undefined ? parameters.wet_mix * 100 : 0);
+        : nativeFilterAmount(effect, parameters) ?? parameters.mix_percent ?? parameters.mix ?? (parameters.wet_mix !== undefined ? parameters.wet_mix * 100 : 0);
     return { id, type, active: !!effect && !slot.appliedBypassed, value: boundedAmount(value), parameters: { ...parameters } };
   });
 }

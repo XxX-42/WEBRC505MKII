@@ -1,7 +1,7 @@
-import { expect, test } from '@playwright/test';
+import { expect, test, type Page } from '@playwright/test';
 
-test('routes stable voiced ROBOT through PSOLA-lite and keeps formant control on Signalsmith', async ({ page }) => {
-  await page.goto('/?audio=browser');
+async function verifyRobot(page: Page, dsp: 'legacy' | 'wasm') {
+  await page.goto(`/?audio=browser&dsp=${dsp}`);
   const result = await page.evaluate(async () => {
     const sampleRate = 48_000;
     const render = async (fundamentalHz: number, pitchShift: number, formantShift: number, envelopeWidth = 0.65) => {
@@ -176,4 +176,9 @@ test('routes stable voiced ROBOT through PSOLA-lite and keeps formant control on
     .toBeGreaterThan(result.formantShifted.inputDb + 1.5);
   expect(result.formantPreserved.highFormantPower / result.formantPreserved.lowFormantPower)
     .toBeLessThan(result.formantShifted.highFormantPower / result.formantShifted.lowFormantPower);
-});
+}
+
+test('legacy ROBOT routes stable voiced pitch through PSOLA and independent formant through Signalsmith',
+  ({ page }) => verifyRobot(page, 'legacy'));
+test('shared C++ ROBOT routes stable voiced pitch through PSOLA and independent formant through Signalsmith',
+  ({ page }) => verifyRobot(page, 'wasm'));

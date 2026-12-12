@@ -26,7 +26,7 @@ public:
 
     NativeAutoRiffCore() noexcept = default;
 
-    [[nodiscard]] bool prepare(unsigned int sampleRate) noexcept;
+    [[nodiscard]] bool prepare(unsigned int sampleRate, bool browserPreset = false) noexcept;
     // Supported names are scale, rate/stepRate, sensitivity, mix, and their
     // auto-riff.* catalog IDs. Invalid or non-finite values are rejected.
     [[nodiscard]] bool setParameter(std::string_view name, float value) noexcept;
@@ -129,6 +129,7 @@ private:
     unsigned int stepPeriodSamples_ = 0U;
     unsigned int stepIndex_ = 0U;
     unsigned int scale_ = 0U;
+    bool browserPreset_ = false;
     unsigned int channelCount_ = 0U;
     std::uint64_t sampleCursor_ = 0U;
     std::uint64_t nextStepSample_ = 0U;

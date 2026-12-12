@@ -8,8 +8,8 @@ test('Classic LCD keeps its faceplate size and uses a native 128 by 64 pixel fra
   await page.setViewportSize({ width: 1920, height: 1080 });
   await page.goto('/?audio=browser&ui=classic');
   const lcd = screen(page);
-  await expect(lcd).toHaveCSS('width', '198px');
-  await expect(lcd).toHaveCSS('height', '103px');
+  await expect(lcd).toHaveCSS('width', '190px');
+  await expect(lcd).toHaveCSS('height', '96px');
   await expect(lcd).toHaveCSS('background-image', 'none');
   const pixels = lcd.locator('canvas.lcd-pixel-canvas');
   await expect(pixels).toHaveAttribute('data-render-width', '128');
@@ -33,22 +33,20 @@ test('Classic LCD keeps its faceplate size and uses a native 128 by 64 pixel fra
   await expect(lcd).toHaveAttribute('data-classic-screen', 'memory-number');
 });
 
-test('top buttons switch the actual LCD resolution and bitmap font at fixed panel size', async ({ page }) => {
+test('top buttons switch the actual LCD resolution with native glyphs at fixed panel size', async ({ page }) => {
   await page.setViewportSize({ width: 1440, height: 900 });
   await page.goto('/?audio=browser&ui=classic');
   const source = screen(page).locator('.lcd-pixel-canvas');
   await expect(source).toHaveAttribute('data-painted', 'true');
   await source.evaluate(canvas => canvas.setAttribute('data-test-original', 'yes'));
   const originalSize = await source.evaluate((canvas: HTMLCanvasElement) => [canvas.clientWidth, canvas.clientHeight, canvas.width, canvas.height]);
-  const profiles = [[1, 'Tiny5 BDF'], [2, 'Tiny5 400'], [4, 'Tiny5 375'],
-    [8, 'Tiny5 350'], [16, 'Tiny5 325']] as const;
-  for (const [factor, font] of profiles) {
+  for (const factor of [1, 2, 4, 8, 16]) {
     const button = page.getByTestId('lcd-scale-' + factor);
     await button.click();
     await expect(button).toHaveAttribute('aria-pressed', 'true');
     await expect(source).toHaveAttribute('data-render-width', String(128 * factor));
     await expect(source).toHaveAttribute('data-render-height', String(64 * factor));
-    await expect(source).toHaveAttribute('data-lcd-font', font);
+    await expect(source).toHaveAttribute('data-lcd-font', 'RC505 eng04');
     await expect(source).toHaveAttribute('data-test-original', 'yes');
     await expect(page.locator('canvas.lcd-pixel-canvas')).toHaveCount(1);
     expect(await source.evaluate((canvas: HTMLCanvasElement) => [canvas.clientWidth, canvas.clientHeight, canvas.width, canvas.height])).toEqual(originalSize);
@@ -324,7 +322,7 @@ test('Classic preview accepts input and opens LCD pages without changing audio o
   await expect(ring).toHaveAttribute('data-indicator-pattern', 'measure-position');
   await record.click();
   await expect(record).toHaveAttribute('data-led-color', 'yellow');
-  await expect(ring).toHaveAttribute('data-indicator-pattern', 'tempo-blink');
+  await expect(ring).toHaveAttribute('data-indicator-pattern', 'measure-position');
   const fx = track.locator('[data-track-control="fx"]');
   await fx.click();
   await expect(fx).toHaveAttribute('data-led-color', 'red');
@@ -341,7 +339,8 @@ test('Classic preview accepts input and opens LCD pages without changing audio o
   await expect(record).toHaveAttribute('data-led-color', 'green');
   await expect(all).toHaveAttribute('data-led-on', 'true');
   await all.click();
-  await expect(record).toHaveAttribute('data-led-on', 'false');
+  await expect(record).toHaveAttribute('data-led-color', 'red');
+  await expect(ring).toHaveAttribute('data-indicator-pattern', 'steady');
   await stop.focus();
   await page.keyboard.down('Space');
   await expect(ring).toHaveAttribute('data-indicator-pattern', 'off');
@@ -352,8 +351,8 @@ test('Classic preview accepts input and opens LCD pages without changing audio o
   await expect(rhythm).toHaveAttribute('data-led-on', 'true');
   const fader = track.locator('.fader-input');
   const level = await fader.inputValue();
-  await fader.press('ArrowUp');
-  await expect(fader).toHaveValue(String(Number(level) + 1));
+  await fader.press('ArrowDown');
+  await expect(fader).toHaveValue(String(Number(level) - 1));
   const master = control(page, 'output-level');
   const output = await master.getAttribute('aria-valuenow');
   await master.press('ArrowDown');

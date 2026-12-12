@@ -16,7 +16,7 @@
       "title": "MEMORY NUMBER",
       "screen": "memory-number",
       "status": "partial",
-      "notes": "Actual current number/name and tempo. Physical lock/pedal indicators are unmodeled.",
+      "notes": "Actual current number/name and tempo. Knob lock and MIC 1/2 phantom power icons (p. 8) stay hidden without hardware readback.",
       "occurrences": [
         {
           "page": 8,
@@ -253,7 +253,7 @@
       "title": "TEMPO prompt",
       "screen": "tempo",
       "status": "partial",
-      "notes": "TAP opens; knob 4 edits integer/decimal. Hardware lock/pedal context and exact return timer unverified.",
+      "notes": "TAP opens; knob 4 edits integer/decimal. MIC 1/2 phantom power icons require hardware readback. Exact return timer unverified.",
       "occurrences": [
         {
           "page": 11,

@@ -150,7 +150,7 @@ function activateField(index: number): void {
       <template v-if="field">
         <template v-if="layout === 'parameter-dials'">
           <button v-if="hasDetails(field)" type="button" class="lcd-field-details" :data-testid="`lcd-details-${field.key}`"
-            :aria-label="`Details for ${field.label}`" :title="textFor(field).fullText" @click.stop="emit('details', index)">…</button>
+            :aria-label="`Details for ${field.label}`" :title="textFor(field).fullText" @click.stop="emit('details', index)"></button>
           <output class="lcd-dial-value" :data-lcd-text="field.key" :for="fieldId(field.key)" :title="textFor(field).fullText">{{ field.kind === 'action' ? '' : textFor(field).shortValue }}</output>
           <div class="lcd-dial-control">
             <button v-if="field.kind === 'boolean'" type="button" class="lcd-field-toggle lcd-pixel-switch"
@@ -291,7 +291,7 @@ function activateField(index: number): void {
 }
 .lcd-parameter-columns .lcd-field-card { position: relative; }
 .lcd-field-details { position: absolute; top: 40%; right: 0; z-index: 2; width: 10px; height: 12px; margin: 0; padding: 0; border: 0; background: transparent; color: inherit; font: 12px/10px monospace; cursor: pointer; opacity: 0; }
-.lcd-field-card:hover > .lcd-field-details, .lcd-field-details:focus-visible { opacity: 1; }
+.lcd-field-details:focus-visible { opacity: 1; outline: 1px solid currentColor; }
 .lcd-dial-value { display: -webkit-box; width: 100%; overflow: hidden; -webkit-box-orient: vertical; -webkit-line-clamp: 2; white-space: pre-line; overflow-wrap: normal; text-align: center; font-size: 10px; line-height: 10px; font-weight: 700; }
 .lcd-dial-control { position: relative; display: flex; align-items: center; justify-content: center; align-self: stretch; width: 100%; min-height: 0; }
 .lcd-dial-control :deep(.lcd-parameter-dial) { width: 30px; height: min(30px, 100%); max-width: 100%; }

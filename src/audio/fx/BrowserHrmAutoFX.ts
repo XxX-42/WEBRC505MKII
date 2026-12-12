@@ -2,6 +2,7 @@ import { officialFormantSemitones, officialPitchDefaults } from './dsp/OfficialP
 import { createLiveInputTransposeNode, type LiveInputTransposeNode } from '../pitch/signalsmith';
 import type { MidiNoteEvent } from '../MidiInputController';
 import type { FXBase } from './FXBase';
+import { createCppPitchFxWorklet, loadCppFxWorklet, usesBrowserWasmEngine, type CppPitchFxWorklet } from '../wasm/cppFxWorklet';
 
 type FailureHandler = (error: Error) => void;
 type FailureKind = 'parameter' | 'runtime' | null;
@@ -31,6 +32,9 @@ const MAX_PENDING_MIDI_MESSAGES = 128;
 const MAX_LIVE_LATENCY_SECONDS = 0.1;
 const MAX_ALIGNMENT_DELAY_SECONDS = 0.1;
 const INACTIVE_TARGET = -128;
+const CPP_KEYS = {
+  hrmAutoKey: 'key', hrmAutoScale: 'scale', hrmAutoMidiChannel: 'midi-channel', hrmAutoMixPercent: 'mix_percent',
+} as const;
 
 /**
  * Browser HRM AUTO (M): sample-stamped MIDI/YIN analysis runs in the shared
@@ -60,6 +64,9 @@ export class BrowserHrmAutoFX implements FXBase {
   private readonly pendingMidiMessages: PendingMidiMessage[] = [];
   private analyzerNode: AudioWorkletNode | null = null;
   private voiceNodes: [LiveInputTransposeNode, LiveInputTransposeNode] | null = null;
+  private readonly usesCpp = usesBrowserWasmEngine('dsp');
+  private cppWorklet: CppPitchFxWorklet | null = null;
+  private cppLatencySamples: number | null = null;
   private officialActive = false;
   private officialValues: Record<string, number> = { voice: 4, formant: 0, pan: 0, hrm_mode: 1, key: 0, d_level: 100, hrm_level: 80 };
   private voicePan: StereoPannerNode | null = null;
@@ -109,21 +116,23 @@ export class BrowserHrmAutoFX implements FXBase {
   }
 
   get latencySeconds(): number {
+    if (this.cppLatencySamples !== null) return this.cppLatencySamples / this.context.sampleRate;
     if (!this.voiceNodes) return 0;
     return Math.max(this.voiceNodes[0].latencySeconds, this.voiceNodes[1].latencySeconds);
   }
 
   get latencySamples(): number {
+    if (this.cppLatencySamples !== null) return this.cppLatencySamples;
     if (!this.voiceNodes) return 0;
     return Math.max(this.voiceNodes[0].latencySamples, this.voiceNodes[1].latencySamples);
   }
 
-  /** True only when both host pitch voices and the MIDI analyzer are connected. */
   get processorReady(): boolean {
-    return !this.disposed && !this.failed && this.error === '' && this.analyzerNode !== null && this.voiceNodes !== null;
+    return !this.disposed && !this.failed && this.error === '' && this.analyzerNode !== null &&
+      (this.voiceNodes !== null || this.cppLatencySamples !== null);
   }
 
-  get activeMidiVoiceCount(): number { return this.currentVoiceCount; }
+  get activeMidiVoiceCount(): number { return this.bypassed ? 0 : this.currentVoiceCount; }
 
   setParam(key: string, value: number): void {
     if (this.disposed) return;
@@ -173,7 +182,8 @@ export class BrowserHrmAutoFX implements FXBase {
     }
 
     this.parameters = { ...this.parameters, [parameterKey]: bounded };
-    this.analyzerNode?.port.postMessage({ type: 'configure', parameters: { [parameterKey]: bounded } });
+    const runtimeKey = this.usesCpp ? CPP_KEYS[parameterKey] : parameterKey;
+    this.analyzerNode?.port.postMessage({ type: 'configure', parameters: { [runtimeKey]: bounded } });
     this.clearParameterFailure(key);
     this.applyRouting();
   }
@@ -196,6 +206,12 @@ export class BrowserHrmAutoFX implements FXBase {
     this.parameters.hrmAutoOfficialHrmMode = this.officialValues.hrm_mode!;
     this.parameters.hrmAutoKey = this.officialValues.key!;
     this.parameters.hrmAutoScale = 0;
+    if (this.usesCpp) {
+      this.analyzerNode?.port.postMessage({ type: 'configure', parameters: { [key]: value } });
+      this.clearParameterFailure(key);
+      this.applyRouting();
+      return;
+    }
     if (name === 'pan') {
       if (!this.voicePan) {
         if (typeof this.context.createStereoPanner !== 'function') {
@@ -282,7 +298,7 @@ export class BrowserHrmAutoFX implements FXBase {
   setBypass(bypass: boolean): void {
     if (this.disposed) return;
     this.bypassed = bypass;
-    this.analyzerNode?.port.postMessage({ type: 'set-bypass', value: bypass, rampFrames: 0 });
+    this.analyzerNode?.port.postMessage({ type: 'set-bypass', value: bypass, rampFrames: this.usesCpp ? 128 : 0 });
     this.applyRouting();
   }
 
@@ -302,7 +318,8 @@ export class BrowserHrmAutoFX implements FXBase {
     this.pendingMidiMessages.length = 0;
     this.input.disconnect();
     this.directGain.disconnect();
-    if (this.analyzerNode) {
+    if (this.cppWorklet) this.cppWorklet.dispose();
+    else if (this.analyzerNode) {
       this.analyzerNode.port.onmessage = null;
       this.analyzerNode.onprocessorerror = null;
     }
@@ -324,6 +341,10 @@ export class BrowserHrmAutoFX implements FXBase {
     try {
       if (!this.context.audioWorklet || typeof AudioWorkletNode === 'undefined') {
         throw new Error('AudioWorklet is unavailable.');
+      }
+      if (this.usesCpp) {
+        await this.installCppProcessor();
+        return;
       }
       await this.ensureModule();
       if (this.disposed) return;
@@ -396,10 +417,11 @@ export class BrowserHrmAutoFX implements FXBase {
       this.flushPendingMidiMessages();
       this.applyRouting();
     } catch (cause) {
+      this.cppWorklet?.dispose();
       createdNodes.forEach((node) => node.disconnect());
       if (this.disposed) return;
       this.voiceNodes = null;
-      if (this.analyzerNode) {
+      if (!this.cppWorklet && this.analyzerNode) {
         this.analyzerNode.port.onmessage = null;
         this.analyzerNode.onprocessorerror = null;
       }
@@ -408,6 +430,31 @@ export class BrowserHrmAutoFX implements FXBase {
       const error = cause instanceof Error ? cause : new Error(String(cause));
       this.failRuntime(`Browser HRM AUTO unavailable: ${error.message}`);
     }
+  }
+
+  private async installCppProcessor(): Promise<void> {
+    const module = await loadCppFxWorklet(this.context);
+    if (this.disposed) return;
+    const { mix, ...controls } = this.getParameterSnapshot();
+    const worklet = createCppPitchFxWorklet(this.context, module, 'hrm_auto_m', 2, { mix_percent: mix, ...controls },
+      this.bypassed, message => this.failRuntime(message), (raw) => {
+        if (this.disposed) return;
+        const message = raw as HrmAutoTargetMessage | null;
+        if (message?.type === 'hrm-auto-target' && typeof message.voiceCount === 'number') {
+          this.currentVoiceCount = message.voiceCount;
+        } else if (message?.type === 'midi-rejected' && typeof message.message === 'string') {
+          this.reportError(message.message);
+        }
+      });
+    this.cppWorklet = worklet;
+    this.analyzerNode = worklet.node;
+    const latency = await worklet.ready;
+    if (this.disposed) return;
+    this.cppLatencySamples = latency;
+    this.input.connect(worklet.node);
+    worklet.node.connect(this.dryGain);
+    this.flushPendingMidiMessages();
+    this.applyRouting();
   }
 
   private handleWorkletMessage(raw: unknown): void {
@@ -520,6 +567,12 @@ export class BrowserHrmAutoFX implements FXBase {
   }
 
   private applyRouting(atTime = this.context.currentTime): void {
+    if (this.usesCpp) {
+      const direct = this.bypassed || this.failed || this.cppLatencySamples === null;
+      this.directGain.gain.setTargetAtTime(direct ? 1 : 0, atTime, 0.005);
+      this.dryGain.gain.setTargetAtTime(direct ? 0 : 1, atTime, 0.005);
+      return;
+    }
     const direct = this.bypassed || this.failed || !this.analyzerNode ? 1 : 0;
     const activeVoiceCount = direct ? 0 : this.currentVoiceCount;
     const mix = this.parameters.hrmAutoMixPercent / 100;

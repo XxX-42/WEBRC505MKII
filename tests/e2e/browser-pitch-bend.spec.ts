@@ -4,7 +4,7 @@ test('sweeps up and down on a running AudioContext, then bypasses and retriggers
   await page.goto('/?audio=browser');
 
   const result = await page.evaluate(async () => {
-    const context = new AudioContext({ sampleRate: 48_000, latencyHint: 'interactive' });
+    const context = new AudioContext({ sampleRate: 48_000, latencyHint: 'interactive', sinkId: { type: 'none' } } as AudioContextOptions);
     await context.resume();
     const { BrowserPitchBendFX } = await import('/src/audio/fx/BrowserPitchBendFX.ts');
     const fx = new BrowserPitchBendFX(context);
@@ -17,10 +17,12 @@ test('sweeps up and down on a running AudioContext, then bypasses and retriggers
     const liveNode = (fx as unknown as { pitchNode: AudioWorkletNode }).pitchNode;
     const acknowledgedPoints: Array<{ semitones: number; outputTime: number }> = [];
     liveNode.port.addEventListener('message', (event: MessageEvent) => {
-      const message = event.data as [string | number, unknown];
-      const value = message[1] as { semitones?: number; output?: number } | undefined;
+      const message = event.data;
+      const legacy = Array.isArray(message);
+      const id = legacy ? message[0] : message?.type === 'reply' ? message.id : null;
+      const value = legacy ? message[1] : message?.value;
       if (
-        typeof message[0] === 'number' &&
+        typeof id === 'number' &&
         typeof value?.semitones === 'number' &&
         typeof value.output === 'number'
       ) {
@@ -34,12 +36,9 @@ test('sweeps up and down on a running AudioContext, then bypasses and retriggers
     const analyser = context.createAnalyser();
     analyser.fftSize = 8192;
     analyser.smoothingTimeConstant = 0;
-    const silentDestination = context.createGain();
-    silentDestination.gain.value = 0;
     oscillator.connect(fx.input);
     fx.output.connect(analyser);
-    analyser.connect(silentDestination);
-    silentDestination.connect(context.destination);
+    analyser.connect(context.destination);
     oscillator.start();
 
     const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));

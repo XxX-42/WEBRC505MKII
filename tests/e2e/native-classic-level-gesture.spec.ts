@@ -25,17 +25,18 @@ test('TRACK LEVEL retains encoder deltas through a delayed Native ACK', async ({
       }
       await route.continue();
     });
-    const knob = page.locator('[data-panel-control="screen-encoder-1"]');
+    const knob = page.getByRole('slider', { name: 'TRACK LEVEL screen control', exact: true });
+    await expect(knob).toHaveAttribute('aria-disabled', 'false');
     await knob.focus(); await page.keyboard.press('ArrowUp');
     await expect.poll(() => writes).toEqual([101]);
     await page.keyboard.press('ArrowUp'); await page.keyboard.press('ArrowUp');
     await expect(knob).toHaveAttribute('aria-disabled', 'false');
-    await expect(field.locator('input')).toHaveValue('100');
+    await expect(field.locator('input')).toHaveValue('103');
+    await expect(knob).toHaveAttribute('aria-valuenow', '103');
     expect(writes).toEqual([101]);
     release!();
+    await expect.poll(() => writes).toEqual([101, 103]);
+    await expect.poll(async () => (await (await fetch('http://127.0.0.1:18755/v1/status')).json()).mixerLevels[2]).toBe(103);
     await expect(field.locator('input')).toHaveValue('103');
-    expect(writes).toEqual([101, 103]);
-    const status = await (await fetch('http://127.0.0.1:18755/v1/status')).json();
-    expect(status.mixerLevels[2]).toBe(103);
   } finally { release?.(); host?.kill(); }
 });

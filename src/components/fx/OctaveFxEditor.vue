@@ -1,8 +1,8 @@
 <template>
   <section class="octave-editor" aria-label="OCTAVE settings" data-octave-editor>
     <header class="editor-heading">
-      <strong>OCTAVE</strong>
-      <span>THREE INDEPENDENT PITCH VOICES</span>
+      <strong>{{ t('OCTAVE') }}</strong>
+      <span>{{ t('THREE INDEPENDENT PITCH VOICES') }}</span>
     </header>
     <div class="octave-controls">
       <label class="octave-control">
@@ -18,15 +18,19 @@
         <input aria-label="OCTAVE plus 12 level" type="range" min="0" max="100" step="1" :value="parameters.plus12Level" @input="setNumber('plus12Level', $event)" />
       </label>
       <label class="octave-control">
-        <span>HARMONY MIX {{ Math.round(parameters.mixPercent) }}%</span>
+        <span>{{ t('HARMONY MIX') }} {{ Math.round(parameters.mixPercent) }}%</span>
         <input aria-label="OCTAVE harmony mix percent" type="range" min="0" max="100" step="1" :value="parameters.mixPercent" @input="setNumber('mixPercent', $event)" />
       </label>
     </div>
-    <p class="octave-note">Three fixed Signalsmith pitch voices are added to latency-aligned full-level dry audio. Pitch tracking sensitivity and formant preservation are unsupported.</p>
+    <p class="octave-note">{{ t('Three fixed Signalsmith pitch voices are added to latency-aligned full-level dry audio. Pitch tracking sensitivity and formant preservation are unsupported.') }}</p>
   </section>
 </template>
 
 <script setup lang="ts">
+import { useUiLanguage } from '../../composables/useUiLanguage';
+
+const { t } = useUiLanguage();
+
 import { computed } from 'vue';
 import {
   createDefaultOctaveParameters,

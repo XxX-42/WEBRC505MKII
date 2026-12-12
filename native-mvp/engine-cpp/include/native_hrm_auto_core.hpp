@@ -45,6 +45,7 @@ public:
         Scale scale = Scale::Major;
         std::uint8_t midiChannel = 1U; // MIDI channel number, 1..16
         float mixPercent = 70.0f;      // 0..100; Browser HRM AUTO default
+        bool webAudio = false;         // single owner, 24 ms streaming preset
     };
 
     // Standard MIDI channel-voice note message. Status uses 0x8n / 0x9n,
@@ -198,6 +199,7 @@ private:
     std::atomic<std::uint64_t> enqueueFloorFrame_{0U};
     Config config_{};
     std::uint64_t lastEnqueuedFrame_ = 0U;
+    std::uint64_t dryValidFromFrame_ = 0U;
     std::atomic<std::uint64_t> lateEventCount_{0U};
     std::atomic<std::uint64_t> overflowCount_{0U};
     std::atomic<std::uint64_t> rejectedEventCount_{0U};
@@ -218,6 +220,8 @@ private:
     dsp::ParameterSmoother officialPan_{0.0f};
     dsp::ParameterSmoother officialDirect_{1.0f};
     dsp::ParameterSmoother officialHarmony_{0.8f};
+    dsp::ParameterSmoother webVoiceGainA_{0.0f};
+    dsp::ParameterSmoother webVoiceGainB_{0.0f};
     bool prepared_ = false;
 };
 

@@ -49,6 +49,19 @@ struct CrossfadeGains {
     float second = 0.0f;
 };
 
+// Stereo balance follows the same channel-folding law in both engine
+// targets. The caller owns fader automation and pan coefficient caching.
+struct StereoFrame {
+    float left;
+    float right;
+};
+
+[[nodiscard]] inline StereoFrame panStereo(float left, float right, bool panLeft,
+    float cosine, float sine) noexcept {
+    if (panLeft) return {left + right * sine, right * cosine};
+    return {left * cosine, right + left * sine};
+}
+
 // Position is clamped to [0, 1]. Endpoints are exactly (1, 0) and (0, 1).
 [[nodiscard]] CrossfadeGains equalPowerCrossfadeGains(float position) noexcept;
 [[nodiscard]] float equalPowerCrossfade(float first, float second, float position) noexcept;

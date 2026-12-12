@@ -147,7 +147,7 @@ test('changes pitch on a running AudioContext after the Signalsmith delay', asyn
   await page.goto('/?audio=browser');
 
   const result = await page.evaluate(async () => {
-    const context = new AudioContext({ sampleRate: 48_000, latencyHint: 'interactive' });
+    const context = new AudioContext({ sampleRate: 48_000, latencyHint: 'interactive', sinkId: { type: 'none' } } as AudioContextOptions);
     await context.resume();
     const { BrowserTransposeFX } = await import('/src/audio/fx/BrowserTransposeFX.ts');
     const fx = new BrowserTransposeFX(context);
@@ -160,12 +160,9 @@ test('changes pitch on a running AudioContext after the Signalsmith delay', asyn
     const analyser = context.createAnalyser();
     analyser.fftSize = 32_768;
     analyser.smoothingTimeConstant = 0;
-    const silentDestination = context.createGain();
-    silentDestination.gain.value = 0;
     oscillator.connect(fx.input);
     fx.output.connect(analyser);
-    analyser.connect(silentDestination);
-    silentDestination.connect(context.destination);
+    analyser.connect(context.destination);
     oscillator.start();
     await new Promise((resolve) => setTimeout(resolve, 900));
 

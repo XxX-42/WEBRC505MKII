@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { computed } from 'vue';
 import { LatestMixerWrites } from '../../src/composables/latestMixerWrites';
 
 describe('latest mixer writes', () => {
@@ -15,12 +16,18 @@ describe('latest mixer writes', () => {
     let release!: () => void;
     const first = new Promise<void>(resolve => { release = resolve; });
     const write = async (value: number) => { sent.push(value); if (sent.length === 1) await first; };
+    const display = computed(() => queue.target('native:1', 5));
+    expect(display.value).toBe(5);
     queue.submit('native:1', 10, write, () => true, () => {});
+    expect(display.value).toBe(10);
     queue.submit('native:1', 20, write, () => true, () => {});
+    expect(display.value).toBe(20);
     queue.submit('native:1', 30, write, () => true, () => {});
+    expect(display.value).toBe(30);
     expect(sent).toEqual([10]);
     release(); await new Promise(resolve => setTimeout(resolve, 0));
     expect(sent).toEqual([10, 30]);
+    expect(display.value).toBe(5);
   });
   it('discards queued targets after an uncertain failure', async () => {
     const queue = new LatestMixerWrites(); let reject!: (e: Error) => void;

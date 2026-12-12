@@ -1,48 +1,52 @@
 <template>
   <details class="native-catalog-parameters" data-native-catalog-parameters>
-    <summary>Named controls · {{ title }}</summary>
-    <p class="native-catalog-help">Blank fields follow the amount control or processor default. Official controls override overlapping extensions. Changes are saved only after Native ACK. Removing authored fields while audio is running may require stopping Native audio before applying.</p>
-    <p v-if="schema.legacyAliases.length" class="native-catalog-help">Legacy API aliases remain accepted: {{ schema.legacyAliases.map((item) => item.id).join(', ') }}</p>
+    <summary>{{ t('Named controls ·') }} {{ t(title) }}</summary>
+    <p class="native-catalog-help">{{ t('Blank fields follow the amount control or processor default. Official controls override overlapping extensions. Changes are saved only after Native ACK. Removing authored fields while audio is running may require stopping Native audio before applying.') }}</p>
+    <p v-if="schema.legacyAliases.length" class="native-catalog-help">{{ t('Legacy API aliases remain accepted:') }} {{ schema.legacyAliases.map((item) => item.id).join(', ') }}</p>
     <label v-for="descriptor in schema.parameters" :key="descriptor.id" class="native-catalog-field">
-      <span>{{ descriptor.provenance === 'extension' ? 'Extension · ' : 'RC · ' }}{{ descriptor.label }} <small>{{ descriptor.unit || descriptor.id }}</small></span>
-      <small v-if="descriptor.limitation">PARTIAL: {{ descriptor.limitation }}</small>
+      <span>{{ descriptor.provenance === 'extension' ? t('Extension · ') : 'RC · ' }}{{ t(descriptor.label) }} <small>{{ descriptor.unit ? t(descriptor.unit) : descriptor.id }}</small></span>
+      <small v-if="descriptor.limitation">{{ t('PARTIAL:') }} {{ feedback(descriptor.limitation) }}</small>
       <select
         v-if="descriptor.discrete && descriptor.discreteValues?.length"
-        :aria-label="`${title} ${descriptor.id}`"
+        :aria-label="language === 'zh-CN' ? t('{panel} {parameter}', { panel: t(title), parameter: t(descriptor.label) }) : `${title} ${descriptor.id}`"
         :value="draft[descriptor.id] ?? ''"
         :disabled="disabled"
         @change="updateSelect(descriptor.id, $event)"
       >
-        <option value="">Follow amount / default ({{ fallbackValue(descriptor.id, descriptor.defaultValue) }})</option>
-        <option v-for="choice in descriptor.discreteValues" :key="choice" :value="choice">{{ descriptor.options?.find(option => option.value === choice)?.label ?? choice }}</option>
+        <option value="">{{ t('Follow amount / default (') }}{{ fallbackValue(descriptor.id, descriptor.defaultValue) }})</option>
+        <option v-for="choice in descriptor.discreteValues" :key="choice" :value="choice">{{ t(descriptor.options?.find(option => option.value === choice)?.label ?? String(choice)) }}</option>
       </select>
       <input
         v-else
         type="number"
-        :aria-label="`${title} ${descriptor.id}`"
+        :aria-label="language === 'zh-CN' ? t('{panel} {parameter}', { panel: t(title), parameter: t(descriptor.label) }) : `${title} ${descriptor.id}`"
         :value="draft[descriptor.id] ?? ''"
-        :placeholder="`Macro/default ${fallbackValue(descriptor.id, descriptor.defaultValue)}`"
+        :placeholder="t('Macro/default {value}', { value: fallbackValue(descriptor.id, descriptor.defaultValue) })"
         :min="descriptor.minimum"
         :max="descriptor.maximum"
         :step="descriptor.step ?? stepFor(descriptor.minimum, descriptor.maximum, descriptor.defaultValue)"
         :disabled="disabled"
         @input="updateNumber(descriptor.id, $event)"
       />
-      <select v-if="!descriptor.discrete && descriptor.options?.length" :aria-label="`${title} ${descriptor.id} special value`" :disabled="disabled" :value="draft[descriptor.id] ?? ''" @change="updateSelect(descriptor.id, $event)">
-        <option value="">Manual value / default</option>
-        <option v-for="choice in descriptor.options" :key="choice.value" :value="choice.value">{{ choice.label }}</option>
+      <select v-if="!descriptor.discrete && descriptor.options?.length" :aria-label="language === 'zh-CN' ? t('{panel} {parameter} special value', { panel: t(title), parameter: t(descriptor.label) }) : `${title} ${descriptor.id} special value`" :disabled="disabled" :value="draft[descriptor.id] ?? ''" @change="updateSelect(descriptor.id, $event)">
+        <option value="">{{ t('Manual value / default') }}</option>
+        <option v-for="choice in descriptor.options" :key="choice.value" :value="choice.value">{{ t(choice.label) }}</option>
       </select>
-      <small v-if="descriptor.provenance === 'official-interface'">Guide p.{{ descriptor.sourcePage }} · {{ descriptor.documentedDefault === null ? 'Default undocumented' : `Documented default ${descriptor.documentedDefault}` }} · clean-room DSP, not hardware-verified</small>
+      <small v-if="descriptor.provenance === 'official-interface'">{{ t('Guide p.') }}{{ descriptor.sourcePage }} · {{ descriptor.documentedDefault == null ? t('Default undocumented') : t('Documented default {value}', { value: descriptor.documentedDefault }) }} · {{ t('clean-room DSP, not hardware-verified') }}</small>
     </label>
     <div class="native-catalog-actions">
-      <button type="button" :disabled="disabled || !validDraft" @click="apply">Apply named controls</button>
-      <button type="button" :disabled="disabled || !Object.keys(modelValue).length" @click="reset">Reset to macro/default</button>
+      <button type="button" :disabled="disabled || !validDraft" @click="apply">{{ t('Apply named controls') }}</button>
+      <button type="button" :disabled="disabled || !Object.keys(modelValue).length" @click="reset">{{ t('Reset to macro/default') }}</button>
     </div>
-    <p class="native-catalog-status" role="status" aria-live="polite">{{ statusText }}</p>
+    <p class="native-catalog-status" role="status" aria-live="polite">{{ feedback(statusText) }}</p>
   </details>
 </template>
 
 <script setup lang="ts">
+import { useUiLanguage } from '../../composables/useUiLanguage';
+
+const { language, t, feedback } = useUiLanguage();
+
 import { computed, ref, watch } from 'vue';
 import type { NativeCatalogFxSlotRuntime } from '../../audio/NativeAudioEngine';
 import { findOfficialEffect, findOfficialRuntimeParameter, mergeOfficialParameterEdit, isOfficialRuntimeValueValid } from '../../audio/fx/official/parameters';

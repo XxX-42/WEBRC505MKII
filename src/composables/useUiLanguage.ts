@@ -1,20 +1,291 @@
-import { readonly, ref, watch } from 'vue';
+import { computed, readonly, ref, watch } from 'vue';
+import { advancedChinese, translateAdvancedUiMessage } from './uiAdvancedChinese';
 
 export type UiLanguage = 'en' | 'zh-CN';
 
 const LANGUAGE_KEY = 'webrc505.ui-language.v1';
 
-function readLanguage(): UiLanguage {
-  try { return globalThis.localStorage?.getItem(LANGUAGE_KEY) === 'zh-CN' ? 'zh-CN' : 'en'; }
-  catch { return 'en'; }
+type LanguagePreference = UiLanguage | 'system';
+
+function readPreference(): LanguagePreference {
+  try {
+    const saved = globalThis.localStorage?.getItem(LANGUAGE_KEY);
+    if (saved === 'zh-CN' || saved === 'en') return saved;
+  } catch { /* Use the default without storage. */ }
+  return 'system';
 }
 
-const language = ref<UiLanguage>(readLanguage());
+const preference = ref<LanguagePreference>(readPreference());
+const browserLocale = ref(globalThis.navigator?.language ?? '');
+const hostLocale = ref('');
+const language = computed<UiLanguage>(() => preference.value === 'system'
+  ? (/^zh(?:-|$)/i.test(hostLocale.value || browserLocale.value) ? 'zh-CN' : 'en') : preference.value);
+
+if (typeof window !== 'undefined') {
+  window.addEventListener('languagechange', () => { browserLocale.value = navigator.language; });
+}
+
+export function setNativeSystemUiLanguage(locale: string): void {
+  hostLocale.value = locale;
+}
+
 watch(language, (value) => {
   if (typeof document !== 'undefined') document.documentElement.lang = value;
 }, { immediate: true });
 
 const chinese: Readonly<Record<string, string>> = {
+  "EDIT / FX BANK": "编辑／效果组",
+  "EDIT": "编辑",
+  "BANK": "效果组",
+  "UNAVAILABLE:": "不可用：",
+  "ACTIVE": "已启用",
+  "PARAM": "参数",
+  "SLOT": "槽位",
+  "Amount": "强度",
+  "Effect": "效果",
+  "PARTIAL:": "部分支持：",
+  "Choose algorithm explicitly": "请选择具体算法",
+  "Numeric value / special choice": "数值／特殊选项",
+  "Legacy JSON aliases accepted:": "也支持以下旧版 JSON 键名：",
+  "Apply descriptor controls": "应用参数",
+  "Reset named overrides to macro/default": "清除单独设置，恢复旋钮值或默认值",
+  "Advanced named parameter JSON": "高级参数（JSON）",
+  "Named parameter overrides (JSON)": "参数覆盖（JSON）",
+  "Apply named parameters": "应用参数",
+  "Named fields use Native-published IDs, bounds, and discrete choices. Requested values remain pending until the host revision is applied.": "参数编号、范围和选项由本机引擎提供。引擎应用后才确认新值。",
+  "Named controls unavailable: this Native host does not advertise a valid descriptor schema": "本机引擎未提供有效的参数定义，无法使用单独参数控件",
+  "This host does not advertise a valid Native parameter schema. Ranges are not guessed; advanced JSON remains host-validated.": "本机引擎未提供有效的参数定义。高级 JSON 仍由引擎验证。",
+  "Independent Native A → B → C → D before the shared post-mix bank": "本机独立效果按 A → B → C → D 处理，再进入混音后的共享效果组",
+  "Independent A → B → C → D, before the shared bank": "独立效果按 A → B → C → D 处理，再进入共享效果组",
+  "BEAT SHIFT and VINYL FLICK use a separate experimental per-loop source-transport route; they are not A–D inserts.": "BEAT SHIFT 和 VINYL FLICK 使用各循环独立的实验性源播放路径，位于 A–D 插入效果之前。",
+  "Named controls": "单独参数",
+  "Blank fields follow the amount control or the processor default. Named edits override individual controls.": "留空时跟随强度旋钮或处理器默认值。填写参数会单独覆盖对应值。",
+  "Follow amount / default": "跟随强度旋钮／默认值",
+  "Preparing": "正在准备",
+  "FX TARGET": "效果目标",
+  "Shared bank (post-mix)": "共享效果组（混音后）",
+  "Track": "轨道",
+  "APPLY PER TRACK · UNAVAILABLE": "按轨道应用不可用",
+  "The shared post-mix FX bank has no per-track apply route.": "混音后的共享效果组没有逐轨应用通道。",
+  "The shared post-mix FX bank has no per-track apply route. Select an independent Track FX target to edit that track.": "混音后的共享效果组没有逐轨应用通道。要编辑单轨效果，请选择该轨的独立效果。",
+  "ONSET-TRIGGERED SCALE QUANTIZATION": "起音触发的音阶量化",
+  "SCALE": "音阶",
+  "STEP RATE": "步进速度",
+  "ONSET SENSITIVITY": "起音灵敏度",
+  "EFFECT MIX": "效果混合",
+  "Experimental pitch sequencing. Sensitivity sets the onset threshold; mix controls the pitch-shifted signal.": "实验性音高序列。灵敏度控制起音门限，混合量控制变调信号占比。",
+  "Named controls ·": "单独参数 ·",
+  "Blank fields follow the amount control or processor default. Named edits are saved per slot and effect; the amount control affects legacy extensions, while explicit RC controls stay authoritative.": "留空时跟随强度旋钮或处理器默认值。参数按槽位和效果保存，手动设置的 RC 参数优先于旧版扩展。",
+  "Reset named controls": "重置单独参数",
+  "VOICE CHARACTER": "人声风格",
+  "CHARACTER": "风格",
+  "PITCH SNAP": "音高吸附",
+  "TONE": "音色",
+  "MICRO-LOOP / CLEAN-ROOM MODEL": "微循环自研模型",
+  "CAPTURE": "采集",
+  "Capture or release FREEZE loop": "采集或释放冻结循环",
+  "Micro-loop mode only. Spectral freeze is unavailable. Captured audio is volatile and resets on reload.": "仅支持微循环。频谱冻结不可用。重新加载会清除已采集的音频。",
+  "OCTAVE-DOWN TRACKER / CLEAN-ROOM MODEL": "低八度跟踪自研模型",
+  "TRACKING": "跟踪",
+  "OCTAVE BLEND": "八度混合",
+  "BODY": "低频厚度",
+  "CLEAN-ROOM MIDI HARMONY CONTROLS": "自研 MIDI 和声控制",
+  "KEY": "调性",
+  "MIDI CHANNEL": "MIDI 通道",
+  "MIDI channel": "MIDI 通道",
+  "Experimental clean-room control mapping; pitch tracking and harmony voicing may differ from the hardware. MIDI access is requested only after pressing Connect MIDI.": "实验性自研控制。音高跟踪和和声配置可能与硬件不同。按下连接 MIDI 后才申请权限。",
+  "Loop source transport · Track": "循环源播放 · 轨道",
+  "This read-head stage shifts the stored loop before its A–D inserts. It is separate from, and is not an ordered A–D insert. Settings are saved in this browser's local preferences; project archives do not include FX settings.": "此模块在 A–D 插入效果之前移动循环的读取位置。设置保存在当前浏览器，工程存档不包含这些效果设置。",
+  "Source transport": "源播放",
+  "Off": "关闭",
+  "BEAT SHIFT · experimental": "BEAT SHIFT · 实验功能",
+  "VINYL FLICK · experimental": "VINYL FLICK · 实验功能",
+  "Apply Off to Track": "关闭该轨源播放效果",
+  "Use Shared Track FX Source Route": "使用共享轨道效果的源播放路径",
+  "Beat offset": "拍数偏移",
+  "beats": "拍",
+  "Retarget crossfade": "切换交叉淡化",
+  "The Browser follows the shared Transport BPM. The Native route receives the current BPM with each setting update.": "浏览器跟随共享传输速度。本机路径在每次设置更新时接收当前速度。",
+  "Platter speed target": "转盘目标速度",
+  "Motor return": "电机回稳",
+  "Brake": "制动",
+  "Dry/wet mix": "干湿混合",
+  "Project-defined control: −100% targets 0×, 0% targets 1×, +100% targets 2×. Mix blends the original loop with the motor-driven read-head; it does not scale the speed target. Experimental, not sound-quality accepted.": "速度为 −100% 时目标为 0 倍，0% 时为 1 倍，+100% 时为 2 倍。混合量只调节原循环与转盘处理后信号的比例。此功能仍处于实验阶段，音质尚未验收。",
+  "TWO INDEPENDENT HARMONY VOICES": "两路独立和声",
+  "VOICE 1": "声部 1",
+  "VOICE 2": "声部 2",
+  "PAN": "声像",
+  "HARMONY MIX": "和声混合",
+  "The original stays centered at full level; two shifted voices are added as one panned harmony bus. Formant preservation is unsupported. Native mono Input rejects non-center pan; stereo Track output supports pan.": "原声保持居中和原电平，两路变调声音混为一路可调声像的和声。暂不支持共振峰保持。本机单声道输入只支持居中，立体声轨道输出支持声像调节。",
+  "Blank fields follow the amount control or processor default. Official controls override overlapping extensions. Changes are saved only after Native ACK. Removing authored fields while audio is running may require stopping Native audio before applying.": "留空时跟随强度旋钮或处理器默认值。官方参数优先于同类扩展。收到本机确认后才保存。运行时移除已有参数，可能需要先停止本机音频。",
+  "Legacy API aliases remain accepted:": "仍接受以下旧版接口别名：",
+  "Follow amount / default (": "跟随强度旋钮／默认值（",
+  "Manual value / default": "手动值／默认值",
+  "Guide p.": "指南第",
+  "Apply named controls": "应用单独参数",
+  "Reset to macro/default": "恢复旋钮值／默认值",
+  "STEPS": "步数",
+  "STEP COUNT": "步数",
+  "RATE (BEATS)": "步长（拍）",
+  "RATE / BEATS": "步长（拍）",
+  "DEPTH": "深度",
+  "FILTER": "滤波",
+  "THREE INDEPENDENT PITCH VOICES": "三路独立变调声部",
+  "Three fixed Signalsmith pitch voices are added to latency-aligned full-level dry audio. Pitch tracking sensitivity and formant preservation are unsupported.": "三路固定的 Signalsmith 变调声部与延迟对齐的原声叠加。暂不支持音高跟踪灵敏度和共振峰保持。",
+  "Carrier waveform": "载波波形",
+  "Saw": "锯齿波",
+  "Square": "方波",
+  "Pulse": "脉冲波",
+  "Carrier transpose": "载波移调",
+  "Effect mix": "效果混合",
+  "MIDI permission is requested only when Connect MIDI is pressed.": "仅在按下连接 MIDI 时申请权限。",
+  "ONE-SHOT SWEEP ON ACTIVATE": "开启时执行一次扫频变调",
+  "RANGE": "范围",
+  "TIME": "时间",
+  "DIRECTION": "方向",
+  "UP": "向上",
+  "DOWN": "向下",
+  "MIX": "混合",
+  "Activation sweeps from unshifted pitch to the selected interval, then holds. Bypass resets the next activation.": "开启时从原音高滑到所选音程并保持。旁路后再次开启会重新滑音。",
+  "MODEL": "型号",
+  "GAIN": "增益",
+  "BASS": "低频",
+  "MIDDLE": "中频",
+  "TREBLE": "高频",
+  "LEVEL": "电平",
+  "FIXED-PITCH VOICE CHARACTER": "固定音高人声",
+  "TARGET PITCH": "目标音高",
+  "FORMANT SHIFT": "共振峰偏移",
+  "Experimental monophonic formant compensation preserves formants at 0 st and shifts independently at nonzero values. Polyphonic tracking, sound quality, and Roland fidelity are not verified.": "实验性单音共振峰补偿。设为 0 半音时保持共振峰，其他值单独移动共振峰。复音跟踪、音质及与原机的一致性尚未验证。",
+  "QUANTIZED STEREO SLICE / CLEAN-ROOM MODEL": "量化立体声切片自研模型",
+  "SLICE": "切片",
+  "DECAY": "衰减",
+  "PITCH": "音高",
+  "FORWARD": "正向",
+  "REVERSE": "反向",
+  "ALTERNATE": "交替",
+  "Auto-captures and retriggers while active. Pitch changes playback rate and slice duration.": "开启时自动采集并重复触发。音高会同时改变播放速度和切片时长。",
+  "ALT PAN": "交替声像",
+  "LPF CUTOFF": "低通截止频率",
+  "Slot fader sets depth · tempo follows transport BPM": "槽位推子控制深度，速度跟随传输速度",
+  "SENSITIVITY": "灵敏度",
+  "WAVEFORM": "波形",
+  "FILTERBANK CARRIER": "滤波器组载波",
+  "FILTERBANK BANDS": "滤波器组频带",
+  "CARRIER": "载波",
+  "Voice input": "人声输入",
+  "Internal saw": "内部锯齿波",
+  "Internal square": "内部方波",
+  "Uses an envelope-following analysis filterbank to modulate the selected carrier. Formant shifting is unsupported and rejected.": "分析滤波器组跟踪输入包络，并用它调制所选载波。不支持共振峰移位。",
+  "st": "半音",
+  "ST": "半音",
+  "ms": "毫秒",
+  "MS": "毫秒",
+  "Hz": "赫兹",
+  "HZ": "赫兹",
+  "fr": "帧",
+  "IO": "输入／输出",
+  "BYPASSED": "已旁路",
+  "BYPASS": "旁路",
+  "ACTIVATE": "启用",
+  "Extension · ": "扩展 · ",
+  "SHARED BANK · POST-MIX": "共享效果组 · 混音后",
+  "(independent)": "（独立）",
+  "Choose effect": "选择效果",
+  "Toggle input FX edit mode": "切换输入效果编辑模式",
+  "Toggle track FX edit mode": "切换轨道效果编辑模式",
+  "TRACK FX": "轨道效果",
+  "Native per-track FX slots": "本机逐轨效果槽位",
+  "Native per-track FX type": "本机逐轨效果类型",
+  "Native per-track FX amount": "本机逐轨效果强度",
+  "Toggle Native per-track FX slot": "切换本机逐轨效果开关",
+  "Native per-track named parameter JSON": "本机逐轨参数（JSON）",
+  "Per-track FX slots": "逐轨效果槽位",
+  "Per-track FX type": "逐轨效果类型",
+  "Per-track FX amount": "逐轨效果强度",
+  "Toggle per-track FX slot": "切换逐轨效果开关",
+  "Track FX target": "轨道效果目标",
+  "Native Track FX target": "本机轨道效果目标",
+  "Connect MIDI": "连接 MIDI",
+  "Disconnect MIDI": "断开 MIDI",
+  "STEP SLICER": "步进切片器",
+  "OCTAVE": "八度",
+  "PREAMP": "前级放大",
+  "FREEZE": "冻结",
+  "ROLL": "卷动",
+  "ROBOT": "机器人音色",
+  "SYNTH": "合成器",
+  "VOCODER": "声码器",
+  "PITCH BEND": "弯音",
+  "{count} seconds": "{count} 秒",
+  "TRACK {track} · SLOT {slot}": "轨道 {track} · 槽位 {slot}",
+  "Track {track} (independent)": "轨道 {track}（独立）",
+  "SLOT {slot} {state}": "槽位 {slot} · {state}",
+  "TRACK {track}": "轨道 {track}",
+  "Choose a Native input and output to complete the first audio setup.": "首次使用请选择本机音频的输入和输出接口。",
+  "The saved Native audio profile is too large. Configure audio again.": "已保存的本机音频配置过大，请重新配置。",
+  "The saved Native audio profile version is unsupported. Configure audio again.": "当前版本不支持已保存的本机音频配置，请重新配置。",
+  "The saved Native audio profile is incomplete.": "已保存的本机音频配置不完整。",
+  "The saved Native audio profile needs both device selections.": "本机音频配置需要同时选择输入和输出接口。",
+  "WARNING: Enabling browser monitoring with speakers may cause loud feedback.": "注意：使用扬声器开启浏览器监听可能引起反馈啸叫。",
+  "Use headphones only.": "请只使用耳机。",
+  "Continue?": "是否继续？",
+  "NATIVE FX WAITING FOR API ACK": "正在等待本机效果确认",
+  "WAITING FOR NATIVE API ACK": "正在等待本机接口确认",
+  "NATIVE PER-TRACK FX STATUS UNAVAILABLE": "无法读取本机逐轨效果状态",
+  "NATIVE PER-TRACK CATALOG UNAVAILABLE": "本机逐轨效果列表不可用",
+  "EMPTY SLOT": "空槽位",
+  "OUTCOME UNKNOWN": "结果未知",
+  "NOT APPLIED": "未应用",
+  "PENDING": "等待确认",
+  "Check Native host revision": "请检查本机宿主的设置版本",
+  "ON/OFF": "开／关",
+  "CHOOSE INPUT DEVICE": "选择输入设备",
+  "Native audio unavailable.": "本机音频不可用。",
+  "Browser audio unavailable.": "浏览器音频不可用。",
+  "Unable to connect to Native audio.": "无法连接本机音频。",
+  "Default": "默认",
+  "Unassigned": "未分配",
+  "Unknown": "未知",
+  "STOP": "停止",
+  "PLAY": "播放",
+  "RECORD": "录音",
+  "NONE": "无",
+  "MONO": "单声道",
+  "FAILED": "失败",
+  "WAITING FOR HOST": "等待本机宿主",
+  "Native preview rhythm must be stopped before starting Native audio.": "请先停止本机节奏预览，再启动本机音频。",
+  "ALL PLAY requires at least two eligible Native tracks.": "全部播放至少需要两条可播放的本机轨道。",
+  "ALL STOP requires at least two eligible Native tracks.": "全部停止至少需要两条可停止的本机轨道。",
+  "Native ALL cancellation requires a complete host-bound batch receipt.": "取消本机全轨操作需要完整的宿主批量回执。",
+  "Audio diagnostic received.": "音频引擎返回了诊断信息。",
+  "Show original diagnostic": "查看原始诊断",
+  "Hide original diagnostic": "收起原始诊断",
+  "Native audio operation failed.": "本机音频操作失败。",
+  "The bridge did not report selectable buffer sizes.": "本机桥接未报告可选的缓冲区大小。",
+  "Start Native audio before applying saved FX.": "开启本机音频后才能应用已保存的效果。",
+  "Native host does not support this control.": "当前本机宿主不支持这项控制。",
+  "UNMEASURED": "未测量",
+  "HEAVY FX RISK": "高负载效果风险",
+  "DEADLINE RISK": "音频回调超时风险",
+  "LIVE UNVERIFIED · REF 48k/1024": "实际运行未验证 · 参考 48 千赫／1024 帧",
+  "Select Native audio to inspect its running configuration.": "切换到本机音频可检查其运行配置。",
+  "Waiting for a running Native audio host.": "正在等待本机音频宿主运行。",
+  "Native callback timing is unavailable.": "无法读取本机音频回调计时。",
+  "Heavy FX exceeded the callback deadline in the software benchmark.": "软件基准中，高负载效果超过了音频回调时限。",
+  "A comparable software profile missed its callback deadline.": "相近配置在软件基准中出现了音频回调超时。",
+  "Live profile unverified. The bridge does not report callback confirmation for all rhythm settings.": "实际运行尚未验证。桥接未报告所有节奏设置的回调确认。",
+  "This configuration is outside the measured software profiles.": "当前配置不在已测的软件基准范围内。",
+  "Native readback is unavailable.": "无法回读本机状态。",
+  "Software reference at 48 kHz: 1024 frames (21.333 ms) had 0 misses in two runs of 3000 callbacks. At 256 and 512 frames at least one run missed its deadline.": "48 千赫的软件参考结果：1024 帧（21.333 毫秒）下，两轮各 3000 次回调均无超时。256 和 512 帧分别至少有一轮出现超时。",
+  "Five stereo tracks playing, all shared gates on, no private FX, Pitch off. Input A–D: LPF, Manual Pan, Dynamics, Radio. Track A–D: Chorus, Reverb, Tape Echo, Stereo Enhance. All eight used default parameters.": "测试条件为五条立体声轨道播放、共享效果全部开启、独立效果和变调关闭。输入使用低通、手动声像、动态、收音机；轨道使用合唱、混响、磁带回声、立体声增强。八个效果均用默认参数。",
+  "Rhythm on: 120 BPM, kit 1, pattern 1, variation A, main, swing 50, 1/16, volume 50.": "节奏开启：120 BPM、鼓组 1、节奏型 1、变奏 A、主段、摇摆 50、十六分音符、音量 50。",
+  "loading": "加载中",
+  "seconds": "秒",
+  "MILLISECONDS": "毫秒",
+  "hz": "赫兹",
+  "frames": "帧",
+  "AudioWorklet module failed": "浏览器音频处理模块加载失败",
   "ALLOW MICROPHONE": "请允许麦克风",
   "CONNECTING {mode}": "正在连接{mode}音频",
   "BROWSER · CLICK START AUDIO": "浏览器 · 请点击启动音频",
@@ -30,6 +301,48 @@ const chinese: Readonly<Record<string, string>> = {
   "RESUME RECOVERED AUDIO": "恢复音频输出",
   "WARMING…": "正在预热…",
   "CONNECT INPUT": "连接输入",
+  "CONNECT NATIVE": "连接本机",
+  "CONFIGURE NATIVE AUDIO": "配置本机音频",
+  "LOOPER AUDIO": "录放音频",
+  "DIRECT MONITOR": "低延迟直通监听",
+  "MONITOR INPUT INTERFACE": "监听来源接口",
+  "MONITOR OUTPUT INTERFACE": "监听输出接口",
+  "Driver accepts {count} frames.": "驱动当前只接受 {count} 帧。",
+  "Direct monitoring routes the selected hardware input to the selected hardware output. It uses its own stream.": "直通监听将选定的硬件输入直接送往选定的输出，使用独立音频流。",
+  "Stop the Native looper audio from the Windows tray to use direct monitoring. Loops stay in memory.": "请从 Windows 托盘停止本机录放音频后再开启直通监听。现有循环保留在内存中。",
+  "SYSTEM DEFAULT": "系统默认",
+  "AUTOMATIC CHANNELS": "自动选择通道",
+  "APPLY BROWSER AUDIO SETTINGS": "应用浏览器音频设置",
+  "Choose automatic channels first to detect available channels after connecting.": "首次连接请选择自动通道，连接后可选择浏览器检测到的通道。",
+  "This browser can use only the system default output interface.": "此浏览器只支持使用系统默认输出接口。",
+  "INPUT INTERFACE": "输入接口",
+  "OUTPUT INTERFACE": "输出接口",
+  "SELECT AUDIO INTERFACE": "请选择接口",
+  "SELECT CHANNEL": "请选择通道",
+  "No common sample rate for the selected interfaces.": "所选接口没有共同支持的采样率。",
+  "INPUT CHANNELS": "输入通道",
+  "OUTPUT CHANNELS": "输出通道",
+  "DRIVER DEFAULT": "驱动默认",
+  "STEREO": "立体声",
+  "{size} (up to {rate} kHz / {seconds} s)": "{size}（最高 {rate} kHz，每轨 {seconds} 秒）",
+  "Native audio did not start.": "本机音频未能启动。",
+  "Native host did not confirm the selected device route.": "本机宿主未确认所选的音频设备和通道。",
+  "An audio device changed since it was selected. Refresh devices and select it again.": "所选音频设备已发生变化，请刷新设备列表后重新选择。",
+  "The selected channel is outside the input or output device's available range.": "所选通道超出了输入或输出设备支持的范围。",
+  "The selected input and output opened, but did not deliver audio callbacks.": "输入和输出设备已打开，但未收到音频回调。",
+  "DRIVER TEMPORARILY UNAVAILABLE": "驱动已安装，暂不可打开",
+  "ASIO input and output must use the same driver.": "ASIO 输入和输出需要使用同一个驱动。",
+  "MONITOR OUTPUT VOLUME": "监听输出音量",
+  "START DIRECT MONITOR": "开始直通监听",
+  "STOP DIRECT MONITOR": "停止直通监听",
+  "REFRESH DEVICES": "刷新设备",
+  "INPUT FRAMES": "输入帧数",
+  "OUTPUT FRAMES": "输出帧数",
+  "SOFTWARE PATH LATENCY": "软件链路延迟",
+  "NATIVE AUDIO NEEDS CONFIGURATION": "本机音频待配置",
+  "SELECT INPUT DEVICE": "选择输入设备",
+  "SELECT OUTPUT DEVICE": "选择输出设备",
+  "APPLY NATIVE AUDIO SETTINGS": "应用本机音频设置",
   "RETRY AUDIO": "重试音频",
   "START AUDIO": "启动音频",
   "Memory transaction is pending": "正在处理存储操作",
@@ -38,6 +351,10 @@ const chinese: Readonly<Record<string, string>> = {
   "NATIVE": "本机",
   "SETTINGS": "设置",
   "Language": "界面语言",
+  "Audio status": "音频状态",
+  "English": "英语",
+  "Simplified Chinese": "简体中文",
+  "Follow system": "跟随系统",
   "QUICK CLEAR": "快速清轨",
   "Double-click a track’s STOP button to clear only that track.": "双击某轨的 STOP 键，只清除该轨。",
   "Could not save QUICK CLEAR.": "无法保存快速清轨设置。",
@@ -183,12 +500,36 @@ const chinese: Readonly<Record<string, string>> = {
   "NATIVE AUDIO RECOVERING": "正在恢复本机音频",
   "NATIVE ENGINE STOPPED": "本机音频引擎已停止",
   "NATIVE AUDIO READY": "本机音频已就绪",
+  "REC ACTION FAILED": "录音操作失败",
+  "Record start is already pending.": "录音启动指令已提交，正在等待音频线程处理。",
+  "Showing the last detected devices. You can prepare a route while audio reconnects.": "正在显示上次检测到的设备。连接恢复前可以先选择接口和通道。",
+  "Reconnect Native audio to apply this route.": "本机音频重新连接后才能应用所选路由。",
+  "STOP FAILED": "停止失败",
+  "LEVEL FAILED": "音量设置失败",
+  "FX ROUTE FAILED": "效果路由设置失败",
+  "MIXER FAILED": "混音设置失败",
+  "MEMORY TRANSACTION PENDING": "正在处理存储操作",
+  "RHYTHM COMMAND PENDING": "等待节奏操作确认",
+  "APPLY IN ENHANCED": "请在增强工具中应用",
+  "FX DRAFT · APPLY IN ENHANCED": "效果参数待应用 · 请在增强工具中应用",
+  "WAIT FOR ACK": "正在等待确认",
+  "NAMED PARAMETERS PENDING · WAIT FOR NATIVE ACK": "参数修改正在等待本机确认",
+  "FX APPLIED · RUNTIME ACKNOWLEDGED": "效果已应用并收到运行确认",
+  "FX OUTCOME UNKNOWN · CHECK NATIVE STATUS": "效果操作结果未知，请检查本机状态",
+  "Native STOP callback acknowledgement is unavailable.": "无法读取本机音频线程对停止指令的确认。",
+  "Native STOP callback acknowledgement for this request was superseded.": "这次停止指令的本机确认已被后续操作覆盖。",
+  "Native STOP callback acknowledgement timed out.": "等待本机音频线程确认停止指令超时。",
+  "Native STOP callback acknowledgement timed out; do not resend automatically.": "等待本机音频线程确认停止指令超时。系统不会自动重发。",
+  "Native DUB MODE request was superseded before acknowledgement.": "本机叠录模式设置在收到确认前已被后续请求取代。",
+  "Native DUB MODE request was superseded before callback acknowledgement.": "本机叠录模式设置尚未收到音频线程确认，该请求已被取代。",
+  "Native DUB MODE callback acknowledgement did not match the request.": "本机音频线程确认的叠录模式与请求不一致。",
+  "Native bridge did not identify the accepted DUB MODE revision.": "本机桥接未返回已接受的叠录模式设置版本号。",
   "BROWSER: 5 TRACKS; LIMITED EFFECTS/RHYTHM; DSP PARITY INCOMPLETE": "浏览器：5 轨，部分效果和节奏可用，DSP 仍有差异",
   "NATIVE: {tracks} tracks; INPUT A–D {input}; TRACK A–D {track}": "本机：{tracks} 条循环轨；输入效果 A–D {input}；轨道效果 A–D {track}",
   "AVAILABLE": "可用",
   "UNAVAILABLE": "不可用",
   "FX editor": "效果编辑器",
-  "Project archives are software extensions. Hardware Memory parity is PARTIAL.": "工程存档是网页扩展功能。硬件 Memory 目前仅部分支持。",
+  "Project archives are software extensions. Hardware Memory parity is PARTIAL.": "工程存档是网页扩展功能。原机存储功能目前仅部分支持。",
   "Switching audio mode reloads the app and discards the current unsaved loops. Continue?": "切换音频模式会重新加载页面，并丢弃当前未保存的循环。是否继续？",
   "Applying Native FX briefly stops audio. Loops are retained at the current sample rate. Continue?": "应用本机效果会短暂停止音频。循环会以当前采样率保留。是否继续？",
   "KEEP PITCH": "保持音高",
@@ -257,18 +598,96 @@ const chinese: Readonly<Record<string, string>> = {
   "Switching audio mode discards unsaved audio, including the Master recording. Continue?": "切换音频模式会丢弃未保存的音频，包括总输出录音。是否继续？"
 };
 
+function translateNativeRevisionMessage(message: string): string {
+  const requestTimeout = /^Native bridge request (\S+) timed out after (\d+) ms\.$/.exec(message);
+  if (requestTimeout) return `本机音频服务在 ${requestTimeout[2]} 毫秒内未响应（${requestTimeout[1]}）。`;
+  const unreachable = /^Native bridge is unreachable at (https?:\/\/[^\s:]+(?::\d+)?)(?::\s|\.$|$)/i.exec(message);
+  if (unreachable) return '无法连接本机音频桥接（' + unreachable[1] + '）。请确认本机音频程序已启动。';
+  const fxAck = /^NATIVE API ACK: (.+); (\d+) PARAMETER\(S\) ACCEPTED$/.exec(message);
+  if (fxAck) return '本机已确认效果 ' + translateEffectName(fxAck[1]!) + '，已接受 ' + fxAck[2] + ' 个参数。';
+  const trackFxAck = /^API ACK (.+) · (\d+) PARAMETER\(S\) · REV (\d+|\?)$/.exec(message);
+  if (trackFxAck) return '本机已确认效果 ' + translateEffectName(trackFxAck[1]!) + ' · ' + trackFxAck[2] + ' 个参数 · 版本 ' + trackFxAck[3];
+  const fxPending = /^PENDING · (.+) · REV (\d+|\?)$/.exec(message);
+  if (fxPending) return '等待确认 · ' + translateEffectName(fxPending[1]!) + ' · 版本 ' + fxPending[2];
+  const fxRestart = /^SAVED; SETTINGS > RESTART NATIVE \/ APPLY FX TO APPLY (.+)$/.exec(message);
+  if (fxRestart) return '已保存。请在「设置 → 重启本机音频／应用效果」应用 ' + translateEffectName(fxRestart[1]!) + '。';
+  const loadConfig = /^([\d?]+) TRK · ([\d?]+) SHARED · ([\d?]+) PRIVATE · (.+)$/.exec(message);
+  if (loadConfig) return loadConfig[1] + ' 轨 · ' + loadConfig[2] + ' 项共享效果 · ' + loadConfig[3] + ' 项独立效果 · ' + (chinese[loadConfig[4]!] ?? loadConfig[4]);
+  const missingReadback = /^Missing confirmed readback: (.+)\.$/.exec(message);
+  if (missingReadback) {
+    const items: Record<string, string> = { timing: '回调计时', 'track state': '轨道状态', 'shared FX': '共享效果', 'private FX': '独立效果', pitch: '变调' };
+    return '以下数据未收到确认回读：' + missingReadback[1]!.split(', ').map(item => items[item] ?? item).join('、') + '。';
+  }
+  const frameCount = /^(\d+) fr$/.exec(message);
+  if (frameCount) return frameCount[1] + ' 帧';
+  const allTransport = /^Native ALL (PLAY|STOP) (?:failed|request rejected): (.+)$/.exec(message);
+  if (allTransport) {
+    const reason = chinese[allTransport[2]!] ?? '请查看原始诊断。';
+    return (allTransport[1] === 'PLAY' ? '本机全部播放失败：' : '本机全部停止失败：') + reason;
+  }
+  const waitForMemory = /^Wait for Native Memory generation (\d+) DUB MODE readback\.$/.exec(message);
+  if (waitForMemory) return '请等待本机回读第 ' + waitForMemory[1] + ' 次存储操作的叠录模式。';
+  const applyTimeout = /^Native DUB MODE revision (\d+) was accepted but not callback-applied within (\d+) ms\.$/.exec(message);
+  if (applyTimeout) return '本机已接受第 ' + applyTimeout[1] + ' 版叠录模式设置，音频线程在 ' + applyTimeout[2] + ' 毫秒内仍未应用。';
+  return message;
+}
+
+function knownChinese(message: string): string | undefined {
+  if (Object.prototype.hasOwnProperty.call(chinese, message)) return chinese[message];
+  if (Object.prototype.hasOwnProperty.call(advancedChinese, message)) return advancedChinese[message];
+  return undefined;
+}
+
+function translateKnownMessage(message: string): string {
+  const exact = knownChinese(message);
+  if (exact !== undefined) return exact;
+  const catalogTitle = /^(INPUT|SHARED TRACK) ([A-D]) · (.*)$/.exec(message);
+  if (catalogTitle) {
+    const path = catalogTitle[1] === 'INPUT' ? '输入效果' : '共享轨道效果';
+    return path + ' ' + catalogTitle[2] + ' · ' + translateEffectName(catalogTitle[3] ?? '');
+  }
+  const advanced = translateAdvancedUiMessage(message);
+  return advanced !== message ? advanced : translateNativeRevisionMessage(message);
+}
+
+function translateEffectName(name: string): string {
+  const suffix = / \((EXPERIMENTAL|CLEAN-ROOM)\)$/.exec(name);
+  const base = suffix ? name.slice(0, suffix.index) : name;
+  const key = base.replace(/^filter\./i, '').replace(/_/g, ' ').toUpperCase();
+  const effect = knownChinese(key) ?? knownChinese(base) ?? base;
+  return suffix ? effect + (suffix[1] === 'EXPERIMENTAL' ? '（实验）' : '（独立实现）') : effect;
+}
+
 export function useUiLanguage() {
   function setLanguage(value: string): void {
-    if (value !== 'en' && value !== 'zh-CN') return;
-    language.value = value;
+    if (value !== 'system' && value !== 'en' && value !== 'zh-CN') return;
+    preference.value = value;
     try { globalThis.localStorage?.setItem(LANGUAGE_KEY, value); }
     catch { /* Keep the current session usable without storage. */ }
   }
 
   function t(message: string, values?: Record<string, string | number>): string {
-    const text = language.value === 'zh-CN' && Object.prototype.hasOwnProperty.call(chinese, message) ? chinese[message]! : message;
+    const text = language.value === 'zh-CN'
+      ? translateKnownMessage(message) : message;
     return values ? text.replace(/\{(\w+)\}/g, (placeholder, key: string) => String(values[key] ?? placeholder)) : text;
   }
 
-  return { language: readonly(language), setLanguage, t };
+  function effectName(name: string): string {
+    return language.value === 'zh-CN' ? translateEffectName(name) : name;
+  }
+
+  function feedback(message: string): string {
+    if (language.value !== 'zh-CN') return message;
+    return message.split('\n').map(line => {
+      const detail = line.replace(/^Error:\s*/i, '');
+      const translated = t(detail);
+      const labeled = /^(NOT APPLIED|NATIVE FX NOT APPLIED|OUTCOME UNKNOWN|APPLY FAILED) · (.+)$/.exec(detail);
+      if (translated === detail && labeled) return t(labeled[1]!) + ' · ' + feedback(labeled[2]!);
+      return translated !== detail || !/[A-Za-z]{2,}/.test(detail) || /[\u3400-\u9FFF]/.test(detail)
+        ? translated : t('Audio diagnostic received.');
+    }).join('\n');
+  }
+
+  return { language, preference: readonly(preference), setLanguage, t, effectName, feedback };
+
 }

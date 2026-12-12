@@ -2,11 +2,11 @@
   <section class="electric-editor" aria-label="ELECTRIC settings" data-electric-editor>
     <header class="editor-heading">
       <strong>ELECTRIC</strong>
-      <span>VOICE CHARACTER</span>
+      <span>{{ t('VOICE CHARACTER') }}</span>
     </header>
     <div class="electric-controls">
       <label class="electric-control">
-        <span>CHARACTER</span>
+        <span>{{ t('CHARACTER') }}</span>
         <select
           aria-label="ELECTRIC character"
           :value="parameters.character"
@@ -18,7 +18,7 @@
         </select>
       </label>
       <label class="electric-control">
-        <span>PITCH SNAP {{ Math.round(parameters.pitchSnapPercent) }}%</span>
+        <span>{{ t('PITCH SNAP') }} {{ Math.round(parameters.pitchSnapPercent) }}%</span>
         <input
           aria-label="ELECTRIC pitch snap percent"
           type="range"
@@ -30,7 +30,7 @@
         />
       </label>
       <label class="electric-control">
-        <span>TONE {{ Math.round(parameters.toneHz) }} Hz</span>
+        <span>{{ t('TONE') }} {{ Math.round(parameters.toneHz) }} {{ t('Hz') }}</span>
         <input
           aria-label="ELECTRIC tone cutoff Hz"
           type="range"
@@ -42,7 +42,7 @@
         />
       </label>
       <label class="electric-control">
-        <span>EFFECT MIX {{ Math.round(parameters.mixPercent) }}%</span>
+        <span>{{ t('EFFECT MIX') }} {{ Math.round(parameters.mixPercent) }}%</span>
         <input
           aria-label="ELECTRIC effect mix percent"
           type="range"
@@ -58,6 +58,10 @@
 </template>
 
 <script setup lang="ts">
+import { useUiLanguage } from '../../composables/useUiLanguage';
+
+const { t } = useUiLanguage();
+
 import { computed } from 'vue';
 import {
   createDefaultElectricParameters,

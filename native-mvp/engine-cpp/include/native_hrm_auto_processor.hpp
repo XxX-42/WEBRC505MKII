@@ -21,6 +21,9 @@ public:
     [[nodiscard]] bool queueMidiEvent(bool noteOn, int channelOneBased, int note,
                                       int velocity, std::uint64_t absoluteFrame) noexcept;
     [[nodiscard]] std::uint64_t currentFrame() const noexcept { return core_.currentFrame(); }
+    [[nodiscard]] unsigned int heldNoteCount() const noexcept { return core_.heldNoteCount(); }
+    [[nodiscard]] unsigned int activeVoiceCount() const noexcept { return core_.activeVoiceCount(); }
+    [[nodiscard]] float targetSemitones(unsigned int voice) const noexcept { return core_.targetSemitones(voice); }
     [[nodiscard]] bool synchronizeFrame(std::uint64_t absoluteFrame) noexcept {
         return core_.synchronizeFrame(absoluteFrame);
     }
@@ -48,7 +51,7 @@ private:
     [[nodiscard]] unsigned int algorithmicLatencySamples() const noexcept override {
         return core_.latencyFrames();
     }
-    [[nodiscard]] bool usesBaseWetMix() const noexcept override { return !core_.officialControlsActive(); }
+    [[nodiscard]] bool usesBaseWetMix() const noexcept override { return !config_.webAudio && !core_.officialControlsActive(); }
 };
 
 } // namespace webrc::native

@@ -6,6 +6,7 @@ import { ProjectMemory, type NativeProjectImportRecoveryOption } from '../audio/
 import { PROJECT_ARCHIVE_LIMITS, readProjectArchiveVersion } from '../audio/projectArchive';
 import type { ProjectMemoryMetadata, ProjectRecoveryMetadata } from '../audio/projectMemoryStore';
 import { nativeCatalogMacroParameters } from '../audio/nativeFxCatalog';
+import { nativeFxDisplayValue } from '../audio/nativeFxParameterSnapshots';
 import { PREAMP_MODELS } from '../audio/preampParameters';
 import { SYNTH_WAVEFORMS } from '../audio/synthParameters';
 import { ROLL_DIRECTIONS, ROLL_SLICE_BEATS } from '../audio/rollParameters';
@@ -356,6 +357,38 @@ export function useDeviceScreenEditor(options: DeviceScreenEditorOptions = {}) {
   const pageCount = computed(() => device.state.editorPageCount);
   const fieldOptions = (labels: readonly string[]): DeviceScreenOption[] => labels.map((label, value) => ({ label, value }));
 
+  // Keep confirmed LCD values separate from the relative encoders' latest targets.
+  // Only the editor that issued a write may keep turning through its pending ACK.
+  const dialWrites = reactive(new Map<string, { target: number; done: Promise<void> }>());
+  const dialIdentity = () => engine.getMixerControlIdentity?.() ?? engine.getMode?.();
+  const dialKey = (field: string) => `${dialIdentity()}:${currentTrackId.value}:${field}`;
+  watch([() => device.state.page, pageIndex, currentTrackId, () => semanticMemory.state.busy,
+    () => { statusRevision.value; return dialIdentity(); }], () => dialWrites.clear(), { flush: 'sync' });
+  onScopeDispose(() => dialWrites.clear());
+
+  function submitDial(key: string, value: number, write: (target: number) => Promise<void>): Promise<void> {
+    const current = dialWrites.get(key);
+    if (current) {
+      current.target = value;
+      return current.done;
+    }
+    const entry = reactive({ target: value, done: Promise.resolve() });
+    dialWrites.set(key, entry);
+    entry.done = (async () => {
+      try {
+        let sent: number;
+        do {
+          sent = entry.target;
+          await write(sent);
+        } while (dialWrites.get(key) === entry && entry.target !== sent && !semanticMemory.state.busy
+          && engine.getMode() === 'native' && !inPreview());
+      } finally {
+        if (dialWrites.get(key) === entry) dialWrites.delete(key);
+      }
+    })();
+    return entry.done;
+  }
+
   async function runEdit(action: () => void | boolean | Promise<void | boolean>): Promise<void> {
     if (semanticMemory.state.busy) { statusText.value = 'MEMORY BUSY'; return; }
     const revision = ++editRevision;
@@ -493,7 +526,7 @@ export function useDeviceScreenEditor(options: DeviceScreenEditorOptions = {}) {
         makeEnumField('slot', 'SLOT', currentIndex, fieldOptions(slotIds), (index) => selectSlot('input', index)),
         fxTypeField('input', slot, {
           disabled: input.fxDisabled.value,
-          reason: input.fxUnavailableReason.value || 'Input FX is unavailable on this runtime.',
+          reason: input.fxDisabled.value ? input.fxUnavailableReason.value || 'Input FX is unavailable on this runtime.' : undefined,
         }),
         makeNumberField('amount', 'AMOUNT', slot.value, (value) => {
           if (input.fxDisabled.value || slot.type === 'NONE' || !slot.type) return;
@@ -605,24 +638,33 @@ export function useDeviceScreenEditor(options: DeviceScreenEditorOptions = {}) {
         reason: `The Native host advertises no named controls for ${slot.type}.`,
       })];
     }
-    const overrides = slot.namedParametersByType?.[slot.type] ?? {};
+    const type = slot.type;
+    const bank = location === 'input' ? input : sharedTrackFx;
+    const overrides = slot.namedParametersByType?.[type] ?? {};
+    // Keep persisted values and the live encoder target separate. Subsequent
+    // detents build on the latest submitted value, not the last host poll.
+    const target = classic ? bank.nativeNamedParameterTarget(slotIndex) : undefined;
     const officialEffect = classic ? resolveOfficialEffect(slot.type, overrides) : undefined;
     const macro = nativeCatalogMacroParameters(slot.type, slot.value);
     const runtime = location === 'input' ? input.runtimeStatus.value : trackFx.runtimeStatus.value;
     const needsRestart = runtime?.pendingRestart === true;
-    const waitForAck = pending || runtime?.pendingApply === true || runtime?.outcomeUnknown === true;
+    const waitForAck = runtime?.outcomeUnknown === true ||
+      (!target && (pending || (runtime?.pendingApply === true && !runtime.bypassOnlyPending)));
     const disabled = needsRestart || waitForAck;
     const reason = needsRestart
       ? 'Restart Native audio to apply the selected effect before editing named controls.'
       : waitForAck ? 'Wait for the current Native ACK or status reconciliation before editing again.' : '';
     const fields: DeviceScreenField[] = [];
     for (const descriptor of schema.parameters) {
-      const currentValue = overrides[descriptor.id] ?? macro[descriptor.id] ?? descriptor.defaultValue;
+      const currentValue = nativeFxDisplayValue(overrides[descriptor.id] ?? macro[descriptor.id] ?? descriptor.defaultValue);
+      const encoderValue = nativeFxDisplayValue(target?.[descriptor.id] ?? currentValue);
       if (!Number.isFinite(currentValue)) continue;
       const setParameter = (next: number) => {
         if (next < descriptor.minimum || next > descriptor.maximum ||
             (descriptor.discrete && !descriptor.discreteValues?.includes(next))) return false;
-        return applyOverrides(mergeOfficialParameterEdit(overrides, descriptor.id, next));
+        if (slot.type !== type || bank.slots.value[slotIndex] !== slot || bank.activeSlot.value !== slot.id) return false;
+        const latest = bank.nativeNamedParameterTarget(slotIndex) ?? slot.namedParametersByType?.[type] ?? {};
+        return applyOverrides(mergeOfficialParameterEdit(latest, descriptor.id, next));
       };
       const key = `native-${location}-${slotIndex}-${descriptor.id}`;
       if (classic && descriptor.id === 'official_variant') continue;
@@ -637,7 +679,7 @@ export function useDeviceScreenEditor(options: DeviceScreenEditorOptions = {}) {
           parameter.values_raw.startsWith(modes[0]!.label),
         );
         fields.push(makeNumberField(key, descriptor.label, encoder.position(currentValue), index => setParameter(encoder.valueAt(index)), {
-          disabled, reason, min: 0, max: encoder.max, step: 1,
+          disabled, reason, min: 0, max: encoder.max, step: 1, encoderValue: encoder.position(encoderValue),
           format: index => encoder.labelAt(index) ?? `${encoder.valueAt(index)} ${descriptor.unit ?? ''}`.trimEnd(),
         }));
         continue;
@@ -649,7 +691,7 @@ export function useDeviceScreenEditor(options: DeviceScreenEditorOptions = {}) {
           currentValue,
           descriptor.discreteValues.map((choice) => ({ label: descriptor.options?.find(option => option.value === choice)?.label ?? String(choice), value: choice })),
           setParameter,
-          { min: descriptor.minimum, max: descriptor.maximum, step: 1, disabled, reason },
+          { min: descriptor.minimum, max: descriptor.maximum, step: 1, disabled, reason, encoderValue },
         ));
       } else {
         fields.push(makeNumberField(
@@ -661,6 +703,7 @@ export function useDeviceScreenEditor(options: DeviceScreenEditorOptions = {}) {
             min: descriptor.minimum,
             max: descriptor.maximum,
             step: descriptor.step ?? nativeParameterStep(descriptor.minimum, descriptor.maximum, descriptor.defaultValue),
+            encoderValue,
             disabled,
             reason,
           },
@@ -669,7 +712,7 @@ export function useDeviceScreenEditor(options: DeviceScreenEditorOptions = {}) {
     }
     if (Object.keys(overrides).length > 0) {
       fields.push(makeActionField(`native-${location}-${slotIndex}-reset-named`, 'RESET NAMED OVERRIDES', () => applyOverrides({}), {
-        disabled,
+        disabled: disabled || pending,
         reason,
       }));
     }
@@ -739,7 +782,7 @@ export function useDeviceScreenEditor(options: DeviceScreenEditorOptions = {}) {
         disabled: true, shortValue: '--', reason: 'The current runtime has no confirmed per-slot INSERT routing.',
       })];
     const extension = base.filter(field => field !== selectEffect && field.key !== 'active');
-    if (!slot.type || slot.type === 'NONE') return [settings, [effectField], ...chunks(extension)];
+    if (!slot.type || slot.type === 'NONE') return [settings, [effectField], ...chunks(extension).filter(page => page.length)];
     const named = isNative
       ? nativeCatalogParameterFields(location, slot, slotIndex,
           parameters => location === 'input'
@@ -760,7 +803,7 @@ export function useDeviceScreenEditor(options: DeviceScreenEditorOptions = {}) {
         ...(effect?.name === 'LPF' && parameter.key === 'resonance' ? { shortLabel: 'RESO-\nNANCE' } : {}),
         ...(field.kind === 'number' && !field.format ? { format: (value: number) => unit ? String(value) + ' ' + unit : String(value) } : {}),
       };
-      entry.fullText = [parameter.name + ': ' + fullRc505FieldValue(entry), parameter.values_raw, parameter.notes,
+      entry.fullText = [parameter.name + ': ' + fullRc505FieldValue({ ...entry, value: entry.encoderValue ?? entry.value }), parameter.values_raw, parameter.notes,
         parameter.condition, field.reason].filter(Boolean).join('\n');
       parameterByKey.set(parameter.key, entry);
     }
@@ -774,7 +817,7 @@ export function useDeviceScreenEditor(options: DeviceScreenEditorOptions = {}) {
         { disabled: true, shortValue: '--', reason: 'The current audio runtime and FX slot do not expose this official parameter.' });
     })) : [[effectField]];
     const nativeExtensions = isNative && legacy.length === 0 ? named.filter(field => !field.key.includes('-official_')) : [];
-    return [settings, ...pages, ...chunks(extension), ...chunks([...legacy, ...nativeExtensions])];
+    return [settings, ...pages, ...chunks(extension), ...chunks([...legacy, ...nativeExtensions])].filter(page => page.length);
   }
 
   function inputFxFields(): DeviceScreenField[][] {
@@ -885,7 +928,7 @@ export function useDeviceScreenEditor(options: DeviceScreenEditorOptions = {}) {
         }
         for (const descriptor of schema.parameters) {
           const key = descriptor.id;
-          const value = parameters[key] ?? defaults[key] ?? descriptor.defaultValue;
+          const value = nativeFxDisplayValue(parameters[key] ?? defaults[key] ?? descriptor.defaultValue);
           if (!Number.isFinite(value)) continue;
           const setParameter = (next: number) => {
             if (next < descriptor.minimum || next > descriptor.maximum ||
@@ -1055,7 +1098,9 @@ export function useDeviceScreenEditor(options: DeviceScreenEditorOptions = {}) {
     const panMode = engine.getMode();
     const isNativePan = panMode === 'native';
     const nativePan = isNativePan ? engine.getNativeTrackPanStatus?.(bounceTarget) : null;
-    const nativePanPending = engine.getMode() === 'native' && engine.isNativeTrackPanWritePending?.() === true;
+    const panKey = dialKey('pan');
+    const panWrite = dialWrites.get(panKey);
+    const nativePanPending = isNativePan && !panWrite && engine.isNativeTrackPanWritePending?.() === true;
     const nativePanStopped = engine.getMode() === 'native' && engine.getUiStatus().engineRunning !== true;
     if (classic) fields.push(makeNumberField('track-pan', 'PAN', isNativePan ? (nativePan?.applied ?? 0) : panValue, (value) => {
       if (currentTrackId.value !== bounceTarget || engine.getMode() !== panMode) throw new Error('Track selection or audio mode changed; select the track again.');
@@ -1063,31 +1108,44 @@ export function useDeviceScreenEditor(options: DeviceScreenEditorOptions = {}) {
       const bounded = Math.max(-50, Math.min(50, Math.round(value)));
       if (isNativePan) {
         if (!nativePan) throw new Error('Native PAN readback unavailable.');
-        return engine.setNativeTrackPan(bounceTarget, bounded, { hostIncarnationId: nativePan.hostIncarnationId, expectedRevision: nativePan.requestedRevision });
+        if (panKey !== dialKey('pan')) throw new Error('Native PAN target changed.');
+        let expectedRevision = nativePan.requestedRevision;
+        return submitDial(panKey, bounded, async target => {
+          await engine.setNativeTrackPan(bounceTarget, target, { hostIncarnationId: nativePan.hostIncarnationId, expectedRevision });
+          const confirmed = engine.getNativeTrackPanStatus(bounceTarget);
+          if (!confirmed || confirmed.hostIncarnationId !== nativePan.hostIncarnationId
+            || confirmed.applied !== target || confirmed.requestedRevision !== confirmed.appliedRevision) {
+            throw new Error('Native PAN readback changed during the gesture.');
+          }
+          expectedRevision = confirmed.appliedRevision;
+        });
       }
       if (!audioTrack) throw new Error('Track is unavailable.');
       audioTrack.track.pan = bounded; audioTrack.updateSettings();
-    }, { min: -50, max: 50, step: 1,
+    }, { min: -50, max: 50, step: 1, encoderValue: panWrite?.target,
       format: (value) => isNativePan && !nativePan ? 'UNAVAILABLE' : value === 0 ? 'CENTER' : `${value < 0 ? 'L' : 'R'}${Math.abs(value)}`,
       disabled: !audioTrack || (engine.getMode() === 'native' && (!nativePan || nativePanPending || nativePanStopped)),
       reason: engine.getMode() === 'native' ? (!nativePan ? 'Native PAN readback unavailable.' : nativePanStopped ? 'Start Native audio to change PAN.' : nativePanPending ? 'Wait for Native PAN callback acknowledgement.' : 'Browser-compatible stereo pan law.') : '' }));
     if (classic && audioTrack) {
       const dubModes = ['OVERDUB', 'REPLACE1', 'REPLACE2'] as const;
       const nativeDubMode = engine.getMode() === 'native' ? engine.getNativeDubModeStatus(bounceTarget) : null;
-      const nativeDubPending = !!nativeDubMode && nativeDubMode.requestedRevision !== nativeDubMode.appliedRevision;
+      const dubKey = dialKey('dub-mode');
+      const dubWrite = dialWrites.get(dubKey);
+      const nativeDubPending = !!nativeDubMode && !dubWrite && nativeDubMode.requestedRevision !== nativeDubMode.appliedRevision;
       const displayedDubMode = engine.getMode() === 'native' && nativeDubMode
         ? nativeDubMode.applied : audioTrack.track.dubMode;
-      const dubModeBusy = !!(audioTrack as { historyBusy?: boolean }).historyBusy
+      const dubModeBusy = () => !!(audioTrack as { historyBusy?: boolean }).historyBusy
         || audioTrack.state === 'RECORDING' || audioTrack.state === 'OVERDUBBING';
       fields.push(makeEnumField('track-dub-mode', 'DUB MODE', Math.max(0, dubModes.indexOf(displayedDubMode)),
         fieldOptions(dubModes), (value) => {
           const mode = dubModes[value];
-          const currentlyBusy = !!(audioTrack as { historyBusy?: boolean }).historyBusy
-            || audioTrack.state === 'RECORDING' || audioTrack.state === 'OVERDUBBING';
-          if (!mode || currentTrackId.value !== bounceTarget || currentlyBusy) throw new Error('Track changed or recording is active; select the track again.');
-          if (engine.getMode() === 'native') return engine.setNativeDubMode(bounceTarget, mode);
+          if (!mode || dubKey !== dialKey('dub-mode') || dubModeBusy()) throw new Error('Track changed or recording is active; select the track again.');
+          if (engine.getMode() === 'native') return submitDial(dubKey, value, async target => {
+            if (dubModeBusy()) throw new Error('Finish recording before changing DUB MODE.');
+            await engine.setNativeDubMode(bounceTarget, dubModes[target]!);
+          });
           audioTrack.track.dubMode = mode;
-        }, { disabled: dubModeBusy || (engine.getMode() === 'native' && (!nativeDubMode || nativeDubPending)),
+        }, { encoderValue: dubWrite?.target, disabled: dubModeBusy() || (engine.getMode() === 'native' && (!nativeDubMode || nativeDubPending)),
           reason: engine.getMode() === 'native'
             ? !nativeDubMode ? 'Native host does not expose callback-acknowledged DUB MODE and Memory readback.'
               : nativeDubPending ? 'Wait for Native DUB MODE callback acknowledgement.'
@@ -1172,6 +1230,7 @@ export function useDeviceScreenEditor(options: DeviceScreenEditorOptions = {}) {
           disabled: true, reason: 'The current audio runtime does not expose this RC-505 track control.',
         });
       switch (id) {
+        case 'level': return { ...field, shortLabel: 'PLAY\nLEVEL' };
         case 'start-mode':
         case 'stop-mode':
           return readback === 'IMMEDIATE' ? { ...field, shortValue: 'IMME-\nDIATE' } : field;
@@ -1651,6 +1710,25 @@ export function useDeviceScreenEditor(options: DeviceScreenEditorOptions = {}) {
   const pages = computed(() => {
     statusRevision.value;
     const classicView = classic ? useDevicePanel().classicState.value.view : null;
+    // Hardware-only pages are navigable, but cannot mutate USB, power or reset state.
+    const readOnlySetting = (key: string, label: string) => makeActionField(key, label, () => false, {
+      disabled: true, shortLabel: label, shortValue: '--', reason: 'No physical device provider. This setting is unavailable.',
+    });
+    if (classicView?.kind === 'editor' && classicView.target === 'menu') {
+      switch (classicView.category) {
+        case 'input': return [[
+          makeActionField('input-tools', 'SETUP', () => {
+            useDevicePanel().classicDispatch({ type: 'OPEN_EDITOR', target: 'menu', category: 'input-setup' });
+          }, { previewEditable: true }),
+          readOnlySetting('input-eq', 'EQ'), readOnlySetting('input-dynamics', 'DYNA-\nMICS'),
+        ]];
+        case 'input-setup': return [[readOnlySetting('phantom-1', 'MIC1'), readOnlySetting('phantom-2', 'MIC2'),
+          readOnlySetting('gain-inst1', 'GAIN\nINST1'), readOnlySetting('gain-inst2', 'GAIN\nINST2')]];
+        case 'usb': return [[readOnlySetting('usb-storage', 'STORAGE'), readOnlySetting('usb-mode', 'MODE'),
+          readOnlySetting('usb-routing', 'ROUTING'), readOnlySetting('usb-input', 'INPUT\nLEVEL')]];
+        case 'factory-reset': return [[readOnlySetting('reset-unavailable', 'MEMORY+SYSTEM')]];
+      }
+    }
     if (classicView?.kind === 'editor' && classicView.target === 'menu' && classicView.category.startsWith('ctl-func')) {
       const unavailable = (key: string, label: string) => makeActionField(key, label, () => false, {
         disabled: true, reason: 'The current runtime does not support this setting.', shortValue: '--',
@@ -1694,15 +1772,16 @@ export function useDeviceScreenEditor(options: DeviceScreenEditorOptions = {}) {
         }, { previewEditable: options.loopStatusColors !== undefined },
       );
       const firstColorPage = ['rec', 'play', 'dub', 'stop'] as const;
-      return [[makeEnumField('loop-indicator-mode', 'LOOP INDICATOR', modes.indexOf(loopIndicator.mode.value),
+      return [[readOnlySetting('contrast', 'CON-\nTRAST'), readOnlySetting('display-mode', 'DISPLAY\nMODE'),
+        makeEnumField('loop-indicator-mode', 'LOOP INDICATOR', modes.indexOf(loopIndicator.mode.value),
         fieldOptions(modes), (index) => loopIndicator.setMode(modes[index] ?? 'STATUS'), {
-          previewEditable: options.loopIndicator !== undefined,
+          shortLabel: 'INDI-\nCATOR', previewEditable: options.loopIndicator !== undefined,
+          shortValue: loopIndicator.mode.value === 'LOOP_POSITION' ? 'LOOP\nPOS' : loopIndicator.mode.value,
           format: () => loopIndicator.mode.value,
-          reason: 'LEVEL uses the current runtime track meter; unavailable providers stay unavailable. LOOP POSITION/LEVEL ring drawings are engineering approximations, not hardware-verified LED mappings.',
-        }), makeActionField('loop-indicator-visual-limit', 'RING MAPPING', () => {}, {
-          disabled: true, reason: 'The official guide names the modes but does not give a numeric LED segment mapping; physical LED behavior has not been observed.',
-          format: () => 'APPROX · NOT HARDWARE-VERIFIED',
-        })], firstColorPage.map(colorField), [colorField('blank')]];
+          reason: 'APPROX · NOT HARDWARE-VERIFIED. LEVEL uses the current runtime track meter; unavailable providers stay unavailable. LOOP POSITION/LEVEL ring drawings are engineering approximations, not hardware-verified LED mappings.',
+         }), readOnlySetting('fx-knob-mode', 'FX KNOB\nMODE')],
+        [readOnlySetting('auto-off', 'AUTO\nOFF'), readOnlySetting('memory-min', 'MIN'), readOnlySetting('memory-max', 'MAX')],
+        firstColorPage.map(colorField), [colorField('blank')]];
     }
     if (classicView?.kind === 'editor' && classicView.target === 'memory') {
       if (classicView.category === 'name') {
@@ -1760,24 +1839,37 @@ export function useDeviceScreenEditor(options: DeviceScreenEditorOptions = {}) {
       return chunks([
         makeEnumField('rec-action', 'REC ACTION', settings?.recAction === 'REC->DUB' ? 0 : 1,
           fieldOptions(['REC→DUB', 'REC→PLAY']), value => engine.setRecordPlaySettings({ recAction: value === 0 ? 'REC->DUB' : 'REC->PLAY' }),
-          { disabled: !settings?.available, reason: settings?.reason || 'Record behavior is unavailable.' }),
+          { shortValue: settings?.available ? (settings.recAction === 'REC->DUB' ? 'REC->\nDUB' : 'REC->\nPLAY') : '--',
+            disabled: !settings?.available, reason: settings?.reason || 'Record behavior is unavailable.' }),
         makeEnumField('record-quantize', 'QUANTIZE', settings?.quantize === 'OFF' ? 0 : 1,
           fieldOptions(['OFF', 'MEASURE']), value => engine.setRecordPlaySettings({ quantize: value === 0 ? 'OFF' : 'MEASURE' }),
-          { disabled: !quantizeAvailable || nativeLoopSyncActive,
+          { shortLabel: 'QUAN-\nTIZE', disabled: !quantizeAvailable || nativeLoopSyncActive,
             reason: nativeLoopSyncActive ? 'Disable LOOP SYNC on all tracks before setting REC QUANTIZE OFF.'
               : quantizeAvailable ? '' : settings?.reason || 'Recording quantization is unavailable.' }),
         ...(engine.getBrowserAutoRecSettings() ? (() => {
           const autoRec = engine.getBrowserAutoRecSettings()!;
           const approximation = `Software approximation: raw-input peak threshold starts recording; no added pre-roll. ${engine.getMode?.() === 'native' ? 'Native uses raw-peak-dbfs-v1.' : 'Browser uses its raw-input peak detector.'} Roland’s exact detector mapping is unpublished.`;
           const nativeSettingsPending = engine.getMode?.() === 'native' && engine.isNativeAutoRecSettingsPending();
+          const sensitivityKey = dialKey('auto-rec-sens');
+          const sensitivityWrite = dialWrites.get(sensitivityKey);
+          const sensitivityBlocked = nativeSettingsPending && !sensitivityWrite;
           return [
             makeBooleanField('auto-rec-sw', 'AUTO REC SW', autoRec.enabled, enabled => engine.setBrowserAutoRecSettings({ ...autoRec, enabled }),
-              { disabled: nativeSettingsPending, reason: nativeSettingsPending
+              { disabled: nativeSettingsPending || !!sensitivityWrite, reason: nativeSettingsPending || sensitivityWrite
                   ? 'Native AUTO REC is waiting for callback acknowledgement; the displayed value is the last confirmed setting.' : approximation }),
-            makeNumberField('auto-rec-sens', 'SENS', autoRec.sensitivity, sensitivity => engine.setBrowserAutoRecSettings({ ...autoRec, sensitivity: Math.round(sensitivity) }),
-              { min: 1, max: 100, step: 1, disabled: nativeSettingsPending, reason: nativeSettingsPending ? 'Native AUTO REC is waiting for callback acknowledgement.' : approximation }),
+            makeNumberField('auto-rec-sens', 'SENS', autoRec.sensitivity, sensitivity => {
+              if (sensitivityKey !== dialKey('auto-rec-sens')) throw new Error('AUTO REC target changed.');
+              const next = Math.round(sensitivity);
+              if (engine.getMode() !== 'native') return engine.setBrowserAutoRecSettings({ ...autoRec, sensitivity: next });
+              return submitDial(sensitivityKey, next, async target => {
+                const current = engine.getBrowserAutoRecSettings();
+                if (!current) throw new Error('Native AUTO REC readback unavailable.');
+                await engine.setBrowserAutoRecSettings({ ...current, sensitivity: target });
+              });
+            }, { min: 1, max: 100, step: 1, encoderValue: sensitivityWrite?.target, disabled: sensitivityBlocked,
+              reason: sensitivityBlocked ? 'Native AUTO REC is waiting for callback acknowledgement.' : approximation }),
           ];
-        })() : [makeActionField('auto-rec', 'AUTO REC', () => {}, { disabled: true, reason: 'AUTO REC needs a supported runtime and confirmed settings readback.' })]),
+        })() : [readOnlySetting('auto-rec-sw', 'AUTO REC SW'), readOnlySetting('auto-rec-sens', 'SENS')]),
         ...(bounce ? [
           makeBooleanField('bounce-sw', 'BOUNCE SW', bounce.bounceSw, (enabled) => {
             const current = engine.getBrowserBounceSettings() ?? engine.getNativeBounceSettings();
@@ -1809,7 +1901,7 @@ export function useDeviceScreenEditor(options: DeviceScreenEditorOptions = {}) {
   const fxChangeBlocked = () => (device.state.page === 'input-fx' && controls.state.fxBusy.input) || (device.state.page === 'track-fx' && controls.state.fxBusy.track);
   const fields = computed<readonly DeviceScreenField[]>(() => (pages.value[Math.min(pageIndex.value, pages.value.length - 1)] ?? []).map((field) => ({
     ...field,
-    ...(classic ? rc505LcdFieldText(field) : {}),
+    ...(classic ? rc505LcdFieldText({ ...field, value: field.encoderValue ?? field.value }) : {}),
     ...(semanticMemory.state.busy ? { disabled: true, reason: 'Wait for the Memory transaction to finish.' } : {}),
     ...(!inPreview() && fxChangeBlocked()
       ? { disabled: true, reason: 'Wait for the current FX bank application.' } : {}),
@@ -1824,7 +1916,7 @@ export function useDeviceScreenEditor(options: DeviceScreenEditorOptions = {}) {
     const view = classic ? useDevicePanel().classicState.value.view : null;
     if (view?.kind === 'editor' && view.target === 'memory') return view.category.toUpperCase();
     if (view?.kind === 'editor' && view.target === 'menu' && view.category === 'setup') {
-      return view.pageIndex > 0 ? 'LOOP STATUS COLOR' : 'SETUP · LOOP INDICATOR';
+      return view.pageIndex >= 2 ? 'LOOP STATUS COLOR' : 'SETUP';
     }
     if (view?.kind === 'editor' && view.target === 'menu' && view.category.startsWith('output')) return view.category === 'output' ? 'OUTPUT' : view.category === 'output-routing' ? 'OUTPUT / ROUTING' : 'ROUTING / INPUT/RHYTHM';
     const titles: Record<DevicePanelPage, string> = {
@@ -1841,7 +1933,8 @@ export function useDeviceScreenEditor(options: DeviceScreenEditorOptions = {}) {
     const classicView = classic ? useDevicePanel().classicState.value.view : null;
     if (classicView?.kind === 'editor' && classicView.target === 'memory' && classicView.category === 'name') return `NAME: ${semanticMemory.state.name || '(EMPTY)'} · CHARACTER SET APPROXIMATION`;
     if (classicView?.kind === 'editor' && classicView.target === 'menu' && classicView.category === 'setup') {
-      if (classicView.pageIndex > 0) {
+      if (classicView.pageIndex === 1) return '';
+      if (classicView.pageIndex >= 2) {
         const audio = engine.getUiStatus();
         return audio.ready || audio.engineRunning ? 'REC/PLAY KEY' : 'AUDIO OFF · PREVIEW';
       }
@@ -1921,6 +2014,7 @@ export function useDeviceScreenEditor(options: DeviceScreenEditorOptions = {}) {
   return {
     active,
     fields,
+    bounceFields: computed(() => pages.value.flat().filter(field => field.key.startsWith('bounce-'))),
     pageTitle,
     pageIndex,
     pageCount,

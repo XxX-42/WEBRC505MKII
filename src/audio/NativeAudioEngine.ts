@@ -1,3 +1,5 @@
+import { inputStrip, meterSignal, type MixerSignal } from './MixerSignal';
+import { nativeBridgeEndpoint } from './nativeBridgeEndpoint';
 import type { RecordPlaySettings, RecordPlaySettingsPatch } from './RecordPlaySettings';
 import { createNativeRc505MemoryRuntime } from './NativeRc505MemoryRuntime';
 import { ProjectMemoryStore } from './projectMemoryStore';
@@ -31,6 +33,7 @@ import {
   nativeCatalogEffectId,
   nativeCatalogFxOptions,
   nativeCatalogMacroParameters,
+  nativeFilterAmount,
   nativeCatalogSlotConfig,
   type NativeCatalogFxState,
   type NativeFxPath,
@@ -120,6 +123,10 @@ export interface NativeCatalogFxSlotRuntime {
   processingFaulted: boolean;
   controlFaulted: boolean;
   pendingApply: boolean;
+  /** A locally queued edit can precede the first host response. */
+  editInFlight?: boolean;
+  /** Only bypass changed. Parameter gestures can continue on this processor. */
+  bypassOnlyPending?: boolean;
   /** A timed-out write is never replayed; reconcile its revision before deciding whether it applied. */
   outcomeUnknown?: boolean;
   baselineRequestedRevision?: number | null;
@@ -193,6 +200,9 @@ export class NativeAudioEngine {
   public selectedBufferFrames = 128;
   public nativeLooperStorageBudgetBytes = 768 * 1024 * 1024;
   public monitoringEnabled = false;
+  // A stopped/unconfigured host reports false. That observation is not an
+  // opt-out. Only a confirmed INPUT THRU gesture creates a preference.
+  private inputThruPreference?: boolean;
 
   private readonly bridge = new NativeBridgeClient();
   private readonly monitoringListeners = new Set<(enabled: boolean) => void>();
@@ -204,6 +214,7 @@ export class NativeAudioEngine {
   private nativeOscVocFrameObservedAtMs = 0;
   private bridgeAvailable = false;
   private engineRunning = false;
+  private deviceConfigStaged = false;
   private nativeRhythmScheduleRecoveryBlocked = false;
   private nativeTransportBatchPending = false;
   private nativeTransportBatchSettled: Promise<void> | null = null;
@@ -216,6 +227,8 @@ export class NativeAudioEngine {
   private initInFlight: Promise<void> | null = null;
   private restartInFlight: Promise<void> | null = null;
   private pollHandle: number | null = null;
+  private statusPollInFlight = false;
+  private statusPollFailures = 0;
   private lastError = '';
   private nativeAllRejectedNotice = '';
   private readonly nativeCatalogFxStates: Record<NativeFxPath, NativeCatalogFxState[]> = {
@@ -237,6 +250,8 @@ export class NativeAudioEngine {
   private readonly nativeCatalogFxDirtySlots = new Set<string>();
   /** Edit revision associated with each in-flight Native catalog write. */
   private readonly nativeCatalogFxSubmittedEditRevisions = new Map<string, number>();
+  /** Unsent edits waiting for a previously accepted slot revision to render. */
+  private readonly deferredNativeFxEdits = new Map<string, { path: NativeFxPath; slot: NativeFxSlot; trackId: number; revision: number }>();
   /** Host-authored snapshots adopted without issuing writes. */
   private readonly nativeCatalogFxHydratedSlots = new Set<string>();
   /** Legacy host status can omit parameters; bypass edits must then stay patch-only. */
@@ -314,7 +329,53 @@ export class NativeAudioEngine {
     return NativeAudioEngine.instance;
   }
 
-  public async init() {
+  public getAudioRoutes() {
+    return this.bridge.getAudioRoutes();
+  }
+
+  public async getAudioRouteStatus() {
+    const status = await this.bridge.getStatus();
+    // A settings probe must never open an audio device.
+    if (!this.bridgeAvailable && !status.engineRunning) this.applyStatus(status);
+    return status;
+  }
+
+  private inputThruForRoute(current: NativeStatus | null, route: Omit<NativeConfig, 'monitoringEnabled'>): boolean {
+    const sameRoute = current?.inputDeviceId && current.backend === route.backend &&
+      (current.outputBackend ?? current.backend) === (route.outputBackend ?? route.backend) &&
+      current.inputDeviceId === route.inputDeviceId && current.outputDeviceId === route.outputDeviceId &&
+      (current.inputChannel ?? 1) === (route.inputChannel ?? 1) &&
+      (current.outputChannel ?? 1) === (route.outputChannel ?? 1) &&
+      (current.inputChannelCount ?? 0) === (route.inputChannelCount ?? 0) &&
+      (current.outputChannelCount ?? 0) === (route.outputChannelCount ?? 0);
+    if (current?.engineRunning && sameRoute) return current.monitoringEnabled;
+    return this.inputThruPreference ?? true;
+  }
+
+  public async configureDeviceStream(config: Omit<NativeConfig, 'monitoringEnabled'>): Promise<NativeStatus> {
+    if (this.initInFlight || this.restartInFlight) throw new Error('Native audio is already starting.');
+    const current = await this.bridge.getStatus();
+    const route = { ...config, monitoringEnabled: this.inputThruForRoute(current, config) };
+    if (current.engineRunning && this.isNativeReady()) {
+      // A running host reopens the selected route in one transaction.
+      // No second start request, no replay of the web page's FX preferences.
+      await this.dispatchStatusRequest(() => this.bridge.applyConfig(route));
+    } else {
+      await this.init(route);
+    }
+    const started = this.latestStatus;
+    if (!started?.engineRunning || started.monitoringEnabled !== route.monitoringEnabled || started.sampleRate !== route.sampleRate ||
+        started.backend !== route.backend || started.outputBackend !== route.outputBackend ||
+        started.inputDeviceId !== route.inputDeviceId || started.outputDeviceId !== route.outputDeviceId ||
+        started.inputChannel !== route.inputChannel || started.inputChannelCount !== route.inputChannelCount ||
+        started.outputChannel !== route.outputChannel || started.outputChannelCount !== route.outputChannelCount) {
+      throw new Error('Native host did not confirm the selected device route.');
+    }
+    this.savePreferences();
+    return started;
+  }
+
+  public async init(route?: NativeConfig) {
     if (this.initInFlight) {
       return this.initInFlight;
     }
@@ -325,7 +386,7 @@ export class NativeAudioEngine {
     this.recoveryTempoAdoptionBlocked = true;
     this.suppressRecoveryTempoSync = true;
     const operation = (async () => {
-      await this.initializeNative();
+      await this.initializeNative(route);
       await this.reconcileLocalTempoIntent();
       this.suppressRecoveryTempoSync = false;
       this.recoveryTempoAdoptionBlocked = false;
@@ -409,6 +470,10 @@ export class NativeAudioEngine {
   public async getDevices(): Promise<NativeDeviceSelection> {
     if (!this.deviceCatalog) {
       await this.refreshCatalog();
+      if (!this.bridgeAvailable) {
+        this.bridgeAvailable = true;
+        this.emitAll();
+      }
     }
 
     if (!this.deviceCatalog) {
@@ -419,6 +484,10 @@ export class NativeAudioEngine {
   }
 
   public async setBackend(backend: NativeBackend) {
+    if (backend !== this.selectedBackend && import.meta.env.VITE_RC505_NATIVE_HOST_PORT && !this.engineRunning) {
+      this.selectedInputDeviceId = null;
+      this.selectedOutputDeviceId = null;
+    }
     this.selectedBackend = backend;
     const selection = await this.getDevices();
     this.selectedInputDeviceId = this.selectedInputDeviceId || this.deviceCatalog?.defaultInputIdByBackend[backend] || selection.inputs[0]?.id || null;
@@ -429,24 +498,24 @@ export class NativeAudioEngine {
       this.selectedSampleRate = supportedRates[0] ?? 48000;
     }
 
-    await this.applyAndStart();
+    await this.applyDeviceEdit();
   }
 
   public async setInputDevice(deviceId: string) {
     this.selectedInputDeviceId = deviceId || null;
-    await this.applyAndStart();
+    await this.applyDeviceEdit();
   }
 
   public async setOutputDevice(deviceId: string) {
     this.selectedOutputDeviceId = deviceId || null;
-    await this.applyAndStart();
+    await this.applyDeviceEdit();
   }
 
   public async setSampleRate(sampleRate: number) {
     const previousSampleRate = this.selectedSampleRate;
     this.selectedSampleRate = sampleRate;
     try {
-      await this.applyAndStart();
+      await this.applyDeviceEdit();
     } catch (error) {
       this.selectedSampleRate = previousSampleRate;
       throw error;
@@ -457,7 +526,7 @@ export class NativeAudioEngine {
     const previousBudget = this.nativeLooperStorageBudgetBytes;
     this.nativeLooperStorageBudgetBytes = budgetBytes;
     try {
-      await this.applyAndStart();
+      await this.applyDeviceEdit();
     } catch (error) {
       this.nativeLooperStorageBudgetBytes = previousBudget;
       throw error;
@@ -466,17 +535,24 @@ export class NativeAudioEngine {
 
   public async setBufferFrames(bufferFrames: number) {
     this.selectedBufferFrames = bufferFrames;
+    await this.applyDeviceEdit();
+  }
+
+  private async applyDeviceEdit(): Promise<void> {
+    if (import.meta.env.VITE_RC505_NATIVE_HOST_PORT && !this.engineRunning) {
+      this.deviceConfigStaged = true;
+      return;
+    }
     await this.applyAndStart();
   }
 
   public async setMonitoring(enabled: boolean) {
+    const status = await this.dispatchStatusRequest(() => this.bridge.setMonitoring(enabled));
+    if (status.monitoringEnabled !== enabled) throw new Error('Native host did not confirm INPUT THRU.');
+    this.inputThruPreference = enabled;
     try {
-      const status = await this.bridge.setMonitoring(enabled);
-      this.applyStatus(status);
-    } catch (error) {
-      this.handleBridgeFailure(error);
-      throw error;
-    }
+      localStorage.setItem('nativeInputThru.v1', String(enabled));
+    } catch { /* Storage may be unavailable. Keep the confirmed session setting. */ }
   }
 
   /**
@@ -519,59 +595,24 @@ export class NativeAudioEngine {
 
   /** Configures the single Native looper's callback-owned pitch route. */
   public async setPitch(config: NativePitchConfig): Promise<NativeStatus> {
-    try {
-      const status = await this.bridge.setPitch(config);
-      this.applyStatus(status);
-      return status;
-    } catch (error) {
-      this.handleBridgeFailure(error, false);
-      throw error;
-    }
+    return this.dispatchStatusRequest(() => this.bridge.setPitch(config));
   }
 
   /** Applies source-aware Native transport to one stored loop and adopts the host's status acknowledgement. */
   public async setLoopTransport(trackId: number, config: NativeLoopTransportConfig): Promise<NativeStatus> {
-    try {
-      const status = await this.bridge.setLoopTransport(trackId, config);
-      this.applyStatus(status);
-      return status;
-    } catch (error) {
-      this.handleBridgeFailure(error, false);
-      throw error;
-    }
+    return this.dispatchStatusRequest(() => this.bridge.setLoopTransport(trackId, config));
   }
 
   public async setLoopTransportFx(trackId: number, config: NativeLoopTransportConfig): Promise<NativeStatus> {
-    try {
-      const status = await this.bridge.setLoopTransportFx(trackId, config);
-      this.applyStatus(status);
-      return status;
-    } catch (error) {
-      this.handleBridgeFailure(error, false);
-      throw error;
-    }
+    return this.dispatchStatusRequest(() => this.bridge.setLoopTransportFx(trackId, config));
   }
 
   public async setOneShot(trackId: number, enabled: boolean): Promise<NativeStatus> {
-    try {
-      const status = await this.bridge.setOneShot(trackId, enabled);
-      this.applyStatus(status);
-      return status;
-    } catch (error) {
-      this.handleBridgeFailure(error, false);
-      throw error;
-    }
+    return this.dispatchStatusRequest(() => this.bridge.setOneShot(trackId, enabled));
   }
 
   public async setReverse(trackId: number, enabled: boolean): Promise<NativeStatus> {
-    try {
-      const status = await this.bridge.setReverse(trackId, enabled);
-      this.applyStatus(status);
-      return status;
-    } catch (error) {
-      this.handleBridgeFailure(error, false);
-      throw error;
-    }
+    return this.dispatchStatusRequest(() => this.bridge.setReverse(trackId, enabled));
   }
 
   private readonly pendingTrackPans = new Set<number>();
@@ -658,7 +699,7 @@ export class NativeAudioEngine {
         this.applyStatus(latest);
       }
     } catch (error) {
-      this.handleBridgeFailure(error, false);
+      this.reportCommandFailure(error);
       throw error;
     }
   }
@@ -681,14 +722,7 @@ export class NativeAudioEngine {
   }
 
   public async setNativeBounceSettings(settings: { bounceSw: boolean; bounceIn: boolean[]; bounceTrack: boolean[] }): Promise<NativeStatus> {
-    try {
-      const status = await this.bridge.setNativeBounceSettings(settings);
-      this.applyStatus(status);
-      return status;
-    } catch (error) {
-      this.handleBridgeFailure(error, false);
-      throw error;
-    }
+    return this.dispatchStatusRequest(() => this.bridge.setNativeBounceSettings(settings));
   }
 
   /** Latest per-track loop-transport runtime status; old bridge builds report no status. */
@@ -778,7 +812,7 @@ export class NativeAudioEngine {
         engineRunning: false,
         ready: false,
         message: 'NATIVE AUDIO UNAVAILABLE',
-        lastError: this.lastError || 'Start native_bridge_host on http://127.0.0.1:17755.',
+        lastError: this.lastError || 'Start native_bridge_host on ' + nativeBridgeEndpoint() + '.',
       };
     }
 
@@ -1146,6 +1180,7 @@ export class NativeAudioEngine {
       install: (status) => {
         this.nativeCatalogFxDirtySlots.clear();
         this.nativeCatalogFxSubmittedEditRevisions.clear();
+        this.deferredNativeFxEdits.clear();
         this.nativeCatalogFxHydratedSlots.clear();
         this.nativeCatalogFxUnknownParameterSlots.clear();
         this.nativeCatalogFxRuntime.clear();
@@ -1951,6 +1986,50 @@ export class NativeAudioEngine {
       releaseTempoBarrier();
     }
   }
+  public getMixerSignal(channel: string): MixerSignal {
+    const s = this.latestStatus;
+    if (!s || !this.bridgeAvailable || !this.engineRunning || !s.engineRunning) return {};
+    const meters = s.mixerMeters?.version === 1 ? s.mixerMeters : undefined;
+    const index = ['INPUT', 'LOOP', 'MAIN', 'RHYTHM', 'MASTER', 'TRACK1', 'TRACK2', 'TRACK3', 'TRACK4', 'TRACK5'].indexOf(channel);
+    if (index < 0) return {};
+    const pair = meters?.peaks?.[index];
+    const signal = meterSignal(pair, index === 0 ? s.inputChannelCount === 1 : s.outputChannelCount === 1);
+    if (index === 0) {
+      const source = s.inputDeviceName;
+      return {
+        ...signal, meter: signal.meter ?? (Number.isFinite(s.inputPeak) ? s.inputPeak : undefined),
+        inputLabel: inputStrip(source), source: source + ':' + s.inputChannel,
+        muted: meters?.inputMuted, canMute: typeof meters?.inputMuted === 'boolean'
+          && meters.inputMuted === meters.inputMuteRequested,
+      };
+    }
+    if (index === 4 && !meters && Number.isFinite(s.outputPeak)) return { meter: s.outputPeak };
+    return signal;
+  }
+
+  public async setMixerInputMute(muted: boolean): Promise<void> {
+    const host = this.latestStatus?.hostIncarnationId;
+    if (!isNativeHostIncarnationId(host) || !this.getMixerSignal('INPUT').canMute)
+      throw new Error('Selected input mute is unavailable.');
+    // Never display a request as confirmed or retry a write with an unknown outcome.
+    let status: NativeStatus;
+    try { status = await this.bridge.setMixerInputMute(muted, host); }
+    catch (error) {
+      await this.refreshMixerState();
+      if (this.latestStatus?.hostIncarnationId === host && this.getMixerSignal('INPUT').muted === muted) return;
+      throw error;
+    }
+    for (let attempt = 0; ; ++attempt) {
+      if (this.latestStatus?.hostIncarnationId !== host || status.hostIncarnationId !== host)
+        throw new Error('Mixer host changed during input mute.');
+      this.applyStatus(status);
+      if (status.mixerMeters?.inputMuted === muted && status.mixerMeters.inputMuteRequested === muted) return;
+      if (attempt >= 12 || !status.engineRunning) throw new Error('Input mute was not acknowledged by the audio callback.');
+      await new Promise(resolve => setTimeout(resolve, 15));
+      status = await this.bridge.getStatus();
+    }
+  }
+
   public getMixerState(): MixerState { return mixerState(this.latestStatus?.mixerLevels); }
 
   /** Host identity fences UI gestures; this is not a DSP or wire-protocol change. */
@@ -2100,7 +2179,7 @@ export class NativeAudioEngine {
         this.lastError = `Native Rhythm phase was unavailable; emergency STOP retained the captured PCM ${retainedSummary}. The phrase may not end on a measure boundary.`;
         this.emitAll();
       } else {
-        stopStatus = await this.dispatchStatusRequest(() => this.bridge.stopTrack(trackId, stopToken, callbackAckSupported));
+        stopStatus = await this.dispatchStatusRequest(() => this.bridge.stopTrack(trackId, stopToken, callbackAckSupported, wasRecording));
       }
     }
     if (emergencyStop) return;
@@ -2750,6 +2829,12 @@ export class NativeAudioEngine {
     const runtime = this.nativeCatalogFxRuntime.get(this.nativeCatalogSlotKey(path, slot, trackId));
     return runtime ? {
       ...runtime,
+      editInFlight: !runtime.error && this.nativeCatalogFxDirtySlots.has(this.nativeCatalogSlotKey(path, slot, trackId)),
+      bypassOnlyPending: runtime.pendingApply && !runtime.outcomeUnknown && !runtime.pendingRestart &&
+        !runtime.processingFaulted && !runtime.controlFaulted && runtime.prepared === true &&
+        !!runtime.acknowledgedEffectId && runtime.requestedEffectId === runtime.acknowledgedEffectId &&
+        runtime.appliedBypassed !== null && runtime.requestedBypassed !== runtime.appliedBypassed &&
+        this.nativeCatalogParametersMatch(runtime.requestedParameters, runtime.acknowledgedParameters ?? undefined),
       requestedParameters: { ...runtime.requestedParameters },
       acknowledgedParameters: runtime.acknowledgedParameters ? { ...runtime.acknowledgedParameters } : null,
     } : {
@@ -2811,7 +2896,14 @@ export class NativeAudioEngine {
       : this.nativeCatalogSlotFromStatus(path, NATIVE_FX_SLOT_IDS[slotIndex]!, trackId);
     const baseline = reported?.effectId === nativeCatalogEffectId(this.nativeCatalogStates(path, trackId)[slotIndex]!.type)
       ? reported?.parameters : undefined;
-    return { ...baseline, ...desired };
+    const snapshot = { ...baseline, ...desired };
+    // A caller editing a control feeds this snapshot back through schema
+    // validation. Transport metadata belongs only to the wire payload.
+    if (overrides !== undefined) {
+      delete snapshot.official_bpm;
+      delete snapshot.official_quarter_notes_per_measure;
+    }
+    return snapshot;
   }
 
   private nativeCatalogParameters(path: NativeFxPath, slotIndex: number, trackId: number, overrides?: Record<string, number>): Record<string, number> {
@@ -2881,7 +2973,7 @@ export class NativeAudioEngine {
     this.trackPositions[trackId - 1] = progress;
   }
 
-  private async initializeNative() {
+  private async initializeNative(route?: NativeConfig) {
     try {
       await this.bridge.health();
       this.bridgeAvailable = true;
@@ -2897,13 +2989,15 @@ export class NativeAudioEngine {
       this.nativeRhythmScheduleRecoveryBlocked = false;
       if (scheduleRecovery.terminalNotice) this.lastError = scheduleRecovery.terminalNotice;
       this.hydrateNativeCatalogFromStatus(status);
-      if (status.engineRunning) {
+      if (status.engineRunning && route) {
+        this.applyStatus(await this.bridge.applyConfig(route));
+      } else if (status.engineRunning) {
         // Connecting to an already-running host is observational: applying a
         // device config here can reopen WASAPI, interrupt transport and make
         // otherwise valid live FX writes return HTTP 409.
         await this.syncNativeFxCatalogSlots(false);
       } else {
-        await this.applyAndStart();
+        await this.applyAndStart(route);
       }
       await this.refreshStatus();
       if (receiptRecoveryNotice) this.lastError = receiptRecoveryNotice;
@@ -3086,6 +3180,8 @@ export class NativeAudioEngine {
   }
 
   private nativeCatalogMacroValue(type: string, parameters: Record<string, number>, fallback: number) {
+    const cutoff = nativeFilterAmount(nativeCatalogEffectId(type), parameters);
+    if (cutoff !== undefined) return cutoff;
     const macroParameter = nativeCatalogEffectId(type) === 'phaser' || nativeCatalogEffectId(type) === 'flanger'
       ? parameters.depth
       : nativeCatalogEffectId(type) === 'dist' ? parameters.mix_percent
@@ -3133,31 +3229,43 @@ export class NativeAudioEngine {
     return overlap.length > 0 ? overlap : [44100, 48000];
   }
 
+  private savedRoute?: NativeConfig;
+
   private currentConfig(): NativeConfig {
-    return {
+    const source = this.latestStatus?.inputDeviceId ? this.latestStatus : this.savedRoute;
+    const sameDevices = source && source.backend === this.selectedBackend &&
+      source.inputDeviceId === this.selectedInputDeviceId && source.outputDeviceId === this.selectedOutputDeviceId;
+    const route = {
+      ...(sameDevices && source.inputChannelCount && source.outputChannelCount ? {
+        inputDeviceName: source.inputDeviceName, outputDeviceName: source.outputDeviceName,
+        outputBackend: source.outputBackend, inputChannel: source.inputChannel, inputChannelCount: source.inputChannelCount,
+        outputChannel: source.outputChannel, outputChannelCount: source.outputChannelCount,
+      } : {}),
       backend: this.selectedBackend,
       inputDeviceId: this.selectedInputDeviceId || '',
       outputDeviceId: this.selectedOutputDeviceId || '',
       sampleRate: this.selectedSampleRate,
       bufferFrames: this.selectedBufferFrames,
-      monitoringEnabled: this.monitoringEnabled,
       nativeLooperStorageBudgetBytes: this.nativeLooperStorageBudgetBytes,
     };
+    return { ...route, monitoringEnabled: this.inputThruForRoute(this.latestStatus, route) };
   }
 
-  private async applyAndStart() {
+  private async applyAndStart(route?: NativeConfig) {
     if (!this.deviceCatalog) {
       await this.refreshCatalog();
     }
 
     try {
-      const applied = await this.bridge.applyConfig(this.currentConfig());
+      const applied = await this.bridge.applyConfig(route ?? this.currentConfig());
       this.applyStatus(applied);
       // The Native host currently permits effect type replacement only while
       // stopped. Rebuild shared and per-loop A–D banks before audio starts.
       await this.syncNativeFxCatalogSlots(true);
       const started = await this.bridge.startEngine();
       this.applyStatus(started);
+      // Stream startup may have filled previously empty shared FX slots.
+      this.hydrateNativeCatalogFromStatus(started);
       this.savePreferences();
     } catch (error) {
       this.handleBridgeFailure(error, false);
@@ -3171,31 +3279,24 @@ export class NativeAudioEngine {
       this.applyStatus(status);
       return status;
     } catch (error) {
-      if (error instanceof NativeBridgeHttpError && error.status >= 400 && error.status < 500) {
-        // A host-side command rejection (for example a stale measure phase)
-        // does not invalidate the last acknowledged track state.
-        this.lastError = error.message;
-        this.emitAll();
-        throw error;
-      }
-      this.handleBridgeFailure(error, false);
+      this.reportCommandFailure(error);
       throw error;
     }
   }
 
+  // A command can fail while the stream and all other tracks are healthy.
+  // Only the independent status poll/handshake may declare the host lost.
+  private reportCommandFailure(error: unknown) {
+    const observed = error instanceof NativeBridgeRequestTimeoutError ? error.reconciledStatus
+      : error instanceof NativeRhythmScheduleTerminalError || error instanceof NativeRhythmScheduleOutcomeUnknownError ||
+        error instanceof NativeRhythmScheduleRecoveryBlockedError ? error.lastStatus : null;
+    if (observed) this.applyStatus(observed, false);
+    this.lastError = error instanceof Error ? error.message : String(error);
+    this.emitAll();
+  }
+
   private async dispatchHistoryStatusRequest(request: () => Promise<NativeStatus>) {
-    try {
-      const status = await request();
-      this.applyStatus(status);
-    } catch (error) {
-      // Undo/redo may be rejected because there is no history step, the track
-      // is active, or the retained-byte budget was exceeded. Keep the last
-      // acknowledged Native status and history controls while surfacing the
-      // error; a command rejection is not evidence that the bridge disappeared.
-      this.lastError = error instanceof Error ? error.message : String(error);
-      this.emitAll();
-      throw error;
-    }
+    await this.dispatchStatusRequest(request);
   }
 
   /** Coalesce rapid UI edits and keep desired states separate from Native ACKs. */
@@ -3268,6 +3369,27 @@ export class NativeAudioEngine {
           // state pending until status uniquely identifies its callback ACK.
           continue;
         }
+        if (!allowTypeChange && isDirty && config && this.engineRunning) {
+          // A stale poll may predate the accepted edit. Only applyStatus
+          // observing the awaited render revision can release this barrier.
+          if (this.deferredNativeFxEdits?.has(key) ||
+              (previousRuntime?.pendingApply && this.nativeCatalogFxSubmittedEditRevisions.get(key) === editRevision)) continue;
+          // A POST can return before its callback. Avoid resending that edit
+          // while another knob moves. Shared type swaps validate all four
+          // slots, so even an adjacent pending slot would cause HTTP 409.
+          const barriers = !trackId && requestedId !== currentId ? NATIVE_FX_SLOT_IDS : [slot];
+          const blocking = barriers.map(id => this.nativeCatalogSlotFromStatus(path, id, trackId))
+            .find(item => item && !item.controlFaulted && !item.processingFaulted &&
+              item.requestedRevision != null && item.appliedRevision != null &&
+              item.requestedRevision > item.appliedRevision);
+          if (blocking) {
+            if (this.nativeCatalogFxSubmittedEditRevisions.get(key) !== editRevision) {
+              this.deferredNativeFxEdits.set(key, { path, slot: blocking.slot, trackId, revision: blocking.requestedRevision! });
+            }
+            continue;
+          }
+        }
+        this.deferredNativeFxEdits?.delete(key);
         if (config && reportedBeforeWrite && this.nativeCatalogReadbackMatchesConfig(config, reportedBeforeWrite)) {
           const runtime: NativeCatalogFxSlotRuntime = previousRuntime ? { ...previousRuntime } : {
             path, slot, trackId, requestedEffectId: requestedId, acknowledgedEffectId: currentId,
@@ -3321,6 +3443,15 @@ export class NativeAudioEngine {
         runtime.outcomeUnknown = false;
         runtime.baselineRequestedRevision = reportedBeforeWrite?.requestedRevision ?? null;
 
+        const sourceTransportEffect = (id: string | null) => id === 'beat_shift' || id === 'vinyl_flick';
+        const fxCapabilities = this.latestStatus?.nativeFx;
+        const liveSharedTypeChange = !trackId && (
+          (fxCapabilities?.liveSharedCatalogReplacement === true && !!requestedId &&
+            !sourceTransportEffect(currentId) && !sourceTransportEffect(requestedId)) ||
+          (fxCapabilities?.liveSharedFilterReplacement === true &&
+            (requestedId === 'filter.lpf' || requestedId === 'lo_fi') &&
+            (!currentId || currentId === 'filter.lpf' || currentId === 'lo_fi'))
+        );
         if (trackId && !this.isPerTrackCatalogAvailable(trackId)) {
           runtime.acknowledged = false;
           runtime.error = 'Native per-track catalog FX is unavailable in this bridge status.';
@@ -3336,7 +3467,7 @@ export class NativeAudioEngine {
           // fields or leaving official mode. Keep their legacy-only path intact.
           runtime.acknowledged = false;
           runtime.error = 'Native host lacks safe official parameter replacement; update the Native host before applying these controls.';
-        } else if (this.engineRunning && !allowTypeChange && requestedId !== currentId) {
+        } else if (this.engineRunning && !allowTypeChange && requestedId !== currentId && !liveSharedTypeChange) {
           runtime.acknowledgedEffectId = currentId;
           runtime.acknowledged = false;
           runtime.pendingRestart = true;
@@ -3413,6 +3544,11 @@ export class NativeAudioEngine {
           const status = statusToApplyAfterSave;
           statusToApplyAfterSave = null;
           this.applyStatus(status);
+        }
+        if (runtime.pendingApply && !runtime.outcomeUnknown && this.pollHandle != null) {
+          // A bypass POST often returns one audio block ahead of the render
+          // acknowledgement. Read it back promptly without replaying the POST.
+          void this.pollStatus(this.pollHandle);
         }
       }
     }
@@ -3762,12 +3898,17 @@ export class NativeAudioEngine {
     this.bridgeAvailable = true;
     this.engineRunning = status.engineRunning;
     this.monitoringEnabled = status.monitoringEnabled;
-    this.selectedBackend = status.backend;
-    this.selectedInputDeviceId = status.inputDeviceId || this.selectedInputDeviceId;
-    this.selectedOutputDeviceId = status.outputDeviceId || this.selectedOutputDeviceId;
-    this.selectedSampleRate = status.sampleRate || this.selectedSampleRate;
-    this.selectedBufferFrames = status.bufferFrames || this.selectedBufferFrames;
-    this.nativeLooperStorageBudgetBytes = status.nativeLooperStorageBudgetBytes || this.nativeLooperStorageBudgetBytes;
+    // The pre-start handshake reads the stopped host's previous config.
+    // An explicit preview selection remains staged until the stream starts.
+    if (status.engineRunning) this.deviceConfigStaged = false;
+    if (!this.deviceConfigStaged) {
+      if (status.inputDeviceId || !this.savedRoute) this.selectedBackend = status.backend;
+      this.selectedInputDeviceId = status.inputDeviceId || this.selectedInputDeviceId;
+      this.selectedOutputDeviceId = status.outputDeviceId || this.selectedOutputDeviceId;
+      this.selectedSampleRate = status.sampleRate || this.selectedSampleRate;
+      if (status.inputDeviceId) this.selectedBufferFrames = status.requestedBufferFrames ?? (status.bufferFrames || this.selectedBufferFrames);
+      this.nativeLooperStorageBudgetBytes = status.nativeLooperStorageBudgetBytes || this.nativeLooperStorageBudgetBytes;
+    }
     this.lastError = status.lastError || this.nativeAllRejectedNotice || '';
     if (synchronizeRhythmBpm && !this.suppressRecoveryTempoSync) this.syncNativeRhythmBpm();
     for (const runtime of this.nativeCatalogFxRuntime.values()) {
@@ -3787,6 +3928,18 @@ export class NativeAudioEngine {
             this.nativeCatalogFxHydratedSlots.add(key);
             this.nativeCatalogFxUnknownParameterSlots.delete(key);
           }
+        }
+      }
+    }
+
+    // Only wake a parked target after the relevant callback has caught up.
+    // Newer gestures replace the desired state in place, never the ACK.
+    for (const [key, waiting] of this.deferredNativeFxEdits ?? []) {
+      const rendered = this.nativeCatalogSlotFromStatus(waiting.path, waiting.slot, waiting.trackId);
+      if (rendered && (rendered.appliedRevision ?? -1) >= waiting.revision) {
+        this.deferredNativeFxEdits.delete(key);
+        if (this.nativeCatalogFxDirtySlots.has(key) && status.engineRunning && !rendered.controlFaulted && !rendered.processingFaulted) {
+          this.scheduleNativeFxSync();
         }
       }
     }
@@ -3847,9 +4000,34 @@ export class NativeAudioEngine {
     if (this.pollHandle !== null) {
       return;
     }
-    this.pollHandle = window.setInterval(() => {
-      void this.refreshStatus();
-    }, 100);
+    this.statusPollFailures = 0;
+    const handle = window.setInterval(() => { void this.pollStatus(handle); }, 100);
+    this.pollHandle = handle;
+  }
+
+  private async pollStatus(handle: number) {
+    // A slow GET must not build a backlog of requests that time out after
+    // a successful FX POST. A single missed poll cannot retire its ACK.
+    if (this.statusPollInFlight || this.pollHandle !== handle) return;
+    this.statusPollInFlight = true;
+    const before = this.latestStatus;
+    try {
+      const status = await this.bridge.getStatus();
+      if (this.pollHandle !== handle) return;
+      this.statusPollFailures = 0;
+      // A command completed while this GET was in flight. The next poll
+      // will observe the callback, without regressing to a pre-command state.
+      if (before === this.latestStatus) this.applyStatus(status);
+    } catch (error) {
+      if (this.pollHandle !== handle || before !== this.latestStatus) return;
+      if (++this.statusPollFailures >= 2) this.handleBridgeFailure(error);
+      else {
+        this.lastError = error instanceof Error ? error.message : String(error);
+        this.emitAll();
+      }
+    } finally {
+      this.statusPollInFlight = false;
+    }
   }
 
   private stopPolling() {
@@ -3868,6 +4046,10 @@ export class NativeAudioEngine {
   }
 
   private savePreferences() {
+    if (this.latestStatus?.engineRunning && this.latestStatus.inputChannelCount && this.latestStatus.outputChannelCount) {
+      this.savedRoute = this.currentConfig();
+      localStorage.setItem('nativeAudioRoute.v1', JSON.stringify(this.savedRoute));
+    }
     localStorage.setItem('nativeBackend', this.selectedBackend);
     localStorage.setItem('nativeInputDeviceId', this.selectedInputDeviceId || '');
     localStorage.setItem('nativeOutputDeviceId', this.selectedOutputDeviceId || '');
@@ -3877,6 +4059,17 @@ export class NativeAudioEngine {
   }
 
   private loadPreferences() {
+    try {
+      const inputThru = localStorage.getItem('nativeInputThru.v1');
+      if (inputThru === 'true' || inputThru === 'false') this.inputThruPreference = inputThru === 'true';
+      const route = JSON.parse(localStorage.getItem('nativeAudioRoute.v1') ?? 'null') as NativeConfig | null;
+      if (route && (route.outputBackend === 'WASAPI' || route.outputBackend === 'ASIO') &&
+          [route.inputChannel, route.outputChannel].every(value => Number.isSafeInteger(value) && value! > 0) &&
+          [route.inputChannelCount, route.outputChannelCount].every(value => value === 1 || value === 2)) {
+        this.savedRoute = route;
+        if (route.bufferFrames === 0) this.selectedBufferFrames = 0;
+      }
+    } catch { /* Malformed local data is not an audio configuration. */ }
     const backend = localStorage.getItem('nativeBackend');
     if (backend === 'WASAPI' || backend === 'ASIO') {
       this.selectedBackend = backend;

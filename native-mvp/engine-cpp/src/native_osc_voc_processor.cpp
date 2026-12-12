@@ -5,8 +5,13 @@ namespace webrc::native {
 NativeOscVocProcessor::NativeOscVocProcessor(const NativeEffectDescriptor& descriptor) noexcept
     : NativeEffectProcessor(descriptor) {
     NativeOscVocConfig config;
+#if defined(__EMSCRIPTEN__)
+    core_.useWebAudioScheduling();
+    config.bands = kNativeVocoderDefaultBands;
+#else
     // The Native catalog's balanced choice is the full 24-band filterbank.
     config.bands = kNativeVocoderMaxBands;
+#endif
     config.pulseWidth = 0.25f;
     config.wetMix = 0.70f;
     config.enabled = true;

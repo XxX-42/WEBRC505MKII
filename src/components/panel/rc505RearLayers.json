@@ -1,0 +1,451 @@
+[
+  {
+    "id": "mic-1",
+    "kind": "port",
+    "x": 103,
+    "y": 46,
+    "width": 84,
+    "height": 84
+  },
+  {
+    "id": "mic-2",
+    "kind": "port",
+    "x": 198,
+    "y": 46,
+    "width": 84,
+    "height": 84
+  },
+  {
+    "id": "inst-1-l",
+    "kind": "port",
+    "x": 319,
+    "y": 77,
+    "width": 46,
+    "height": 46
+  },
+  {
+    "id": "inst-1-r",
+    "kind": "port",
+    "x": 376,
+    "y": 77,
+    "width": 46,
+    "height": 46
+  },
+  {
+    "id": "inst-2-l",
+    "kind": "port",
+    "x": 448,
+    "y": 77,
+    "width": 46,
+    "height": 46
+  },
+  {
+    "id": "inst-2-r",
+    "kind": "port",
+    "x": 506,
+    "y": 77,
+    "width": 46,
+    "height": 46
+  },
+  {
+    "id": "main-l",
+    "kind": "port",
+    "x": 587,
+    "y": 77,
+    "width": 46,
+    "height": 46
+  },
+  {
+    "id": "main-r",
+    "kind": "port",
+    "x": 645,
+    "y": 77,
+    "width": 46,
+    "height": 46
+  },
+  {
+    "id": "sub-1-l",
+    "kind": "port",
+    "x": 706,
+    "y": 77,
+    "width": 46,
+    "height": 46
+  },
+  {
+    "id": "sub-1-r",
+    "kind": "port",
+    "x": 761,
+    "y": 77,
+    "width": 46,
+    "height": 46
+  },
+  {
+    "id": "sub-2-l",
+    "kind": "port",
+    "x": 820,
+    "y": 77,
+    "width": 46,
+    "height": 46
+  },
+  {
+    "id": "sub-2-r",
+    "kind": "port",
+    "x": 875,
+    "y": 77,
+    "width": 46,
+    "height": 46
+  },
+  {
+    "id": "phones",
+    "kind": "port",
+    "x": 950,
+    "y": 77,
+    "width": 46,
+    "height": 46
+  },
+  {
+    "id": "ctl-exp",
+    "kind": "port",
+    "x": 1025,
+    "y": 77,
+    "width": 46,
+    "height": 46
+  },
+  {
+    "id": "midi-in",
+    "kind": "port",
+    "x": 1103,
+    "y": 64,
+    "width": 62,
+    "height": 62
+  },
+  {
+    "id": "midi-out",
+    "kind": "port",
+    "x": 1179,
+    "y": 64,
+    "width": 62,
+    "height": 62
+  },
+  {
+    "id": "usb",
+    "kind": "port",
+    "x": 1276,
+    "y": 83,
+    "width": 45,
+    "height": 46
+  },
+  {
+    "id": "power",
+    "kind": "switch",
+    "x": 1350,
+    "y": 57,
+    "width": 52,
+    "height": 73
+  },
+  {
+    "id": "dc-in",
+    "kind": "port",
+    "contactY": 25,
+    "x": 1433,
+    "y": 63,
+    "width": 43,
+    "height": 60
+  },
+  {
+    "id": "screw-1",
+    "kind": "screw",
+    "x": 53,
+    "y": 104,
+    "width": 20,
+    "height": 20
+  },
+  {
+    "id": "screw-2",
+    "kind": "screw",
+    "x": 102,
+    "y": 44,
+    "width": 20,
+    "height": 20
+  },
+  {
+    "id": "screw-3",
+    "kind": "screw",
+    "x": 169,
+    "y": 112,
+    "width": 20,
+    "height": 20
+  },
+  {
+    "id": "screw-4",
+    "kind": "screw",
+    "x": 196,
+    "y": 44,
+    "width": 20,
+    "height": 20
+  },
+  {
+    "id": "screw-5",
+    "kind": "screw",
+    "x": 262,
+    "y": 112,
+    "width": 20,
+    "height": 20
+  },
+  {
+    "id": "screw-6",
+    "kind": "screw",
+    "x": 282,
+    "y": 104,
+    "width": 20,
+    "height": 20
+  },
+  {
+    "id": "screw-7",
+    "kind": "screw",
+    "x": 1066,
+    "y": 108,
+    "width": 20,
+    "height": 20
+  },
+  {
+    "id": "screw-8",
+    "kind": "screw",
+    "x": 1412,
+    "y": 104,
+    "width": 20,
+    "height": 20
+  },
+  {
+    "id": "legend-mic-1",
+    "kind": "legend",
+    "x": 123,
+    "y": 26,
+    "width": 43,
+    "height": 16
+  },
+  {
+    "id": "legend-mic-2",
+    "kind": "legend",
+    "x": 216,
+    "y": 26,
+    "width": 43,
+    "height": 16
+  },
+  {
+    "id": "legend-input",
+    "kind": "legend",
+    "x": 409,
+    "y": 26,
+    "width": 43,
+    "height": 17
+  },
+  {
+    "id": "legend-inst-1",
+    "kind": "legend",
+    "x": 349,
+    "y": 44,
+    "width": 49,
+    "height": 17
+  },
+  {
+    "id": "legend-inst-2",
+    "kind": "legend",
+    "x": 478,
+    "y": 44,
+    "width": 53,
+    "height": 17
+  },
+  {
+    "id": "legend-inst-1-l-mono",
+    "kind": "legend",
+    "x": 326,
+    "y": 61,
+    "width": 51,
+    "height": 15
+  },
+  {
+    "id": "legend-inst-1-r",
+    "kind": "legend",
+    "x": 396,
+    "y": 61,
+    "width": 16,
+    "height": 15
+  },
+  {
+    "id": "legend-inst-2-l-mono",
+    "kind": "legend",
+    "x": 451,
+    "y": 61,
+    "width": 53,
+    "height": 15
+  },
+  {
+    "id": "legend-inst-2-r",
+    "kind": "legend",
+    "x": 522,
+    "y": 61,
+    "width": 16,
+    "height": 15
+  },
+  {
+    "id": "legend-output",
+    "kind": "legend",
+    "x": 720,
+    "y": 25,
+    "width": 57,
+    "height": 16
+  },
+  {
+    "id": "legend-main",
+    "kind": "legend",
+    "x": 616,
+    "y": 42,
+    "width": 45,
+    "height": 17
+  },
+  {
+    "id": "legend-sub-1",
+    "kind": "legend",
+    "x": 731,
+    "y": 42,
+    "width": 50,
+    "height": 17
+  },
+  {
+    "id": "legend-sub-2",
+    "kind": "legend",
+    "x": 846,
+    "y": 42,
+    "width": 49,
+    "height": 17
+  },
+  {
+    "id": "legend-main-l",
+    "kind": "legend",
+    "x": 602,
+    "y": 61,
+    "width": 15,
+    "height": 15
+  },
+  {
+    "id": "legend-main-r",
+    "kind": "legend",
+    "x": 660,
+    "y": 61,
+    "width": 15,
+    "height": 15
+  },
+  {
+    "id": "legend-sub-1-l",
+    "kind": "legend",
+    "x": 721,
+    "y": 61,
+    "width": 15,
+    "height": 15
+  },
+  {
+    "id": "legend-sub-1-r",
+    "kind": "legend",
+    "x": 776,
+    "y": 61,
+    "width": 15,
+    "height": 15
+  },
+  {
+    "id": "legend-sub-2-l",
+    "kind": "legend",
+    "x": 836,
+    "y": 61,
+    "width": 15,
+    "height": 15
+  },
+  {
+    "id": "legend-sub-2-r",
+    "kind": "legend",
+    "x": 890,
+    "y": 61,
+    "width": 15,
+    "height": 15
+  },
+  {
+    "id": "legend-phones",
+    "kind": "legend",
+    "x": 942,
+    "y": 43,
+    "width": 58,
+    "height": 17
+  },
+  {
+    "id": "legend-ctl-exp",
+    "kind": "legend",
+    "x": 1014,
+    "y": 43,
+    "width": 63,
+    "height": 17
+  },
+  {
+    "id": "legend-midi",
+    "kind": "legend",
+    "x": 1155,
+    "y": 26,
+    "width": 35,
+    "height": 18
+  },
+  {
+    "id": "legend-midi-in",
+    "kind": "legend",
+    "x": 1124,
+    "y": 43,
+    "width": 22,
+    "height": 17
+  },
+  {
+    "id": "legend-midi-out",
+    "kind": "legend",
+    "x": 1193,
+    "y": 43,
+    "width": 37,
+    "height": 17
+  },
+  {
+    "id": "legend-usb",
+    "kind": "legend",
+    "x": 1282,
+    "y": 40,
+    "width": 33,
+    "height": 17
+  },
+  {
+    "id": "legend-usb-mark",
+    "kind": "legend",
+    "x": 1284,
+    "y": 61,
+    "width": 29,
+    "height": 18
+  },
+  {
+    "id": "legend-power",
+    "kind": "legend",
+    "x": 1345,
+    "y": 33,
+    "width": 49,
+    "height": 17
+  },
+  {
+    "id": "legend-dc-in",
+    "kind": "legend",
+    "x": 1432,
+    "y": 33,
+    "width": 42,
+    "height": 17
+  },
+  {
+    "id": "legend-power-note",
+    "kind": "legend",
+    "x": 1478,
+    "y": 71,
+    "width": 65,
+    "height": 39
+  }
+]

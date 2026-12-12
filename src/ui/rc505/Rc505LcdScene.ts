@@ -1,19 +1,23 @@
 import { Rc505LcdRaster, type LcdPixel, type LcdPoint } from './Rc505LcdRaster';
-import { getLcdManualFont, type LcdManualFontWidth } from './lcdManualFont';
+import { getLcdManualFont } from './lcdManualFont';
 import type { Rc505LcdResolution } from './Rc505LcdResolution';
+import { lcdGlyphs, paintLcdGlyph, type LcdGlyph } from './Rc505LcdGlyphs';
+import { drawLcdMark, lcdSymbol } from './Rc505LcdMarks';
 import { drawLcdCategorySymbol } from './Rc505LcdSymbols';
 import { drawRc505LcdMixerLayout } from './Rc505LcdMixerLayout';
 import { fullRc505FieldValue, rc505LcdFieldText, type Rc505LcdTextField } from './Rc505LcdFieldText';
 import type { Rc505PlayScreenId } from './rc505DisplayTypes';
 
 type Track = { id: number; state: 'active' | 'stopped' | 'empty' | 'unknown'; progress: number | null; progressUnavailable: boolean };
-type Field = { label: string; value: string; dial: number | null; kind?: 'boolean' | 'enum' | 'number' | 'action'; checked: boolean; disabled: boolean; details: boolean };
-type Row = { key: string; label: string; value: string; selected?: boolean; gain?: number; meter?: number; stereo?: readonly [number, number] };
+type Field = { key?: string; label: string; value: string; dial: number | null; kind?: 'boolean' | 'enum' | 'number' | 'action'; checked: boolean; disabled: boolean; details: boolean };
+type Row = { key: string; label: string; value: string; selected?: boolean; gain?: number; meter?: number; stereo?: readonly [number, number]; heldPeak?: number; muted?: boolean };
 type Header = { title: string; arrows?: { previous: boolean; next: boolean }; counter?: string; status?: string };
 type Columns = Header & (
   | { kind: 'editor'; fields: readonly Field[]; selected: number; layout?: 'fx' }
   | { kind: 'root'; rows: readonly Row[]; groupFx: boolean; track: number }
   | { kind: 'mixer'; rows: readonly Row[]; suffix: string }
+  | { kind: 'reset-disabled' }
+  | { kind: 'bounce'; enabled: boolean | null; tracks: readonly boolean[]; focus: string }
   | { kind: 'routing'; labels: readonly string[] }
   | { kind: 'play-track-groups'; groups: readonly { label: string; selected: number; values: readonly (boolean | null)[] }[] }
   | { kind: 'info'; heading: string; rows: readonly Row[] }
@@ -27,30 +31,61 @@ export type Rc505LcdScene = Columns
       current: number; trackState: string; tracks: readonly Track[]; meters: readonly { segments: number | null; stereo?: readonly [number, number] }[];
       fxLabel?: string; slots: readonly { label: string; active: boolean }[] };
 
-type TextSize = { horizontal: number; height: number; mixedCase?: boolean; bold?: number; spacing?: number };
-const compact: TextSize = { horizontal: 1, height: 5 };
-const regular: TextSize = { horizontal: 1.45, height: 8 };
-const memoryName: TextSize = { horizontal: 1.9, height: 10, mixedCase: true, bold: .65 };
-const memoryDigits: TextSize = { horizontal: 4.05, height: 19, bold: 1.35 };
-const headerDigits: TextSize = { horizontal: 2.02, height: 11 };
-const trackNumber: TextSize = { horizontal: 3.7, height: 19, bold: 1 };
-const trackPrefix: TextSize = { horizontal: 1.6, height: 11 };
-const trackAction: TextSize = { horizontal: 2.9, height: 19, bold: .95 };
-const fxNames: TextSize = { horizontal: 1.6, height: 7 };
-const playTempo: TextSize = { horizontal: 1.2, height: 5 };
-const mixerGain: TextSize = { horizontal: 1.12, height: 5 };
-const tempoDigits: TextSize = { horizontal: 3.8, height: 19 };
-const tempoTitle: TextSize = { horizontal: 1.9, height: 11 };
-const baseFont = getLcdManualFont(128);
+type Face = 'mixerInput' | 'fxValue' | 'compact' | 'legend' | 'name' | 'inverse' | 'action' | 'track' | 'fx' | 'gain' | 'title' | 'tempo';
+type TextSize = { face: Face; horizontal: number; mixedCase?: boolean; spacing?: number };
+const compact: TextSize = { horizontal: 1, face: 'compact' };
+const legend: TextSize = { horizontal: 1, face: 'legend' };
+const memoryName: TextSize = { horizontal: 1, face: 'name', mixedCase: true };
+const headerDigits: TextSize = { horizontal: 1, face: 'inverse' };
+const trackPrefix: TextSize = { horizontal: 1, face: 'track' };
+const trackAction: TextSize = { horizontal: 1, face: 'action', spacing: 1 };
+const fxNames: TextSize = { horizontal: 1, face: 'fx' };
+const mixerInput: TextSize = { horizontal: 1, face: 'mixerInput' };
+const mixerGain: TextSize = { horizontal: 1, face: 'gain' };
+const tempoTitle: TextSize = { horizontal: 1, face: 'title' };
+const fallback = new Map<string, LcdGlyph>();
+
+// Missing samples (including arbitrary user names) keep the same cell metrics
+// at every resolution. Tiny5 BDF supplies only absent source characters.
+function glyphFor(char: string, face: Face): LcdGlyph {
+  if (face === 'mixerInput') return char === 'N' ? lcdGlyphs['compact-variant']['N4']! : glyphFor(char, 'compact');
+  if (face === 'gain') return lcdGlyphs.gain[char] ?? glyphFor(char, 'compact');
+  if (face === 'inverse' && /[2-9]/.test(char)) return lcdGlyphs.name[char]!;
+  if (face === 'fxValue') return char === '5' ? lcdGlyphs['compact-variant']['54']! : glyphFor(char, 'compact');
+  const native = lcdGlyphs[face][char] ?? (face === 'name' ? lcdGlyphs.title[char] : undefined);
+  if (native) return native;
+  const key = face + char;
+  const previous = fallback.get(key);
+  if (previous) return previous;
+  const font = getLcdManualFont(128);
+  const raw = font.glyph(char);
+  const [w, , advance, rows]: LcdGlyph = lcdGlyphs.compact[char] ??
+    [raw.widthPhysical, 0, raw.advance, raw.rows.map(row => parseInt(row, 2))];
+  const fixed = face === 'name' || face === 'title' || face === 'inverse';
+  const width = fixed ? Math.min(w * 2, 7) : face === 'action' ? 13 : face === 'fx' ? Math.ceil(w * 1.6) : w;
+  const height = fixed ? 11 : face === 'action' ? 19 : face === 'fx' ? 7 : 5;
+  const offset = lcdGlyphs.compact[char] ? 0 : raw.offsetY;
+  const scaled = Array.from({ length: height }, (_, y) => {
+    const mask = rows[Math.floor((y + .5) * font.capHeight / height) - offset] ?? 0;
+    let bits = 0;
+    for (let i = 0; i < width; i++) bits = (bits << 1) | ((mask >> (w - 1 - Math.floor((i + .5) * w / width))) & 1);
+    return bits;
+  });
+  const result: LcdGlyph = [width, fixed ? Math.floor((8 - width) / 2) : 0,
+    fixed ? 8 : width === w ? advance : width + 1, scaled];
+  if (fallback.size < 512) fallback.set(key, result);
+  return result;
+}
+
 const fullWidth = 128;
 const detailLinesPerPage = 6;
-const trackSweepRows = Array.from({ length: 19 }, (_, row) => {
-  const y = row - 9;
-  return Array.from({ length: 19 }, (_, column) => {
-    const x = column - 9;
-    return Math.abs(x) + Math.abs(y) > 16 ? 1 : (Math.atan2(x, -y) / (Math.PI * 2) + 1) % 1;
-  });
-});
+// Sweep clockwise from the bottom of the track, inside the open track mask.
+const trackSweepRows = Array.from({ length: 22 }, (_, j) =>
+  Array.from({ length: 22 }, (_, i) => {
+    if (Math.min(i, 21 - i) + Math.min(j, 21 - j) < 4) return Infinity;
+    const turn = Math.PI * 2;
+    return ((Math.atan2(10.5 - i, j - 10.5) + turn) % turn) / turn;
+  }));
 
 // Scene geometry retains its 128×64 coordinate space. The selected tier determines
 // actual geometry and glyph sampling in the framebuffer.
@@ -64,6 +99,12 @@ class LcdScenePainter {
   }
 
   clear(): void { this.frame.clear(); }
+
+  inverseRect(x: number, y: number, w: number, h: number): void {
+    const s = this.resolution;
+    this.frame.inversions.push([x * s, y * s, (x + w) * s, (y + h) * s]);
+    this.fillRect(x, y, w, h);
+  }
 
   setPixel(x: number, y: number, ink: LcdPixel = 1): void {
     this.fillRect(x, y, 1, 1, ink);
@@ -105,52 +146,27 @@ class LcdScenePainter {
   }
 
   writeText(text: string, x: number, y: number, ink: LcdPixel, size: TextSize): void {
-    const factor = this.resolution;
-    const font = getLcdManualFont(this.frame.width as LcdManualFontWidth);
     let cursor = 0;
     for (const char of text) {
       if (char !== ' ') {
-        const glyph = font.glyph(char);
-        const inkWidth = inkWidthFor(char, size) * size.horizontal * factor;
-        // The compact E uses a three-column cell. Crop Tiny5's extra trailing
-        // column without compressing its stem or changing the other letters.
-        const columns = char === 'E' && size === compact ? Math.round(glyph.widthPhysical * .75) : glyph.widthPhysical;
-        const xs = inkWidth / columns;
-        const ys = size.height * factor / font.capHeight;
-        const x0 = x * factor + Math.round(cursor * size.horizontal * factor);
-        const originY = y * factor + Math.round(glyph.offsetY * ys);
-        glyph.rows.forEach((row, index) => {
-          const y0 = originY + Math.round(index * ys);
-          const h = Math.round((index + 1) * ys) - Math.round(index * ys);
-          let col = 0;
-          while (col < columns) {
-            if (row[col] !== '1') { col += 1; continue; }
-            const start = col;
-            while (col < columns && row[col] === '1') col += 1;
-            const left = Math.round(start * xs);
-            const right = Math.round(col * xs);
-            const extra = Math.round((size.bold ?? 0) * factor);
-            this.frame.fillRect(x0 + left, y0, Math.min(Math.round(inkWidth), right + extra) - left, h, ink);
-          }
-        });
+        paintLcdGlyph(this, glyphFor(char, size.face), x + cursor * size.horizontal, y, ink, size.horizontal);
       }
       cursor += advanceFor(char, size);
     }
   }
 }
 
-function inkWidthFor(char: string, size: TextSize): number {
-  return char === 'E' && size === compact ? 3 : baseFont.glyph(char).widthPhysical;
-}
-
-function advanceFor(char: string, size = compact): number {
-  return char === ' ' ? baseFont.glyph(char).advance : inkWidthFor(char, size) + (size.spacing ?? 1);
+function advanceFor(char: string, size: TextSize): number {
+  if (char === ' ') return size.mixedCase ? 8 : 2;
+  return glyphFor(char, size.face)[2] + (size.spacing ?? 0);
 }
 
 function stringWidth(text: string, size = compact): number {
   let width = 0;
   for (const char of text) width += advanceFor(char, size);
-  return Math.ceil(Math.max(0, width - (text.endsWith(' ') ? 0 : size.spacing ?? 1)) * size.horizontal);
+  const fixed = ['name', 'title', 'inverse'].includes(size.face);
+  const trailing = fixed || text.endsWith(' ') ? 0 : 1 + (size.spacing ?? 0);
+  return Math.ceil(Math.max(0, width - trailing) * size.horizontal - 1e-9);
 }
 
 function glyphText(text: string, mixedCase = false): string {
@@ -213,14 +229,43 @@ function text(raster: LcdScenePainter, value: string, x: number, y: number, widt
   raster.writeText(content, left, y, ink, size);
 }
 
-function columnText(raster: LcdScenePainter, value: string, left: number, y: number, width = 32, ink: LcdPixel = 1): void {
-  const available = width - 4;
-  const lines = lcdTextLines(value, available);
-  text(raster, lines[0] ?? '', left + 2, y, available, 'center', ink);
-  if (lines.length > 1) {
-    const next = lines[1] ?? '';
-    text(raster, lines.length > 2 ? next + '.' : next, left + 2, y + 6, available, 'center', ink);
+// Preserve words across the two baselines. Keep the 5-dot M cell and use
+// narrower advances only when a complete word will not fit its column.
+const columnBreaks: Record<string, string> = {
+  CHARACTER: 'CHARAC-\nTER', PREFERENCE: 'PREFER-\nENCE', 'INPUT/RHYTHM': 'INPUT/\nRHYTHM',
+  'FACTORY RESET': 'FACTORY\nRESET', OVERDUB: 'OVER-\nDUB', MEASURE: 'MEAS-\nURE',
+  VARIATION: 'VARI-\nATION', 'LOOP SYNC SW': 'LOOP\nSYNC SW', 'TEMPO SYNC SW': 'TEMPO\nSYNC SW',
+  'GROUP / DELETE': 'GROUP\nDELETE', 'CURRENT TRACK': 'CURRENT\nTRACK',
+  'LOOP INDICATOR': 'LOOP\nINDICATOR', 'RING MAPPING': 'RING\nMAPPING',
+  'REVERSE DELAY': 'REV DLY', 'REVERSE REVERB': 'REV RVB', 'PANNING DELAY': 'PAN DLY',
+  'GRANULAR DELAY': 'GRAN\nDELAY', 'STEREO ENHANCE': 'STEREO\nENHANCE',
+  'HRM AUTO (M)': 'HRM\nAUTO(M)', 'OSC VOC (M)': 'OSC\nVOC(M)',
+  'NATURALCOMP': 'NATURAL\nCOMP', 'SAMPLERATE': 'SAMPLE\nRATE', 'OCT.LEVEL': 'OCT.\nLEVEL',
+  'INTENSITY': 'INTEN-\nSITY', 'TRANSPOSE': 'TRANS-\nPOSE', 'CHROMATIC': 'CHRO-\nMATIC',
+  'STABILITY': 'STABI-\nLITY', 'WAVEFORM': 'WAVE-\nFORM', 'FEEDBACK': 'FEED-\nBACK',
+};
+export function lcdColumnLines(value: string, width = 30): string[] {
+  const raw = glyphText(value).replace(/ SEMITONES?$/, ' ST').replace(/ DEGREES?$/, ' DEG');
+  const content = columnBreaks[raw] ?? raw;
+  if (content.includes('\n')) return content.split('\n');
+  if (stringWidth(content) <= width || !content.includes(' ')) return [content];
+  const words = content.split(/\s+/);
+  let best = [content], cost = stringWidth(content);
+  for (let i = 1; i < words.length; i++) {
+    const pair = [words.slice(0, i).join(' '), words.slice(i).join(' ')];
+    const longest = Math.max(...pair.map(line => stringWidth(line)));
+    if (longest < cost) { best = pair; cost = longest; }
   }
+  return best;
+}
+
+function columnText(raster: LcdScenePainter, value: string, left: number, y: number, width = 32, ink: LcdPixel = 1): void {
+  const available = width - 2;
+  lcdColumnLines(value, available).forEach((line, index) => {
+    const natural = stringWidth(line);
+    const size = natural <= available ? compact : { ...compact, horizontal: available / natural };
+    text(raster, line, left + 1, y + index * 6, available, 'center', ink, size);
+  });
 }
 
 function box(raster: LcdScenePainter, x: number, y: number, w: number, h: number): void {
@@ -230,57 +275,57 @@ function box(raster: LcdScenePainter, x: number, y: number, w: number, h: number
   raster.fillRect(x + w - 1, y, 1, h);
 }
 
-function drawMemoryAction(raster: LcdScenePainter, operation: 'write' | 'clear', x: number, y: number): void {
-  box(raster, x - 9, y + 5, 14, 11);
-  raster.line(x - 6, y + 9, x, y + 9);
-  raster.line(x - 6, y + 12, x, y + 12);
-  if (operation === 'write') {
-    raster.polygon([[x - 3, y + 9], [x + 2, y + 4], [x + 12, y], [x + 7, y + 6], [x - 3, y + 9]]);
-  } else {
-    raster.polygon([[x - 2, y + 9], [x + 8, y], [x + 12, y + 4], [x + 2, y + 13]]);
-    raster.line(x + 3, y + 5, x + 7, y + 9);
-  }
-}
-
 function drawMemory(raster: LcdScenePainter, scene: Extract<Rc505LcdScene, { kind: 'memory' }>): void {
   drawHeader(raster, { title: 'WRITE' });
   if (scene.operation === 'choose') {
-    drawMemoryAction(raster, 'write', 31, 23);
-    drawMemoryAction(raster, 'clear', 95, 23);
+    drawLcdMark(raster, 'write', 0);
+    drawLcdMark(raster, 'clear', 64);
     text(raster, 'WRITE', 0, 59, 64, 'center');
     text(raster, 'CLEAR', 64, 59, 64, 'center');
   } else {
     const label = scene.operation.toUpperCase();
-    drawMemoryAction(raster, scene.operation, 12, 11);
-    text(raster, label, 2, 30, 32);
-    text(raster, scene.busy ? 'PLEASE WAIT' : label + ':ENTER', 58, 11, 69, 'right');
-    raster.fillRect(1, 40, 18, 13);
-    text(raster, scene.number, 1, 42, 18, 'center', 0, regular);
-    raster.fillRect(1, 54, 18, 1);
-    text(raster, scene.name, 22, 42, 104, 'left', 1, memoryName);
+    drawLcdMark(raster, scene.operation, 0, true);
+    text(raster, label, 0, 26, 32, 'center');
+    if (scene.busy) text(raster, 'PLEASE WAIT', 58, 11, 67, 'right');
+    else {
+      text(raster, label + ':', 58, 11, 44, 'right');
+      text(raster, 'ENTER', 104, 11, 23);
+    }
+    raster.inverseRect(1, 39, 16, 13);
+    text(raster, scene.number, 2, 40, 16, 'left', 0, headerDigits);
+    raster.fillRect(0, 54, 18, 1);
+    text(raster, scene.name, 21, 40, 105, 'left', 1, memoryName);
   }
-  if (scene.status) text(raster, scene.status, 1, 58, 126, 'center');
 }
 
 function drawHeader(raster: LcdScenePainter, scene: Header): void {
   text(raster, scene.title, 1, 1, scene.arrows ? 112 : scene.counter ? 89 : 126);
-  if (scene.arrows?.previous) raster.polygon([[116, 3], [120, 0], [120, 6]], 1, true);
-  if (scene.arrows?.next) raster.polygon([[126, 3], [122, 0], [122, 6]], 1, true);
+  if (scene.arrows?.previous) lcdSymbol(raster, 'prev', 119, 1);
+  if (scene.arrows?.next) lcdSymbol(raster, 'next', 124, 1);
   if (!scene.arrows && scene.counter) text(raster, scene.counter, 91, 1, 36, 'right');
-  raster.fillRect(0, 7, fullWidth, 1);
+  raster.fillRect(1, 7, fullWidth - 2, 1);
 }
 
 function drawSwitch(raster: LcdScenePainter, x: number, checked: boolean | null, ink: LcdPixel): void {
-  raster.fillRect(x - 3, 25, 7, 15, ink);
-  if (checked === null) raster.fillRect(x - 1, 32, 3, 1, ink ? 0 : 1);
-  else raster.fillRect(x - 1, checked ? 27 : 36, 3, 2, ink ? 0 : 1);
+  if (checked !== null) {
+    lcdSymbol(raster, checked ? 'toggle-on' : 'toggle-off', x - 3, 25, ink);
+    return;
+  }
+  raster.fillRect(x - 3, 26, 6, 13, ink);
+  raster.fillRect(x - 2, 25, 4, 15, ink);
+  raster.fillRect(x - 2, 32, 4, 1, ink ? 0 : 1);
 }
 
 function drawFxValue(raster: LcdScenePainter, value: string, left: number, ink: LcdPixel): void {
   const note = /^1\/(1|2|4|16|32) note$/i.exec(value);
-  if (!note) { columnText(raster, value, left, 10, 32, ink); return; }
+  if (!note) {
+    if (/^\d+$/.test(value)) text(raster, value, left, 11, 32, 'center', ink, { ...compact, face: 'fxValue' });
+    else columnText(raster, value, left, 11, 32, ink);
+    return;
+  }
   const x = left + 15;
   const denominator = Number(note[1]);
+  if (denominator === 2) return lcdSymbol(raster, 'half', x - 1, 11, ink);
   raster.fillRect(x - 1, 14, 3, 2, ink);
   if (denominator < 4) raster.setPixel(x, 14, ink ? 0 : 1);
   if (denominator > 1) raster.fillRect(x + 1, 11, 1, 3, ink);
@@ -292,6 +337,9 @@ function drawFxValue(raster: LcdScenePainter, value: string, left: number, ink: 
 }
 
 function drawFxDial(raster: LcdScenePainter, center: number, angle: number, ink: LcdPixel): void {
+  const mark = angle === 0 ? 'dial-mid' : angle === -3 * Math.PI / 4 ? 'dial-low'
+    : angle === Math.PI / 2 ? 'dial-right' : angle === 3 * Math.PI / 4 ? 'dial-high' : null;
+  if (mark) return lcdSymbol(raster, mark, center - 7, 25, ink);
   // The FX editor uses a compact stepped disc and two square end marks.
   const rowWidths = [4, 8, 10, 12, 12, 14, 14, 14, 14, 12, 12, 10, 8, 4];
   rowWidths.forEach((width, y) => raster.fillRect(center + 1 - width / 2, 25 + y, width, 1, ink));
@@ -307,129 +355,162 @@ function drawFxDial(raster: LcdScenePainter, center: number, angle: number, ink:
 
 function drawEditor(raster: LcdScenePainter, scene: Extract<Columns, { kind: 'editor' }>): void {
   const fx = scene.layout === 'fx';
+  const first = scene.fields[0]?.key;
+  const groups: Record<string, [number, string, string[]]> = {
+    'track-play-mode': [2, 'LOOP SYNC', ['SW', 'MODE']],
+    'track-tempo-sync': [0, 'TEMPO SYNC', ['SW', 'MODE', 'SPEED']],
+    'play-track-change': [2, 'FADE TIME', ['IN', 'OUT']],
+    'rec-action': [2, 'AUTO REC', ['SW', 'SENS']],
+    'auto-off': [1, 'MEMORY EXT', ['MIN', 'MAX']],
+    'phantom-1': [0, 'PHANTOM', ['MIC1', 'MIC2']],
+    'usb-storage': [1, 'AUDIO', ['MODE', 'ROUTING']],
+  };
+  const group = first ? groups[first] : undefined;
+  if (group) drawSpanningLabel(raster, group[1], group[0] * 32, group[2].length * 32);
   scene.fields.forEach((field, index) => {
     const left = index * 32;
-    const center = left + (fx ? 15 : 16);
-    const selected = !fx && scene.selected === index;
-    const ink = selected ? 0 : 1;
-    if (selected) raster.fillRect(left + 1, 9, 30, scene.status ? 46 : 54);
-    if (!fx && field.details) for (const dot of [25, 27, 29]) raster.setPixel(left + dot, 32, ink);
-    if (field.kind === 'action') {
-      if (fx && field.disabled && field.value === '--') {
-        drawFxValue(raster, field.value, left, ink);
-        columnText(raster, field.label, left, 53, 32, ink);
-        return;
+    const sub = group?.[2][index - group[0]];
+    const caption = () => {
+      if (field.key === 'fx-knob-mode') {
+        text(raster, 'FX KNOB', left, 53, 32);
+        text(raster, 'MODE', left, 59, 32, 'center');
+      } else if (field.key === 'loop-indicator-mode') {
+        text(raster, 'INDI-', left + 8, 53, 17);
+        text(raster, 'CATOR', left, 59, 32, 'center');
+      } else if (field.key === 'auto-off') {
+        text(raster, 'AUTO', left, 53, 32, 'center');
+        text(raster, 'OFF', left + 9, 59, 12);
+      } else {
+        const shift = fx && (field.label === 'RESO-\nNANCE' || field.label === 'FX\nTYPE');
+        columnText(raster, sub ?? field.label, shift ? left - 1 : left, sub ? 59 : 53);
       }
-      columnText(raster, field.label, left, 29, 32, ink);
+    };
+    if (field.kind === 'action') {
+      if (field.disabled && field.value === '--') {
+        text(raster, '--', left, 11, 32, 'center');
+        caption();
+      } else columnText(raster, field.label, left, 29);
       return;
     }
-    if (fx) drawFxValue(raster, field.value, left, ink);
-    else columnText(raster, field.value, left, 10, 32, ink);
-    if (field.kind === 'boolean') drawSwitch(raster, center, field.disabled ? null : field.checked, ink);
-    else if (field.dial === null) text(raster, '--', left, 30, 32, 'center', ink);
-    else {
-      const angle = (-135 + 270 * field.dial) * Math.PI / 180;
-      if (fx) drawFxDial(raster, center, angle, ink);
-      else {
-        raster.circle(center, 32, 7, ink, true);
-        raster.line(center, 32, Math.round(center + Math.sin(angle) * 5), Math.round(32 - Math.cos(angle) * 5), ink ? 0 : 1);
-        raster.setPixel(center - 7, 40, ink);
-        raster.setPixel(center + 7, 40, ink);
-      }
-    }
-    columnText(raster, field.label, left, scene.status ? 43 : fx ? 53 : 50, 32, ink);
+    if (fx) drawFxValue(raster, field.value, left, 1);
+    else if (field.key === 'fx-knob-mode' && field.value.startsWith('IMME-')) {
+      columnText(raster, field.value, left + 1, 11);
+    } else if ((field.key === 'memory-min' || field.key === 'memory-max') && /^\d{2}$/.test(field.value)) {
+      // Each digit occupies a right-aligned fixed cell, including the narrow 1.
+      text(raster, field.value[0]!, left + 11, 11, 4, 'right');
+      text(raster, field.value[1]!, left + 16, 11, 4, 'right');
+    } else columnText(raster, field.value, left, 11);
+    if (field.kind === 'boolean') drawSwitch(raster, left + 16, field.disabled ? null : field.checked, 1);
+    else if (field.dial !== null) drawFxDial(raster, left + 15, (-135 + 270 * field.dial) * Math.PI / 180, 1);
+    else if (field.value !== '--') text(raster, '--', left, 30, 32, 'center');
+    caption();
   });
+}
+
+function drawSpanningLabel(raster: LcdScenePainter, label: string, x: number, width: number): void {
+  if (label === 'MEMORY EXT') {
+    // SETUP page 2 (454): six lit dots before MEMORY, five after EXT.
+    raster.fillRect(x + 3, 55, 6, 1);
+    text(raster, label, x + 10, 53, 45);
+    raster.fillRect(x + 56, 55, 5, 1);
+    return;
+  }
+  const gap = Math.floor((width - stringWidth(label)) / 2) - 2;
+  if (gap > 2) {
+    raster.fillRect(x + 2, 55, gap - 2, 1);
+    raster.fillRect(x + width - gap, 55, gap - 2, 1);
+  }
+  text(raster, label, x, 53, width, 'center');
 }
 
 
 function drawTrack(raster: LcdScenePainter, track: Track, current: boolean): void {
-  const cx = track.id * 25 - 12;
-  const cy = 36;
-  if (track.state === 'empty') {
-    raster.polygon([[cx - 7, 43], [cx + 9, 43], [cx + 11, 45], [cx + 9, 47],
-      [cx - 7, 47], [cx - 9, 45]]);
-    return;
-  }
-  const outline: LcdPoint[] = [[cx - 7, 26], [cx + 8, 26], [cx + 11, 29], [cx + 11, 44],
-    [cx + 8, 47], [cx - 7, 47], [cx - 10, 44], [cx - 10, 29]];
-  const progress = track.progress === null ? null : Math.max(0, Math.min(1, track.progress));
-  const solid = track.state === 'active' && progress === null && !track.progressUnavailable;
-  raster.polygon(outline, 1, solid);
-  if (progress !== null && Number.isFinite(progress)) {
-    for (let row = 0; row < trackSweepRows.length; row += 1) {
-      const phases = trackSweepRows[row]!;
-      let start = 0;
-      while (start < phases.length) {
-        if (phases[start]! >= progress) { start += 1; continue; }
-        let end = start + 1;
-        while (end < phases.length && phases[end]! < progress) end += 1;
-        raster.fillRect(cx - 9 + start, cy - 9 + row, end - start, 1);
-        start = end;
+  const left = 3 + (track.id - 1) * 25;
+  if (track.state === 'empty') return lcdSymbol(raster, 'track-empty', left + 1, 43);
+  const solid = track.state === 'active' && track.progress === null && !track.progressUnavailable;
+  if (solid) return lcdSymbol(raster, current ? 'track-current' : 'track-filled', left, 26);
+  if (track.progress !== null && Number.isFinite(track.progress)) {
+    const progress = Math.min(1, Math.max(0, track.progress));
+    trackSweepRows.forEach((phases, j) => {
+      const edge = Math.max(0, 4 - Math.min(j, 21 - j));
+      const last = 21 - edge;
+      for (let i = edge; i <= last; i++) {
+        if (i === edge || i === last || j === 0 || j === 21 || phases[i]! < progress
+          || (i < 11 && i + j === 21 && phases[i] === progress)) raster.setPixel(left + i, 26 + j);
       }
-    }
+    });
+  } else lcdSymbol(raster, 'track-open', left, 26);
+  if (track.progressUnavailable || track.state === 'unknown') {
+    text(raster, '--', left, 34, 22, 'center');
+  } else if (current) {
+    raster.fillRect(left + 9, 34, 4, 6);
+    raster.fillRect(left + 8, 35, 6, 4);
+    if (track.progress !== null) raster.fillRect(left + 9, 35, 4, 4, 0);
   }
-  if (track.progressUnavailable || track.state === 'unknown') text(raster, '--', cx - 9, 34, 18, 'center');
-  if (current && track.state !== 'unknown') {
-    if (progress !== null) raster.circle(cx, cy, 3);
-    if (solid) {
-      raster.fillRect(cx - 2, cy - 2, 4, 6, 0);
-      raster.fillRect(cx - 3, cy - 1, 6, 4, 0);
-    } else raster.circle(cx, cy, 2, progress !== null ? 0 : 1, true);
+}
+
+// Large fixed-width numerals. The manual's 120.0 uses a 16-dot cell,
+// a right-aligned narrow 1, and a separate five-dot decimal cell.
+function largeNumber(raster: LcdScenePainter, value: string, start: number, y: number): void {
+  let x = start;
+  for (const digit of value) {
+    const glyph = (y === 30 ? lcdGlyphs['display-tempo'][digit] : undefined) ?? lcdGlyphs.display[digit];
+    if (glyph) paintLcdGlyph(raster, glyph, x, y);
+    x += glyph?.[2] ?? 16;
   }
 }
 
 function drawTempo(raster: LcdScenePainter, bpm: string): void {
-  const tempo = '=' + bpm;
-  const tempoX = 126 - stringWidth(tempo);
-  raster.fillRect(tempoX - 3, 0, 1, 5);
-  raster.fillRect(tempoX - 5, 4, 3, 2);
-  text(raster, tempo, 0, 0, 126, 'right');
+  drawPlayTempo(raster, bpm);
   box(raster, 8, 8, 112, 48);
   text(raster, 'TEMPO', 9, 13, 110, 'center', 1, tempoTitle);
-  text(raster, bpm, 9, 30, 110, 'center', 1, tempoDigits);
-  const left = 9 + Math.floor((110 - stringWidth(bpm, tempoDigits)) / 2);
-  const integer = bpm.slice(0, -3);
-  const digit = bpm.slice(-3, -2);
-  const offset = [...integer].reduce((sum, char) => sum + advanceFor(char, tempoDigits), 0);
-  raster.fillRect(left + Math.round(offset * tempoDigits.horizontal), 51, stringWidth(digit, tempoDigits), 2);
-  text(raster, 'MEMORY', 1, 56, 32);
+  const count = bpm.split('.')[0]!.length;
+  const left = 78 - count * 16;
+  largeNumber(raster, bpm, left, 30);
+  raster.fillRect(61, 51, 15, 2);
+  text(raster, 'MEMORY', 1, 58, 32);
   text(raster, 'REVERB', 98, 59, 28, 'right');
 }
 
-function drawPlayFooter(raster: LcdScenePainter, status?: string): void {
-  if (status) {
-    text(raster, status, 2, 57, 124, 'center');
-    return;
-  }
-  text(raster, 'MEMORY', 1, 56, 32);
-  text(raster, 'MFX', 102, 53, 21, 'center');
-  text(raster, 'REVERB', 98, 59, 28, 'right');
+function drawPlayFooter(raster: LcdScenePainter): void {
+  text(raster, 'MEMORY', 1, 56, 32, 'left', 1, legend);
+  text(raster, 'MFX', 105, 53, 21, 'left', 1, legend);
+  text(raster, 'REVERB', 99, 59, 29);
 }
 
 function drawPlayTempo(raster: LcdScenePainter, bpm: string): void {
-  const tempo = '=' + bpm;
-  const tempoX = 127 - stringWidth(tempo, playTempo);
-  raster.fillRect(tempoX - 3, 1, 1, 5);
-  raster.fillRect(tempoX - 5, 4, 3, 2);
-  text(raster, tempo, 0, 0, 127, 'right', 1, playTempo);
+  const x = 127 - stringWidth(bpm);
+  lcdSymbol(raster, 'quarter', x - 9, 1);
+  paintLcdGlyph(raster, lcdGlyphs.tempo['=']!, x - 5, 1);
+  text(raster, bpm, x, 1, 127 - x);
 }
 
 function drawPlayMemoryCaption(raster: LcdScenePainter, number: string, name: string): void {
   if (number !== '--') {
-    raster.fillRect(1, 9, 17, 13);
-    text(raster, number, 1, 10, 17, 'center', 0, headerDigits);
+    raster.inverseRect(1, 9, 17, 13);
+    text(raster, number, 2, 10, 16, 'left', 0, headerDigits);
   } else text(raster, number, 1, 10, 17, 'center');
   text(raster, name, 22, 10, 105, 'left', 1, memoryName);
 }
+
+// Optical bearings within the 30-dot cells of Play 6/7.
+const fxBearing: Record<string, number> = {
+  LPF: 5, G2B: 4, PTN: 4, SL: 7, DLY: 4, BT: 8, SCT: 3, FLN: 4, GER: 3, TR: 6, NS: 7, GRN: 4,
+};
 
 function drawPlayFx(raster: LcdScenePainter, scene: Extract<Rc505LcdScene, { kind: 'play' }>): void {
   text(raster, scene.fxLabel ?? '', 1, 25, 126);
   scene.slots.forEach((slot, index) => {
     const x = index * 32;
-    if (slot.active) raster.fillRect(x + 1, 31, 30, 17);
+    if (slot.active) raster.inverseRect(x + 1, 31, 30, 17);
     const lines = slot.label.split('\n');
     lines.slice(0, 2).forEach((line, row) => {
-      text(raster, line, x + 1, lines.length === 1 ? 36 : 32 + row * 8, 30, 'center', slot.active ? 0 : 1, fxNames);
+      const style = line === 'SL' ? { ...fxNames, spacing: 1 } : fxNames;
+      const width = stringWidth(line, style);
+      const bearing = fxBearing[line] ?? Math.max(0, Math.floor((30 - width) / 2));
+      const room = 30 - bearing;
+      text(raster, line, x + 1 + bearing, lines.length === 1 ? 36 : 32 + row * 8, room,
+        'left', slot.active ? 0 : 1, width > room ? { ...style, horizontal: room / width } : style);
     });
   });
 }
@@ -437,17 +518,19 @@ function drawPlayFx(raster: LcdScenePainter, scene: Extract<Rc505LcdScene, { kin
 function drawPlay(raster: LcdScenePainter, scene: Extract<Rc505LcdScene, { kind: 'play' }>): void {
   drawPlayTempo(raster, scene.bpm);
   if (scene.screen === 'memory-number') {
-    text(raster, scene.number, 0, 12, 126, 'center', 1, memoryDigits);
-    text(raster, scene.name, 0, 35, 127, 'center', 1, memoryName);
+    largeNumber(raster, scene.number, 50, 12);
+    text(raster, scene.name, 2, 35, 126, 'center', 1, memoryName);
   } else {
     drawPlayMemoryCaption(raster, scene.number, scene.name);
     if (scene.screen === 'track-status' || scene.screen === 'loop-tracks') {
       for (const track of scene.tracks) drawTrack(raster, track, track.id === scene.current);
     } else if (scene.screen === 'loop-status') {
-      text(raster, 'TRK', 3, 36, 23, 'left', 1, trackPrefix);
-      text(raster, String(scene.current), 27, 28, 15, 'left', 1, trackNumber);
-      text(raster, ':', 42, 28, 13, 'left', 1, trackNumber);
-      text(raster, scene.trackState, 59, 28, 68, 'left', 1, trackAction);
+      text(raster, 'TRK', 3, 28, 23, 'left', 1, trackPrefix);
+      largeNumber(raster, String(scene.current), 27, 28);
+      lcdSymbol(raster, 'dots', 42, 28);
+      const width = stringWidth(scene.trackState, trackAction);
+      text(raster, scene.trackState, 59, 28, 68, 'left', 1, width > 68
+        ? { ...trackAction, horizontal: trackAction.horizontal * 68 / width } : trackAction);
     } else if (scene.screen === 'loop-level') {
       scene.meters.forEach(({ segments, stereo }, index) => {
         const x = index * 25 + 4;
@@ -462,7 +545,7 @@ function drawPlay(raster: LcdScenePainter, scene: Extract<Rc505LcdScene, { kind:
       });
     } else drawPlayFx(raster, scene);
   }
-  drawPlayFooter(raster, scene.status);
+  drawPlayFooter(raster);
 }
 
 export function drawRc505Lcd(frame: Rc505LcdRaster, scene: Rc505LcdScene, resolution: Rc505LcdResolution = 1): void {
@@ -483,7 +566,7 @@ export function drawRc505Lcd(frame: Rc505LcdRaster, scene: Rc505LcdScene, resolu
       const width = Math.floor(126 / labels.length);
       labels.forEach((label, index) => {
         const x = 1 + index * width;
-        if (scene.button === index) raster.fillRect(x, 54, width, 9);
+        if (scene.button === index) raster.inverseRect(x, 54, width, 9);
         else box(raster, x, 54, width, 9);
         text(raster, label, x + 1, 56, width - 2, 'center', scene.button === index ? 0 : 1);
       });
@@ -503,22 +586,20 @@ export function drawRc505Lcd(frame: Rc505LcdRaster, scene: Rc505LcdScene, resolu
     case 'root':
       scene.rows.forEach((row, index) => {
         const x = index * 32;
-        if (row.key === 'track') text(raster, 'TRK' + scene.track, x, 15, 32, 'center');
-        drawLcdCategorySymbol(raster, row.key, x + 16, 32);
+        if (row.key === 'track') text(raster, 'TRK' + scene.track, x, 18, 32, 'center');
+        if (!drawLcdMark(raster, row.key, x)) drawLcdCategorySymbol(raster, row.key, x + 16, 31);
         const label = scene.groupFx && index < 2 ? row.label.split(' ')[0] ?? '' : row.label;
-        const lines = lcdTextLines(label, 28);
-        const y = scene.status ? 43 : lines.length > 1 ? 53 : 59;
-        columnText(raster, label, x, y);
+        // Physical MENU and LOOP captions start on the same baseline even
+        // with one line. INPUT/ TRACK sit below the shared FX heading.
+        const grouped = scene.groupFx && index < 2;
+        const root = scene.title === 'MENU' || scene.title === 'LOOP';
+        columnText(raster, label, x, grouped || (!root && lcdColumnLines(label).length === 1) ? 59 : 53);
       });
-      if (scene.groupFx && !scene.status) {
-        raster.fillRect(3, 54, 23, 1);
-        text(raster, 'FX', 27, 51, 9, 'center');
-        raster.fillRect(36, 54, 24, 1);
-      }
+      if (scene.groupFx) drawSpanningLabel(raster, 'FX', 0, 64);
       break;
     case 'mixer':
       drawRc505LcdMixerLayout(raster, scene, (frame, value, x, y, width, align, ink) =>
-        text(frame, value, x, y, width, align, ink, /^\d+$/.test(value) ? mixerGain : compact));
+        text(frame, value, x, y, width, align, ink, /^\d+$/.test(value) ? mixerGain : scene.suffix === 'IN' ? mixerInput : compact));
       break;
     case 'play-track-groups':
       scene.groups.forEach((group, index) => {
@@ -535,12 +616,37 @@ export function drawRc505Lcd(frame: Rc505LcdRaster, scene: Rc505LcdScene, resolu
         text(raster, 'TRACK', left, 59, 64, 'center');
       });
       break;
+    case 'reset-disabled':
+      text(raster, 'DISABLED', 1, 10, 124, 'right');
+      box(raster, 10, 26, 108, 17);
+      text(raster, 'MEMORY+SYSTEM', 13, 29, 102, 'center', 1, tempoTitle);
+      break;
+    case 'bounce':
+      text(raster, scene.enabled === null ? '--' : scene.enabled ? 'ON' : 'OFF', 0, 11, 32, 'center');
+      drawSwitch(raster, 16, scene.enabled, 1);
+      text(raster, 'ON', 66, 24, 16);
+      text(raster, 'OFF', 66, 35, 16);
+      for (let i = 0; i < 5; i++) {
+        const x = 83 + i * 8;
+        drawSwitch(raster, x, scene.tracks[i] ?? null, 1);
+        text(raster, String(i + 1), x - 4, 41, 8, 'center');
+        if (scene.focus === 'bounce-track-' + (i + 1)) raster.fillRect(x - 3, 47, 6, 2);
+      }
+      columnText(raster, 'BOUNCE\nSW', 0, 53);
+      columnText(raster, 'BOUNCE\nTRACK', 64, 53, 64);
+      break;
     case 'routing':
-      scene.labels.forEach((label, index) => {
-        const width = Math.floor(fullWidth / scene.labels.length);
-        drawSwitch(raster, index * width + Math.floor(width / 2), null, 1);
-        columnText(raster, label, index * width, 48, width);
+      text(raster, 'ON', 2, 24, 17);
+      text(raster, 'OFF', 2, 35, 17);
+      [23, 36, 50, 63, 84, 111].forEach((x, i) => {
+        drawSwitch(raster, x, null, 1);
+        if (i < 4) text(raster, '12LR'[i]!, x - 4, 43, 8, 'center');
       });
+      text(raster, 'MIC', 16, 51, 26, 'center');
+      text(raster, 'INST1', 43, 51, 27, 'center');
+      text(raster, 'INST2', 71, 51, 26, 'center');
+      columnText(raster, 'RHYTHM', 96, 51);
+      text(raster, 'INPUT', 0, 59, 128, 'center');
       break;
     case 'info':
       text(raster, scene.heading, 0, 12, 128, 'center');
@@ -550,5 +656,4 @@ export function drawRc505Lcd(frame: Rc505LcdRaster, scene: Rc505LcdScene, resolu
       });
       break;
   }
-  if (scene.status) text(raster, scene.status, 2, 57, 124, 'center');
 }

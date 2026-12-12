@@ -1,35 +1,39 @@
 <template>
   <section class="pitch-bend-editor" aria-label="PITCH BEND settings" data-pitch-bend-editor>
     <header class="editor-heading">
-      <strong>PITCH BEND</strong>
-      <span>ONE-SHOT SWEEP ON ACTIVATE</span>
+      <strong>{{ t('PITCH BEND') }}</strong>
+      <span>{{ t('ONE-SHOT SWEEP ON ACTIVATE') }}</span>
     </header>
     <div class="bend-controls">
       <label class="bend-control">
-        <span>RANGE {{ Math.round(parameters.rangeSemitones) }} ST</span>
+        <span>{{ t('RANGE') }} {{ Math.round(parameters.rangeSemitones) }} {{ t('ST') }}</span>
         <input aria-label="Pitch bend range in semitones" type="range" min="0" max="24" step="1" :value="parameters.rangeSemitones" @input="setNumber('rangeSemitones', $event)" />
       </label>
       <label class="bend-control">
-        <span>TIME {{ Math.round(parameters.timeMs) }} MS</span>
+        <span>{{ t('TIME') }} {{ Math.round(parameters.timeMs) }} {{ t('MS') }}</span>
         <input aria-label="Pitch bend time in milliseconds" type="range" min="0" max="100" step="1" :value="timeToSlider(parameters.timeMs)" @input="setTime($event)" />
       </label>
       <label class="bend-control">
-        <span>DIRECTION</span>
+        <span>{{ t('DIRECTION') }}</span>
         <select aria-label="Pitch bend direction" :value="parameters.direction" @change="setNumber('direction', $event)">
-          <option :value="0">UP</option>
-          <option :value="1">DOWN</option>
+          <option :value="0">{{ t('UP') }}</option>
+          <option :value="1">{{ t('DOWN') }}</option>
         </select>
       </label>
       <label class="bend-control">
-        <span>MIX {{ Math.round(parameters.mixPercent) }}%</span>
+        <span>{{ t('MIX') }} {{ Math.round(parameters.mixPercent) }}%</span>
         <input aria-label="Pitch bend mix percent" type="range" min="0" max="100" step="1" :value="parameters.mixPercent" @input="setNumber('mixPercent', $event)" />
       </label>
     </div>
-    <p class="bend-note">Activation sweeps from unshifted pitch to the selected interval, then holds. Bypass resets the next activation.</p>
+    <p class="bend-note">{{ t('Activation sweeps from unshifted pitch to the selected interval, then holds. Bypass resets the next activation.') }}</p>
   </section>
 </template>
 
 <script setup lang="ts">
+import { useUiLanguage } from '../../composables/useUiLanguage';
+
+const { t } = useUiLanguage();
+
 import { computed } from 'vue';
 import { createDefaultPitchBendParameters, sanitizePitchBendParameters, type PitchBendParameters } from '../../audio/pitchBendParameters';
 

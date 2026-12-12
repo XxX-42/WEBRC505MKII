@@ -70,6 +70,18 @@ struct NativeMemoryFxSlot {
     std::map<std::string, float> parameters;
     bool bypassed = false;
 };
+using NativeSharedFxBankSlots = std::array<NativeMemoryFxSlot, NativeEffectBank::kSlotCount>;
+using NativeSharedFxBankRevisions = std::array<std::uint64_t, NativeEffectBank::kSlotCount>;
+
+inline bool supportsLiveSharedFxTypeChange(std::string_view previous, std::string_view next) {
+    const auto supported = [](std::string_view effect) { return effect == "filter.lpf" || effect == "lo_fi"; };
+    return supported(next) && (previous.empty() || supported(previous));
+}
+inline bool supportsLiveSharedCatalogReplacement(std::string_view previous, std::string_view next) {
+    const auto usesLoopReadhead = [](std::string_view effect) { return effect == "beat_shift" || effect == "vinyl_flick"; };
+    return !next.empty() && !usesLoopReadhead(previous) && !usesLoopReadhead(next);
+}
+enum class NativeSharedFxBankResult : std::uint8_t { Applied, NeedsRestart, Rejected };
 // Control-thread description, ordered Input/shared Track/private Track 1..5.
 
 
@@ -161,6 +173,13 @@ struct EngineConfig {
     unsigned int bufferFrames = 128;
     bool monitoringEnabled = false;
     std::uint64_t nativeLooperStorageBudgetBytes = LooperCore::kDefaultAggregateLoopStorageBudgetBytes;
+    std::optional<Backend> outputBackend{};
+    unsigned int inputChannel = 1U;
+    unsigned int inputChannelCount = 0U;
+    unsigned int outputChannel = 1U;
+    unsigned int outputChannelCount = 0U;
+    std::string inputDeviceName{};
+    std::string outputDeviceName{};
 };
 
 struct EngineStatus {
@@ -213,6 +232,14 @@ struct EngineStatus {
     std::string outputDeviceName;
     unsigned int sampleRate = 0;
     unsigned int bufferFrames = 0;
+    unsigned int requestedBufferFrames = 0U;
+    unsigned int inputBufferFrames = 0U;
+    unsigned int outputBufferFrames = 0U;
+    std::optional<Backend> outputBackend{};
+    unsigned int inputChannel = 1U;
+    unsigned int inputChannelCount = 0U;
+    unsigned int outputChannel = 1U;
+    unsigned int outputChannelCount = 0U;
     bool monitoringEnabled = false;
     bool nativeRecordQuantizeMeasure = false;
     std::array<bool, kNativeTrackCount> nativeLoopSync{};
@@ -364,6 +391,10 @@ struct EngineStatus {
     double inputLatencyMs = 0.0;
     double outputLatencyMs = 0.0;
     double roundTripEstimateMs = 0.0;
+    // Aggregate capture, loop bus, program (loop + rhythm), rhythm, output and five strips.
+    std::array<std::array<float, 2>, 10> mixerPeaks{};
+    bool mixerInputMuted = false;
+    bool mixerInputMuteRequested = false;
     float inputPeak = 0.0f;
     float outputPeak = 0.0f;
     unsigned int xrunsOrDropouts = 0;
@@ -595,9 +626,11 @@ public:
     ~NativeAudioCore();
 
     DeviceCatalog getDeviceCatalog() const;
+    DeviceCatalog refreshDeviceCatalogIfStopped();
     std::optional<EngineConfig> getCurrentConfig() const;
     EngineStatus getStatus() const;
     // Channels 0 MAIN, 1 MASTER, 2..6 track playback. Software buses only.
+    bool setMixerInputMute(bool muted, std::string& error);
     bool setMixerLevel(unsigned int channel, unsigned int percent, std::string& error);
 
     bool applyConfig(const EngineConfig& config, std::string& error);
@@ -709,6 +742,9 @@ public:
         std::uint8_t trackId = 0U,
         bool replaceParameters = false
     );
+    NativeSharedFxBankResult setNativeSharedFxBank(NativeCatalogFxPath path, const NativeSharedFxBankSlots& slots,
+        const NativeSharedFxBankRevisions& expected, std::string& error,
+        std::optional<NativeEffectSlot> liveReplacementSlot = std::nullopt);
     // The shared Track A-D gate is a per-loop selector across the recording
     // Input FX source and the postmix Track FX playback bus. A running engine
     // applies and acknowledges it at the next audio callback boundary.
@@ -824,9 +860,20 @@ private:
 
     static constexpr unsigned int kMaxCallbackFrames = 4096;
 
-    struct AudioBlock {
-        unsigned int frames = 0;
-        std::array<float, kMaxCallbackFrames * 2> samples{};
+    // Single producer and consumer. Preserve unread frames when the drivers
+    // deliver different callback block sizes.
+    class SplitOutputQueue {
+    public:
+        bool push(const float* input, std::size_t frames) noexcept;
+        std::size_t pop(float* output, std::size_t frames, unsigned int channels) noexcept;
+        [[nodiscard]] std::size_t size() const noexcept;
+        void clear() noexcept;
+
+    private:
+        static constexpr std::size_t kCapacity = kMaxCallbackFrames * 8U;
+        std::array<float, kCapacity * 2U> samples_{};
+        std::atomic<std::size_t> read_{0U};
+        std::atomic<std::size_t> write_{0U};
     };
 
     struct ProjectImportTransaction {
@@ -868,6 +915,7 @@ private:
     void applyNativeChorusCommands() noexcept;
     void applyNativePhaserCommands() noexcept;
     void applyNativeCatalogFxCommands() noexcept;
+    void applyNativeSharedFxBankAtCallback() noexcept;
     void applyNativeTrackFxApplyCommands() noexcept;
     void publishSharedCatalogProcessingFaults(std::size_t bankIndex, bool bufferAvailable = true) noexcept;
     [[nodiscard]] const float* processInputFxForCallback(
@@ -1050,6 +1098,10 @@ private:
     std::atomic<std::uint64_t> nativeBounceAppliedSnapshot_{0U};
     unsigned int inputChannels_ = 1;
     unsigned int outputChannels_ = 2;
+    unsigned int deviceOutputChannels_ = 2;
+    unsigned int inputBufferFrames_ = 0U;
+    unsigned int outputBufferFrames_ = 0U;
+    std::array<float, kMaxCallbackFrames * 2U> monoOutputScratch_{};
 
     SpscRingQueue<Command, 64> commandQueue_;
     NativeLoopFrameScheduler nativeLoopFrameScheduler_;
@@ -1223,7 +1275,7 @@ private:
     }};
     std::array<bool, kNativeTrackCount> nativeOfficialSourcePitchConflict_{};
     SpscRingQueue<NativeRhythmCommand, 16> nativeRhythmCommandQueue_;
-    SpscRingQueue<AudioBlock, 8> outputQueue_;
+    SplitOutputQueue outputQueue_;
     std::unique_ptr<NativeOutputStage> outputStage_{std::make_unique<NativeOutputStage>()};
     NativeEffectBank nativeInputFxBank_{};
     // Exactly 5 x 4 individually owned processor slots. Selection and all
@@ -1241,6 +1293,13 @@ private:
     // Input index 0, shared Track index 1; private tracks retain their existing storage.
     std::array<std::array<PublishedTrackFxSlot, NativeEffectBank::kSlotCount>, 2U> nativeSharedFxPublished_{};
     std::array<std::array<std::uint64_t, NativeEffectBank::kSlotCount>, 2U> nativeSharedSlotRevision_{};
+    struct NativePreparedSharedFxBank {
+        NativeEffectBank candidate;
+        std::array<bool, NativeEffectBank::kSlotCount> changed{};
+        NativeCatalogFxPath path = NativeCatalogFxPath::Input;
+        std::atomic<bool> applied{false};
+    };
+    std::atomic<NativePreparedSharedFxBank*> nativePendingSharedFxBank_{nullptr};
     std::atomic<std::uint64_t> nativeCatalogControlFaultCount_{0U};
     std::array<float, kMaxCallbackFrames * 2U> nativeInputFxScratch_{};
     std::unique_ptr<NativePitchProcessor> nativePitchProcessor_{std::make_unique<NativePitchProcessor>()};
@@ -1335,6 +1394,8 @@ private:
         LoopTransportStatus::Disabled, LoopTransportStatus::Disabled, LoopTransportStatus::Disabled,
         LoopTransportStatus::Disabled, LoopTransportStatus::Disabled
     }};
+    std::array<std::array<std::atomic<float>, 2>, 10> mixerPeaks_{};
+    std::atomic<bool> mixerInputMuteRequested_{false}, mixerInputMuted_{false};
     std::atomic<float> inputPeak_{0.0f};
     std::atomic<float> outputPeak_{0.0f};
     std::atomic<unsigned int> xrunsOrDropouts_{0};

@@ -12,6 +12,19 @@ function harness() {
   return { raw, runtime, commit, dispose, leaseCount: () => leases, aba: () => { generation += 2; }, deactivate: () => { active = false; } };
 }
 describe('semantic Memory backend identity and mode generation fence', () => {
+  it('permits read-only export on a frozen backend and rejects it after replacement', async () => {
+    const h = harness();
+    h.raw.canSwitch = () => ({ allowed: false, reason: 'Audio context closed.' });
+    h.raw.canExport = () => ({ allowed: true, reason: '' });
+    expect(h.runtime.canSwitch().allowed).toBe(false);
+    expect(h.runtime.canExport?.().allowed).toBe(true);
+    await h.runtime.capture(true);
+    expect(h.raw.capture).toHaveBeenCalledExactlyOnceWith(true);
+    h.deactivate();
+    expect(h.runtime.canExport?.().allowed).toBe(false);
+    await expect(h.runtime.capture(true)).rejects.toThrow(/backend changed/);
+    expect(h.raw.capture).toHaveBeenCalledOnce();
+  });
   it('rejects an away-and-back mode change during capture', async () => {
     const h = harness(); vi.mocked(h.raw.capture).mockImplementation(async () => { h.aba(); return {} as Rc505MemoryDocument; });
     await expect(h.runtime.capture()).rejects.toThrow(/backend changed/);

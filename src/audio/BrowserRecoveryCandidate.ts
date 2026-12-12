@@ -111,6 +111,10 @@ function validateSnapshot(snapshot: BrowserRecoverySnapshot): { currentBytes: nu
     || snapshot.fx.privateTracks.length !== 5 || snapshot.fx.privateTracks.some((slots) => slots.length !== 4)) {
     throw new Error('A recovery candidate requires all five tracks and all Input/shared/private A–D FX slots.');
   }
+  if (snapshot.wasm && (snapshot.wasm.tracks.length !== 5 || snapshot.wasm.trackFxApply.length !== 5 ||
+    !Number.isSafeInteger(snapshot.wasm.allocatedLoopBytes) || snapshot.wasm.allocatedLoopBytes <= 0)) {
+    throw new Error('Recovery candidate requires a complete C++ loop and routing snapshot.');
+  }
   if (!Number.isSafeInteger(snapshot.pcmHistoryBudget.retainedBytes)
     || !Number.isSafeInteger(snapshot.pcmHistoryBudget.limitBytes)
     || snapshot.pcmHistoryBudget.retainedBytes < 0
@@ -131,22 +135,23 @@ function validateSnapshot(snapshot: BrowserRecoverySnapshot): { currentBytes: nu
       || !isValidOriginalRecordingBpm(track.history.originalRecordingBpm)) {
       throw new Error(`Track ${track.trackId} original-recording BPM provenance is invalid.`);
     }
-    const bufferBytes = track.buffer ? validateBuffer(track.buffer, `Track ${track.trackId} current loop`) : 0;
+    const wasm = snapshot.wasm?.tracks[index];
+    const bufferBytes = wasm?.pcm.byteLength ?? (track.buffer ? validateBuffer(track.buffer, `Track ${track.trackId} current loop`) : 0);
     if (bufferBytes !== track.bufferBytes) throw new Error(`Track ${track.trackId} PCM byte count does not match its snapshot.`);
     currentBytes += bufferBytes;
-    const historyBufferBytes = track.history.buffer
+    const historyBufferBytes = wasm ? wasm.undoCapacityFrames * 8 : track.history.buffer
       ? validateBuffer(track.history.buffer, `Track ${track.trackId} undo/redo loop`) : 0;
     if (historyBufferBytes !== track.history.retainedBytes) {
       throw new Error(`Track ${track.trackId} history byte count does not match its snapshot.`);
     }
     historyBytes += historyBufferBytes;
     const mark = track.mark ?? { buffer: null, committedOverdub: false, retainedBytes: 0 };
-    const markBufferBytes = mark.buffer
-      ? validateBuffer(mark.buffer, `Track ${track.trackId} independent mark`) : 0;
+    const markBufferBytes = wasm?.markPcm.byteLength ?? (mark.buffer
+      ? validateBuffer(mark.buffer, `Track ${track.trackId} independent mark`) : 0);
     if (typeof mark.committedOverdub !== 'boolean'
       || (mark.buffer !== null && !mark.committedOverdub)
       || (mark.buffer !== null && (mark.buffer === track.buffer || mark.buffer === track.history.buffer))
-      || (!mark.buffer && mark.committedOverdub && track.buffer === null)
+      || (!wasm && !mark.buffer && mark.committedOverdub && track.buffer === null)
       || markBufferBytes !== mark.retainedBytes) {
       throw new Error(`Track ${track.trackId} mark PCM does not match its independent snapshot metadata.`);
     }
@@ -157,11 +162,12 @@ function validateSnapshot(snapshot: BrowserRecoverySnapshot): { currentBytes: nu
     || !Number.isSafeInteger(retainedBytes) || retainedBytes !== snapshot.pcmHistoryBudget.retainedBytes) {
     throw new Error('The five tracks do not match their shared PCM-history ledger.');
   }
-  const estimatedPeakPcmBytes = 2 * (currentBytes + retainedBytes);
+  const allocatedLoopBytes = snapshot.wasm?.allocatedLoopBytes ?? currentBytes;
+  const estimatedPeakPcmBytes = 2 * (Math.max(currentBytes, allocatedLoopBytes) + retainedBytes);
   if (!Number.isSafeInteger(estimatedPeakPcmBytes) || estimatedPeakPcmBytes > MAX_RECOVERY_CANDIDATE_PEAK_PCM_BYTES) {
     throw new Error(`Recovery candidate requires an estimated ${estimatedPeakPcmBytes} PCM bytes, above the 4 GiB operation limit; the old context remains unchanged.`);
   }
-  return { currentBytes, historyBytes, markBytes };
+  return { currentBytes: Math.max(currentBytes, allocatedLoopBytes), historyBytes, markBytes };
 }
 
 function isValidOriginalRecordingBpm(value: unknown): value is number | null {
@@ -217,7 +223,7 @@ export async function buildBrowserRecoveryCandidate(
     silentSink.gain.value = 0;
     silentSink.connect(context.destination);
 
-    const tracks = sourceSnapshot.tracks.map((track) => {
+    const tracks = sourceSnapshot.tracks.map((track, index) => {
       const buffer = track.buffer ? cloneBuffer(track.buffer, context, `Track ${track.trackId} current loop`) : null;
       const historyBuffer = track.history.buffer
         ? cloneBuffer(track.history.buffer, context, `Track ${track.trackId} undo/redo loop`) : null;
@@ -226,7 +232,7 @@ export async function buildBrowserRecoveryCandidate(
         ? cloneBuffer(sourceMark.buffer, context, `Track ${track.trackId} independent mark`) : null;
       return Object.freeze({
         ...track,
-        state: buffer ? TrackState.STOPPED : TrackState.EMPTY,
+        state: buffer || sourceSnapshot.wasm?.tracks[index]?.pcm.length ? TrackState.STOPPED : TrackState.EMPTY,
         wasPlaying: false,
         buffer,
         history: Object.freeze({ ...track.history, buffer: historyBuffer }),

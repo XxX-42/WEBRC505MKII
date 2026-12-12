@@ -29,6 +29,13 @@ struct PhaserProcessorConfig {
 // the audio-owner thread after the Native command queue is consumed.
 class NativePhaserProcessor final {
 public:
+#if defined(__EMSCRIPTEN__)
+    static constexpr float kLegacyMaximumRateHz = 20.0f;
+    static constexpr float kMaximumFeedback = 0.95f;
+#else
+    static constexpr float kLegacyMaximumRateHz = 10.0f;
+    static constexpr float kMaximumFeedback = 0.9f;
+#endif
     [[nodiscard]] bool prepare(unsigned int sampleRate) noexcept;
     [[nodiscard]] bool setConfig(const PhaserProcessorConfig& config, std::uint64_t rampFrames = 64U) noexcept;
     [[nodiscard]] float processInPlace(float* interleaved, unsigned int frames, unsigned int channels) noexcept;

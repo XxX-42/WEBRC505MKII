@@ -317,7 +317,7 @@ describe('Browser clean-room DSP in dynamic FX banks', () => {
     expect((trackFx[3]!.output as unknown as MockAudioNode).connect).toHaveBeenCalledWith(trackTail);
   });
 
-  it('routes future Web MIDI note timestamps to only configured OSC VOC slots', async () => {
+  it('routes scheduled Web MIDI notes and disconnect panic to only configured OSC VOC slots', async () => {
     vi.stubGlobal('AudioWorkletNode', MockWorkletNode);
     const { engine } = makeEngine();
     engine.setFxType('input', 0, 'OSC VOC (M)');
@@ -354,6 +354,15 @@ describe('Browser clean-room DSP in dynamic FX banks', () => {
     expect(inputFrame).toBeGreaterThanOrEqual(minimumLeadFrame);
     expect(inputFrame).toBeLessThanOrEqual(originalTimestampLimit);
     expect(sentMessages[2]?.[0]?.frame).toBe(inputFrame);
+
+    const disconnect = vi.fn();
+    Object.assign(engine, { midiRoutingMode: 'legacy-broadcast', midiInput: { disconnect } });
+    engine.disconnectMidiInput();
+    expect(disconnect).toHaveBeenCalledOnce();
+    const panic = { type: 'midi-all-notes-off', frame: minimumLeadFrame };
+    expect(MockWorkletNode.instances[0]!.port.postMessage).toHaveBeenLastCalledWith(panic);
+    expect(MockWorkletNode.instances[1]!.port.postMessage).not.toHaveBeenCalledWith(panic);
+    expect(MockWorkletNode.instances[2]!.port.postMessage).toHaveBeenLastCalledWith(panic);
   });
 
   it('routes ROLL through both Input and shared Track A–D worklets with tempo and named controls', async () => {

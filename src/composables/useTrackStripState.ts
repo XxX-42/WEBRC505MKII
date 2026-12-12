@@ -110,6 +110,11 @@ export function useTrackStripState(trackId: number, memoryBusy: () => boolean = 
   const hqExportProgress = ref(0);
   const hqExportError = ref('');
   const isClearing = ref(false);
+  // Per strip, never shared by the five transports. A fast second release
+  // must not supersede a STOP that is still committing recorded PCM.
+  let pendingStop: Promise<unknown> | null = null;
+  let pendingClear = false;
+  let stopEpoch = 0;
   const livePitchMode = ref<LivePitchMode>(storedTrackSettings.mode);
   const livePitchSemitones = ref(storedTrackSettings.semitones);
   const lastLivePitchSemitones = ref(storedTrackSettings.semitones);
@@ -385,6 +390,7 @@ export function useTrackStripState(trackId: number, memoryBusy: () => boolean = 
   });
 
   onUnmounted(() => {
+    stopEpoch++;
     window.clearInterval(pollInterval);
     window.removeEventListener('blur', cancelStopOnBlur);
     cancelStopPress();
@@ -462,6 +468,7 @@ export function useTrackStripState(trackId: number, memoryBusy: () => boolean = 
 
   const handleRecPlay = async () => {
     if (!trackTransportEnabled.value || recordActionPending.value) return;
+    stopEpoch++;
     recordActionPending.value = true;
     try {
       await trackAudio.triggerRecord();
@@ -558,23 +565,39 @@ export function useTrackStripState(trackId: number, memoryBusy: () => boolean = 
       }
       return;
     }
-    if (isClearing.value || !trackTransportEnabled.value || !getPitchRuntimeReady()
+    if (pendingClear || (!pendingStop && (!trackAudio.transportEnabled || !getPitchRuntimeReady()))
       || classicControls.state.controlLayer !== 'NORMAL') return;
+    pendingClear = true;
     isClearing.value = true;
+    if (clearVisualTimer !== null) window.clearTimeout(clearVisualTimer);
+    clearVisualTimer = window.setTimeout(() => {
+      isClearing.value = false;
+      clearVisualTimer = null;
+    }, 300);
     feedback?.start();
     const reportClearError = (error: unknown) => {
       feedback?.cancel();
       classicControls.reportError('CLEAR FAILED', error instanceof Error ? error.message : String(error));
     };
-    try {
-      void Promise.resolve(trackAudio.clear()).then((result) => {
-        if (result === false) reportClearError('The track was not cleared.');
-      }, reportClearError);
-    } catch (error) { reportClearError(error); }
-    clearVisualTimer = window.setTimeout(() => {
-      isClearing.value = false;
-      clearVisualTimer = null;
-    }, 300);
+    const stop = pendingStop;
+    const epoch = stopEpoch;
+    const identity = engine.getMixerControlIdentity?.();
+    const clear = async () => {
+      if (stop) {
+        try { await stop; }
+        catch { feedback?.cancel(); return; } // The STOP handler reports the failure.
+        // The 50 ms UI poll may still reflect the temporary tempo-commit
+        // barrier. Check the live transport after the STOP promise resolves.
+        if (epoch !== stopEpoch || identity !== engine.getMixerControlIdentity?.() ||
+            memoryBusy() || preview() || !trackAudio.transportEnabled || !getPitchRuntimeReady() ||
+            classicControls.state.controlLayer !== 'NORMAL' || trackAudio.state !== TrackState.STOPPED) {
+          feedback?.cancel();
+          return;
+        }
+      }
+      if (await trackAudio.clear() === false) reportClearError('The track was not cleared.');
+    };
+    void clear().catch(reportClearError).finally(() => { pendingClear = false; });
   }
 
   const startStopPress = (sourceOrEvent?: StopPressSource | PointerEvent | MouseEvent | TouchEvent | KeyboardEvent) => {
@@ -617,7 +640,17 @@ export function useTrackStripState(trackId: number, memoryBusy: () => boolean = 
       if (preview() && !stopPressTriggered && stopPreview?.canStop() && stopPreview.readState() === stopPressTrackState) stopPreview.apply(false);
     } else if (!preview() && !stopPressTriggered && trackTransportEnabled.value && getPitchRuntimeReady() && classicControls.state.controlLayer === 'NORMAL' && trackAudio.state === stopPressTrackState) {
       const reportStopError = (error: unknown) => classicControls.reportError('STOP FAILED', error instanceof Error ? error.message : String(error));
-      try { Promise.resolve(trackAudio.triggerStop()).catch(reportStopError); }
+      if (pendingStop) return;
+      try {
+        const result = trackAudio.triggerStop();
+        if (result && typeof result.then === 'function') {
+          pendingStop = Promise.resolve(result);
+          pendingStop.then(() => { pendingStop = null; }, error => {
+            pendingStop = null;
+            reportStopError(error);
+          });
+        }
+      }
       catch (error) { reportStopError(error); }
     }
     stopPressTriggered = false;
@@ -690,6 +723,7 @@ export function useTrackStripState(trackId: number, memoryBusy: () => boolean = 
   watch(trackTransportEnabled, (enabled) => {
     if (!enabled) cancelStopPress();
   });
+  watch([memoryBusy, preview, currentAudioMode, () => classicControls.state.controlLayer], () => { stopEpoch++; }, { flush: 'sync' });
   watch([trackState, currentAudioMode, () => classicControls.state.controlLayer, () => focus.state.currentTrackId], () => cancelStopPress(), { flush: 'sync' });
 
   return {

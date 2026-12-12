@@ -103,10 +103,12 @@ test('keeps the active TRANSPOSE signal when a replacement AudioWorklet module f
     const context = new OfflineAudioContext(1, frameCount, sampleRate);
     const { BrowserTrackFxChain } = await import('/src/audio/BrowserTrackFxChain.ts');
     let rejectWorkletModule = false;
-    const ensureModule = () => rejectWorkletModule
+    const addModule = context.audioWorklet.addModule.bind(context.audioWorklet);
+    context.audioWorklet.addModule = (url, options) => rejectWorkletModule
       ? Promise.reject(new Error('forced candidate module failure'))
-      : context.audioWorklet.addModule('/worklets/fx-processor.js');
-    const chain = new BrowserTrackFxChain(context as unknown as AudioContext, ensureModule);
+      : addModule(url, options);
+    const chain = new BrowserTrackFxChain(context as unknown as AudioContext, () =>
+      context.audioWorklet.addModule('/worklets/fx-processor.js'));
     if (!chain.setType(0, 'TRANSPOSE')) throw new Error('TRANSPOSE rejected');
     chain.setNamedParameters(0, { shift: 12, mix: 100 });
     chain.setActive(0, true);

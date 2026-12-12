@@ -14,6 +14,7 @@ import {
 } from './rhythm';
 import type { RhythmMeasurePhaseSnapshot, RhythmWorkletConfiguration } from './worklet/RhythmProcessor';
 import type { BrowserRecoverySnapshot } from './BrowserRecoverySnapshot';
+import { loadCppDspModule } from './wasm/cppFxWorklet';
 
 /** The three selections retained by the existing RhythmControls UI. */
 export type RhythmPattern = 'ROCK' | 'TECHNO' | 'METRONOME';
@@ -38,6 +39,8 @@ const LEGACY_CATALOG_INDEX: Record<RhythmPattern, number> = {
 };
 const WORKLET_URL = '/worklets/rhythm-processor.js';
 const WORKLET_PROCESSOR_NAME = 'rc505-rhythm-processor';
+const CPP_WORKLET_PROCESSOR_NAME = 'rc505-cpp-wasm-rhythm';
+const CPP_RHYTHM_SECTIONS = { main: 0, intro: 1, ending: 2, fill: 3 } as const;
 const START_LEAD_SECONDS = 0.05;
 const MAX_VOICE_COUNT = 16;
 
@@ -72,6 +75,7 @@ export class RhythmEngine {
   private readonly phaseEpochBuffer: SharedArrayBuffer;
   private readonly phaseEpochView: Int32Array;
   private readonly transport: Transport;
+  private readonly useCpp: boolean;
   public readonly outputNode: GainNode;
 
   private isPlaying = false;
@@ -94,10 +98,13 @@ export class RhythmEngine {
     if (this.isPlaying && this.workletNode) this.configureWorklet(this.workletNode);
   };
 
-  constructor(context: AudioContext, notifyStatus: () => void = () => undefined, phaseEpochBuffer?: SharedArrayBuffer, transport = Transport.getInstance()) {
+  constructor(context: AudioContext, notifyStatus: () => void = () => undefined, phaseEpochBuffer?: SharedArrayBuffer,
+    transport = Transport.getInstance(), useCpp = false) {
     this.context = context;
-    this.phaseEpochBuffer = phaseEpochBuffer ?? new SharedArrayBuffer(Int32Array.BYTES_PER_ELEMENT * 4);
+    this.useCpp = useCpp;
+    this.phaseEpochBuffer = phaseEpochBuffer ?? new SharedArrayBuffer(Int32Array.BYTES_PER_ELEMENT * (useCpp ? 6 : 4));
     this.phaseEpochView = new Int32Array(this.phaseEpochBuffer);
+    if (useCpp && this.phaseEpochView.length < 6) throw new RangeError('C++ rhythm requires a phase owner and request ticket');
     this.notifyStatus = notifyStatus;
     this.transport = transport;
     this.outputNode = context.createGain();
@@ -305,6 +312,7 @@ export class RhythmEngine {
   /** Release the module/node and transport listener if an owner tears the engine down. */
   dispose(): void {
     this.stop();
+    if (this.useCpp) this.workletNode?.port.postMessage({ type: 'dispose' });
     if (this.workletNode) this.workletNode.port.onmessage = null;
     this.workletNode?.disconnect();
     this.workletNode = null;
@@ -321,14 +329,18 @@ export class RhythmEngine {
 
     this.workletReady = (async (): Promise<AudioWorkletNode> => {
       if (!this.context.audioWorklet) throw new Error('AudioWorklet is unavailable in this browser context');
-      await this.context.audioWorklet.addModule(WORKLET_URL);
-      const node = new AudioWorkletNode(this.context, WORKLET_PROCESSOR_NAME, {
+      const url = this.useCpp ? `${import.meta.env.BASE_URL}worklets/${CPP_WORKLET_PROCESSOR_NAME}.js` : WORKLET_URL;
+      const [, module] = await Promise.all([
+        this.context.audioWorklet.addModule(url),
+        this.useCpp ? loadCppDspModule() : undefined,
+      ]);
+      const node = new AudioWorkletNode(this.context, this.useCpp ? CPP_WORKLET_PROCESSOR_NAME : WORKLET_PROCESSOR_NAME, {
         numberOfInputs: 0,
         numberOfOutputs: 1,
         outputChannelCount: [1],
         channelCount: 1,
         channelCountMode: 'explicit',
-        processorOptions: { phaseEpochBuffer: this.phaseEpochBuffer },
+        processorOptions: { phaseEpochBuffer: this.phaseEpochBuffer, module },
       });
       node.onprocessorerror = (): void => {
         this.invalidateMeasurePhase(4);
@@ -349,6 +361,16 @@ export class RhythmEngine {
   private configureWorklet(node: AudioWorkletNode): void {
     const metadata = this.patternMetadata;
     const bpm = this.transport.bpm;
+    const requestId = this.invalidateMeasurePhase(1);
+    const startLeadFrames = Math.ceil(START_LEAD_SECONDS * this.context.sampleRate);
+    if (this.useCpp) {
+      node.port.postMessage({
+        type: 'start', requestId, startLeadFrames, bpm, patternIndex: metadata.globalIndex, kitIndex: this.kitIndex,
+        variation: 'ABCD'.indexOf(this.variation), section: CPP_RHYTHM_SECTIONS[this.section],
+        swingPercent: this.swing, quantizeGrid: RHYTHM_QUANTIZE_GRIDS.indexOf(this.quantize),
+      });
+      return;
+    }
     const template = this.createEventTemplate(metadata, bpm);
     const stepsPerBar = metadata.meter.numerator * (16 / metadata.meter.denominator);
     const configuration: RhythmWorkletConfiguration = {
@@ -362,12 +384,7 @@ export class RhythmEngine {
       maxVoices: MAX_VOICE_COUNT,
       eventTemplate: template,
     };
-    const requestId = this.nextPhaseRequestId();
-    this.measurePhase = null;
-    this.storePhaseEpoch(0, 1, Math.max(0, Math.ceil(this.context.currentTime * this.context.sampleRate)));
-    this.notifyMeasurePhaseChange();
-    node.port.postMessage({ type: 'start', requestId, configuration, originMode: 'worklet',
-      startLeadFrames: Math.ceil(START_LEAD_SECONDS * this.context.sampleRate) });
+    node.port.postMessage({ type: 'start', requestId, configuration, originMode: 'worklet', startLeadFrames });
   }
 
   private createEventTemplate(metadata: RhythmPatternMetadata, bpm: number): CleanRoomDrumEvent[] {
@@ -391,9 +408,12 @@ export class RhythmEngine {
     if (message.type === 'measure-phase') {
       if (message.requestId !== this.phaseRequestId || !Number.isSafeInteger(message.epoch) || message.epoch! < 1) return;
       if (message.available === false) {
-        if (message.reasonCode === 9 && this.isPlaying) {
+        const error = message.reasonCode === 9 ? 'Rhythm could not start on its scheduled audio frame.'
+          : message.reasonCode === 10 ? 'The rhythm audio frame sequence was interrupted.'
+            : message.reasonCode === 11 ? 'The C++ rhythm engine rejected the current configuration.' : null;
+        if (error && this.isPlaying) {
           this.stop();
-          this.recordError(new Error('Rhythm could not start on its scheduled audio frame. Start Rhythm again to retry.'));
+          this.recordError(new Error(`${error} Start Rhythm again to retry.`));
           return;
         }
         this.measurePhase = null;
@@ -446,16 +466,21 @@ export class RhythmEngine {
   }
 
   private nextPhaseRequestId(): number {
-    if (this.phaseRequestId >= Number.MAX_SAFE_INTEGER) throw new RangeError('Rhythm phase request id is exhausted');
+    if (this.phaseRequestId >= (this.useCpp ? 0x7fff_ffff : Number.MAX_SAFE_INTEGER)) {
+      throw new RangeError('Rhythm phase request id is exhausted');
+    }
     this.phaseRequestId += 1;
+    // Keep the request ticket separate from the phase owner published by the render thread.
+    if (this.useCpp) Atomics.store(this.phaseEpochView, 4, this.phaseRequestId);
     return this.phaseRequestId;
   }
 
   private invalidateMeasurePhase(reasonCode = 3): number {
+    const requestId = this.nextPhaseRequestId();
     this.measurePhase = null;
     this.storePhaseEpoch(0, reasonCode, Math.max(0, Math.ceil(this.context.currentTime * this.context.sampleRate)));
     this.notifyMeasurePhaseChange();
-    return this.nextPhaseRequestId();
+    return requestId;
   }
 
   private storePhaseEpoch(epoch: number, reasonCode: number, absoluteFrame: number): void {

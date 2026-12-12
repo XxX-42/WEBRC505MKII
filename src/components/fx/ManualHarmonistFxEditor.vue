@@ -2,31 +2,35 @@
   <section class="harmonist-editor" aria-label="HRM MANUAL settings" data-hrm-manual-editor>
     <header class="editor-heading">
       <strong>HRM MANUAL</strong>
-      <span>TWO INDEPENDENT HARMONY VOICES</span>
+      <span>{{ t('TWO INDEPENDENT HARMONY VOICES') }}</span>
     </header>
     <div class="harmony-controls">
       <label class="harmony-control">
-        <span>VOICE 1 {{ formatInterval(parameters.voice1Interval) }}</span>
+        <span>{{ t('VOICE 1') }} {{ formatInterval(parameters.voice1Interval) }}</span>
         <input aria-label="Harmony voice 1 interval in semitones" type="range" min="-24" max="24" step="1" :value="parameters.voice1Interval" @input="setNumber('voice1Interval', $event)" />
       </label>
       <label class="harmony-control">
-        <span>VOICE 2 {{ formatInterval(parameters.voice2Interval) }}</span>
+        <span>{{ t('VOICE 2') }} {{ formatInterval(parameters.voice2Interval) }}</span>
         <input aria-label="Harmony voice 2 interval in semitones" type="range" min="-24" max="24" step="1" :value="parameters.voice2Interval" @input="setNumber('voice2Interval', $event)" />
       </label>
       <label class="harmony-control">
-        <span>PAN {{ Math.round(parameters.panPercent) }}%</span>
+        <span>{{ t('PAN') }} {{ Math.round(parameters.panPercent) }}%</span>
         <input aria-label="Harmony pan percent" type="range" min="-100" max="100" step="1" :value="parameters.panPercent" @input="setNumber('panPercent', $event)" />
       </label>
       <label class="harmony-control">
-        <span>HARMONY MIX {{ Math.round(parameters.mixPercent) }}%</span>
+        <span>{{ t('HARMONY MIX') }} {{ Math.round(parameters.mixPercent) }}%</span>
         <input aria-label="Harmony mix percent" type="range" min="0" max="100" step="1" :value="parameters.mixPercent" @input="setNumber('mixPercent', $event)" />
       </label>
     </div>
-    <p class="harmony-note">The original stays centered at full level; two shifted voices are added as one panned harmony bus. Formant preservation is unsupported. Native mono Input rejects non-center pan; stereo Track output supports pan.</p>
+    <p class="harmony-note">{{ t('The original stays centered at full level; two shifted voices are added as one panned harmony bus. Formant preservation is unsupported. Native mono Input rejects non-center pan; stereo Track output supports pan.') }}</p>
   </section>
 </template>
 
 <script setup lang="ts">
+import { useUiLanguage } from '../../composables/useUiLanguage';
+
+const { t } = useUiLanguage();
+
 import { computed } from 'vue';
 import {
   createDefaultManualHarmonistParameters,

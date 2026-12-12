@@ -9,7 +9,7 @@
         :disabled="props.disabled"
       >
         <option v-if="selectedType && !options.includes(selectedType)" :value="selectedType" disabled>
-          UNAVAILABLE: {{ selectedType }}
+          {{ t('UNAVAILABLE:') }} {{ selectedType }}
         </option>
         <option v-for="opt in options" :key="opt" :value="opt">
           {{ opt }}
@@ -40,6 +40,10 @@
 </template>
 
 <script setup lang="ts">
+import { useUiLanguage } from '../../composables/useUiLanguage';
+
+const { t } = useUiLanguage();
+
 import HardwareButton from '../ui/HardwareButton.vue';
 import HardwareFader from '../ui/HardwareFader.vue';
 

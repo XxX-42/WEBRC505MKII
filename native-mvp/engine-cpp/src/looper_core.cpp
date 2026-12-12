@@ -478,6 +478,11 @@ ProcessStats LooperCore::process(
                 ? clampSample(playbackRight + inputRight) : clampSample(inputRight);
             if (finalizedFrames_ > 0 && playhead_ < finalizedFrames_) {
                 const std::size_t loopOffset = playhead_ * channels_;
+                if (overdubMirror_ && overdubMirroredFrames_ < overdubMirrorLimit_) {
+                    const auto offset = overdubMirroredFrames_++ * 2U;
+                    overdubMirror_[offset] = loopBuffer_[loopOffset];
+                    overdubMirror_[offset + 1U] = loopBuffer_[loopOffset + (channels_ == 2U ? 1U : 0U)];
+                }
                 loopBuffer_[loopOffset] = storedLeft;
                 if (channels_ == 2U) loopBuffer_[loopOffset + 1U] = storedRight;
                 playhead_ = (playhead_ + 1) % finalizedFrames_;
@@ -684,9 +689,14 @@ void LooperCore::restoreMetadata(const LoopMetadata& metadata) noexcept {
 }
 
 bool LooperCore::exchangeFinalizedStereoSamples(float* samples, std::size_t frames) noexcept {
-    if (samples == nullptr || frames == 0U || frames != finalizedFrames_ || frames > capacityFrames_) return false;
+    if (frames != finalizedFrames_) return false;
+    return exchangeFinalizedStereoSlice(samples, 0U, frames);
+}
+
+bool LooperCore::exchangeFinalizedStereoSlice(float* samples, std::size_t firstFrame, std::size_t frames) noexcept {
+    if (!samples || frames == 0U || firstFrame > finalizedFrames_ || frames > finalizedFrames_ - firstFrame) return false;
     for (std::size_t frame = 0U; frame < frames; ++frame) {
-        const std::size_t loopOffset = frame * channels_;
+        const std::size_t loopOffset = (firstFrame + frame) * channels_;
         const float oldLeft = loopBuffer_[loopOffset];
         const float oldRight = channels_ == 2U ? loopBuffer_[loopOffset + 1U] : oldLeft;
         loopBuffer_[loopOffset] = samples[frame * 2U];
@@ -750,18 +760,31 @@ bool LooperCore::copyFinalizedStereoLoopSnapshot(
     std::size_t& copiedFrames
 ) const noexcept {
     copiedFrames = 0U;
-    if (destination == nullptr || finalizedFrames_ == 0U || destinationFrames < finalizedFrames_) return false;
-    for (std::size_t frame = 0U; frame < finalizedFrames_; ++frame) {
-        const std::size_t offset = frame * channels_;
+    if (destinationFrames < finalizedFrames_ || !copyFinalizedStereoLoopSlice(destination, 0U, finalizedFrames_)) return false;
+    copiedFrames = finalizedFrames_;
+    return true;
+}
+
+bool LooperCore::copyFinalizedStereoLoopSlice(float* destination, std::size_t firstFrame, std::size_t frames) const noexcept {
+    if (!destination || frames == 0U || firstFrame > finalizedFrames_ || frames > finalizedFrames_ - firstFrame) return false;
+    for (std::size_t frame = 0U; frame < frames; ++frame) {
+        const std::size_t offset = (firstFrame + frame) * channels_;
         destination[frame * 2U] = loopBuffer_[offset];
         destination[frame * 2U + 1U] = channels_ == 2U ? loopBuffer_[offset + 1U] : loopBuffer_[offset];
     }
-    copiedFrames = finalizedFrames_;
+    return true;
+}
+
+bool LooperCore::writeEmptyStereoLoopSlice(const float* source, std::size_t firstFrame, std::size_t frames) noexcept {
+    if (state_ != LooperState::Empty || channels_ != 2U || !source || frames == 0U ||
+        firstFrame > capacityFrames_ || frames > capacityFrames_ - firstFrame) return false;
+    std::copy_n(source, frames * 2U, loopBuffer_.data() + firstFrame * 2U);
     return true;
 }
 
 void LooperCore::clearLoop() {
     recordingMirror_ = nullptr; recordingMirrorFrames_ = 0U;
+    setOverdubMirror(nullptr, 0U);
     state_ = LooperState::Empty;
     recordedFrames_ = 0;
     finalizedFrames_ = 0;

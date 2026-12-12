@@ -1,16 +1,16 @@
 <template>
   <section class="freeze-editor" aria-label="FREEZE settings" data-freeze-editor>
     <header class="editor-heading">
-      <strong>FREEZE</strong>
-      <span>MICRO-LOOP / CLEAN-ROOM MODEL</span>
+      <strong>{{ t('FREEZE') }}</strong>
+      <span>{{ t('MICRO-LOOP / CLEAN-ROOM MODEL') }}</span>
     </header>
     <div class="freeze-controls">
       <label class="freeze-control">
-        <span>CAPTURE {{ Math.round(parameters.captureLengthMs) }} ms</span>
+        <span>{{ t('CAPTURE') }} {{ Math.round(parameters.captureLengthMs) }} {{ t('ms') }}</span>
         <input aria-label="FREEZE capture length milliseconds" type="range" min="2" max="2000" step="1" :value="parameters.captureLengthMs" @input="setNumber('captureLengthMs', $event)" />
       </label>
       <label class="freeze-control">
-        <span>PITCH {{ signed(parameters.pitchSemitones) }} st</span>
+        <span>{{ t('PITCH') }} {{ signed(parameters.pitchSemitones) }} {{ t('st') }}</span>
         <input aria-label="FREEZE pitch semitones" type="range" min="-24" max="24" step="1" :value="parameters.pitchSemitones" @input="setNumber('pitchSemitones', $event)" />
       </label>
       <button
@@ -18,17 +18,21 @@
         class="freeze-toggle"
         :class="{ held: parameters.frozen }"
         :aria-pressed="parameters.frozen"
-        aria-label="Capture or release FREEZE loop"
+        :aria-label="t('Capture or release FREEZE loop')"
         @click="emitParameters({ ...parameters, frozen: !parameters.frozen })"
       >
         {{ parameters.frozen ? 'RELEASE' : 'CAPTURE / HOLD' }}
       </button>
     </div>
-    <p class="freeze-note">Micro-loop mode only. Spectral freeze is unavailable. Captured audio is volatile and resets on reload.</p>
+    <p class="freeze-note">{{ t('Micro-loop mode only. Spectral freeze is unavailable. Captured audio is volatile and resets on reload.') }}</p>
   </section>
 </template>
 
 <script setup lang="ts">
+import { useUiLanguage } from '../../composables/useUiLanguage';
+
+const { t } = useUiLanguage();
+
 import { computed } from 'vue';
 import { createDefaultFreezeParameters, sanitizeFreezeParameters, type FreezeParameters } from '../../audio/freezeParameters';
 

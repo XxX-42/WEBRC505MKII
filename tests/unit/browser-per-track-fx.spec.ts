@@ -171,7 +171,7 @@ describe('Browser five independent pre-mix A–D chains', () => {
         expect(chain.setParameter(0, 45)).toBe(true);
         expect(chain.setActive(0, true)).toBe(true);
         expect(chain.canReceiveMidiNotes(0, 'hrm_auto_m')).toBe(true);
-        expect(chain.getStatus(1).slots[0]?.resourceNote).toContain('Per-node ceilings: 1.25 MiB LIVE_FX, 4 MiB LIVE_POLY');
+        expect(chain.getStatus(1).slots[0]?.resourceNote).toContain('1.25 MiB per LIVE_FX voice, 4 MiB per LIVE_POLY processor');
         expect(chain.sendMidiNote(0, { channel: 6, note: 64, velocity: 95, noteOn: true, frame: 1234 })).toBe(true);
         const analyzer = DspWorkletNode.instances.at(-1)!;
         expect(analyzer.postedMessages).toContainEqual(expect.objectContaining({

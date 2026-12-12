@@ -7,9 +7,10 @@ import type { DevicePanelPage } from '../composables/useDevicePanel';
 import { useRc505Controls } from '../composables/useRc505Controls';
 import InputFxPanel from './panel/InputFxPanel.vue';
 import TrackFxPanel from './panel/TrackFxPanel.vue';
+import UiDiagnosticText from './UiDiagnosticText.vue';
 import { useUiLanguage } from '../composables/useUiLanguage';
 
-const { t } = useUiLanguage();
+const { t, effectName, feedback } = useUiLanguage();
 
 defineEmits<{ close: [] }>();
 const panel = createEnhancedDevicePanel();
@@ -114,18 +115,18 @@ function change(index: number, event: Event): void {
           <legend>{{ t('FX editor') }}</legend><InputFxPanel v-if="page === 'input-fx'" /><TrackFxPanel v-else />
         </fieldset>
         <div v-else class="enhanced-fields">
-          <label v-for="(field, index) in fields" :key="`${numberDraftContext}:${field.key}`" :data-field-key="field.key" :title="field.reason ? t(field.reason) : undefined">
+          <label v-for="(field, index) in fields" :key="`${numberDraftContext}:${field.key}`" :data-field-key="field.key" :title="field.reason ? feedback(field.reason) : undefined">
             <span>{{ t(field.label) }}</span>
             <button v-if="field.kind === 'action'" type="button" :data-testid="`enhanced-field-${field.key}`" :disabled="field.disabled" @click="field.activate?.()">{{ t(field.label) }}</button>
-            <select :data-testid="`enhanced-field-${field.key}`" v-else-if="field.kind === 'enum'" :aria-label="t(field.label)" :value="field.value" :disabled="field.disabled" @change="change(index, $event)"><option v-for="option in field.options" :key="option.value" :value="option.value">{{ t(option.label) }}</option></select>
+            <select :data-testid="`enhanced-field-${field.key}`" v-else-if="field.kind === 'enum'" :aria-label="t(field.label)" :value="field.value" :disabled="field.disabled" @change="change(index, $event)"><option v-for="option in field.options" :key="option.value" :value="option.value">{{ field.key === 'type' ? effectName(option.label) : t(option.label) }}</option></select>
             <button :data-testid="`enhanced-field-${field.key}`" v-else-if="field.kind === 'boolean'" type="button" :aria-label="t(field.label)" :aria-pressed="field.value >= 50" :disabled="field.disabled" @click="field.setValue?.(field.value >= 50 ? 0 : 100)">{{ field.value >= 50 ? t('ON') : t('OFF') }}</button>
             <input :data-testid="`enhanced-field-${field.key}`" v-else type="number" :aria-label="t(field.label)" :value="numberValue(field)" :min="field.min" :max="field.max" :step="field.step ?? 1" :disabled="field.disabled" @focus="beginNumberDraft(field, $event)" @input="updateNumberDraft(field, $event)" @change="commitNumberDraft(field, $event)" @blur="finishNumberDraft(field, $event)">
-            <small v-if="field.disabled">{{ field.reason ? t(field.reason) : "" }}</small>
+            <small v-if="field.disabled && field.reason">{{ feedback(field.reason) }}</small>
           </label>
         </div>
         <footer v-if="page !== 'input-fx' && page !== 'track-fx'"><button type="button" @click="editor.stepPage(-1)">{{ t('PREVIOUS') }}</button><span>{{ editor.pageIndex.value + 1 }} / {{ editor.pageCount.value }}</span><button type="button" @click="editor.stepPage(1)">{{ t('NEXT') }}</button></footer>
-        <p role="status">{{ t(status) }}</p>
-        <details><summary>{{ t('DIAGNOSTICS') }}</summary><p>{{ t(controls.state.errorDetail || 'No control-layer error.') }}</p><p>{{ t(status) }}</p></details>
+        <p v-if="status" role="status"><UiDiagnosticText :message="status" /></p>
+        <details><summary>{{ t('DIAGNOSTICS') }}</summary><p><UiDiagnosticText :message="controls.state.errorDetail || 'No control-layer error.'" /></p></details>
         <p class="enhanced-note">{{ t('Project archives are software extensions. Hardware Memory parity is PARTIAL.') }}</p>
       </section>
     </div>

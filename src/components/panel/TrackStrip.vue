@@ -69,6 +69,7 @@
           :aria-label="undoLayer ? `Track ${trackId} MARK BACK unavailable` : 'Stop track (hold to clear)'"
           data-hardware-control="button"
           @pointerdown="handleStopPointerDown"
+          @mousedown="handleStopMouseDown"
           @pointerup="handleStopPointerUp"
           @pointercancel="handleStopPointerCancel"
           @lostpointercapture="handleStopLostPointerCapture"
@@ -254,11 +255,22 @@ const {
   handleStopKeyUp,
 } = trackController;
 
+function handleStopMouseDown(event: MouseEvent): void {
+  // The click count is on mousedown, not pointerup. Leave the first STOP
+  // immediate and reserve the second click for the browser's dblclick.
+  if (event.detail === 2 && event.button === 0 && controls.state.quickClear) cancelStopPress('pointer');
+}
+
 function handleStopDoubleClick(): void {
   if (!controls.state.quickClear || stopPressActive.value || !resolvedControls.value.stop.enabled) return;
+  if (displayedTrackState.value === TrackState.EMPTY && hasDisplayedPhrase.value === false) {
+    return;
+  }
   const request = Symbol();
   trackController.clearTrackFromStop({
-    start: () => startClearFlash(request),
+    start: () => {
+      if (hasDisplayedPhrase.value === true) startClearFlash(request);
+    },
     cancel: () => { if (clearFlashRequest === request) cancelClearFlash(); },
   });
 }

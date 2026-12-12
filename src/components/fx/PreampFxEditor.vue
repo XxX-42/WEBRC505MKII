@@ -1,36 +1,36 @@
 <template>
   <section class="preamp-editor" aria-label="PREAMP settings" data-preamp-editor>
     <header class="editor-heading">
-      <strong>PREAMP</strong>
+      <strong>{{ t('PREAMP') }}</strong>
       <span>6 CONTROL / CLEAN-ROOM MODEL</span>
     </header>
 
     <div class="preamp-controls">
       <label class="model-control">
-        <span>MODEL</span>
+        <span>{{ t('MODEL') }}</span>
         <select aria-label="Preamp model" :value="parameters.model" @change="setModel">
           <option v-for="(model, index) in PREAMP_MODELS" :key="model" :value="index">{{ model }}</option>
         </select>
       </label>
 
       <label class="preamp-control">
-        <span>GAIN {{ Math.round(parameters.gainPercent) }}%</span>
+        <span>{{ t('GAIN') }} {{ Math.round(parameters.gainPercent) }}%</span>
         <input aria-label="Preamp gain percent" type="range" min="0" max="100" step="1" :value="parameters.gainPercent" @input="setNumber('gainPercent', $event)" />
       </label>
       <label class="preamp-control">
-        <span>BASS {{ formatDb(parameters.bassDb) }}</span>
+        <span>{{ t('BASS') }} {{ formatDb(parameters.bassDb) }}</span>
         <input aria-label="Preamp bass in decibels" type="range" min="-12" max="12" step="0.5" :value="parameters.bassDb" @input="setNumber('bassDb', $event)" />
       </label>
       <label class="preamp-control">
-        <span>MIDDLE {{ formatDb(parameters.middleDb) }}</span>
+        <span>{{ t('MIDDLE') }} {{ formatDb(parameters.middleDb) }}</span>
         <input aria-label="Preamp middle in decibels" type="range" min="-12" max="12" step="0.5" :value="parameters.middleDb" @input="setNumber('middleDb', $event)" />
       </label>
       <label class="preamp-control">
-        <span>TREBLE {{ formatDb(parameters.trebleDb) }}</span>
+        <span>{{ t('TREBLE') }} {{ formatDb(parameters.trebleDb) }}</span>
         <input aria-label="Preamp treble in decibels" type="range" min="-12" max="12" step="0.5" :value="parameters.trebleDb" @input="setNumber('trebleDb', $event)" />
       </label>
       <label class="preamp-control">
-        <span>LEVEL {{ formatDb(parameters.levelDb) }}</span>
+        <span>{{ t('LEVEL') }} {{ formatDb(parameters.levelDb) }}</span>
         <input aria-label="Preamp level in decibels" type="range" min="-24" max="12" step="0.5" :value="parameters.levelDb" @input="setNumber('levelDb', $event)" />
       </label>
     </div>
@@ -38,6 +38,10 @@
 </template>
 
 <script setup lang="ts">
+import { useUiLanguage } from '../../composables/useUiLanguage';
+
+const { t } = useUiLanguage();
+
 import { computed } from 'vue';
 import { PREAMP_MODELS, sanitizePreampParameters, type PreampParameters } from '../../audio/preampParameters';
 

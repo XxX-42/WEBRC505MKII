@@ -93,6 +93,17 @@ afterEach(() => {
 });
 
 describe('Native semantic Memory runtime', () => {
+  it('retains active INPUT THRU for internal slot commits only', async () => {
+    const h = fixture();
+    h.hostStatus().monitoringEnabled = true;
+    const document = await h.runtime.capture();
+    document.memoryNumber = 2;
+    const candidate = await h.runtime.prepare(document, h.runtime.revision(), 'slot');
+    await candidate.commit();
+    await candidate.dispose();
+    expect(h.hostStatus().monitoringEnabled).toBe(true);
+    expect(h.install).toHaveBeenCalledOnce();
+  });
   it('refuses a project replacement with Native INPUT THRU active before uploading anything', async () => {
     const h = fixture();
     const document = await h.runtime.capture();

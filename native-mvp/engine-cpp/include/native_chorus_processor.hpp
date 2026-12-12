@@ -18,6 +18,9 @@ struct ChorusProcessorConfig {
     float feedback = 0.0f;
     float wetMix = 0.25f;
     bool officialControls = false;
+    float centerDelayMs = 30.0f;
+    unsigned int voices = 1U;
+    float feedbackToneHz = 0.0f;
 };
 
 // Clean-room stereo chorus using a quadrature sine LFO and cubic Lagrange
@@ -25,6 +28,14 @@ struct ChorusProcessorConfig {
 // in-place and does not allocate, lock, perform I/O, or log.
 class NativeChorusProcessor final {
 public:
+    // The Browser had a wider legacy control range than the Native protocol.
+#if defined(__EMSCRIPTEN__)
+    static constexpr float kLegacyMinimumRateHz = 0.05f;
+    static constexpr float kLegacyMaximumRateHz = 10.0f;
+#else
+    static constexpr float kLegacyMinimumRateHz = 0.1f;
+    static constexpr float kLegacyMaximumRateHz = 8.0f;
+#endif
     [[nodiscard]] bool prepare(unsigned int sampleRate) noexcept;
     // Mutate this object only on its DSP-owner thread. The Native engine
     // hands UI/bridge values across its bounded SPSC queue before this call.
@@ -40,7 +51,7 @@ public:
 
 private:
     static constexpr std::size_t kChannels = 2U;
-    static constexpr float kCenterDelayMs = 30.0f;
+    static constexpr float kMaximumCenterDelayMs = 30.0f;
     static constexpr float kMaximumDepthMs = 25.0f;
 
     std::array<std::vector<float>, kChannels> delayBuffers_{};
@@ -49,11 +60,16 @@ private:
     dsp::ParameterSmoother depthMs_{5.0f};
     dsp::ParameterSmoother feedback_{0.0f};
     dsp::ParameterSmoother wetMix_{0.0f};
+    dsp::ParameterSmoother centerDelayMs_{30.0f};
+    dsp::ParameterSmoother feedbackAlpha_{1.0f};
+    std::array<float, kChannels> filteredFeedback_{};
     ChorusProcessorConfig config_{};
     unsigned int sampleRate_ = 0U;
     std::size_t maximumDelayFrames_ = 0U;
     double leftPhase_ = 0.0;
     double rightPhase_ = 1.57079632679489661923;
+
+    [[nodiscard]] float feedbackAlpha() const noexcept;
 
     [[nodiscard]] float readFractionalDelay(
         const std::vector<float>& buffer,

@@ -1,38 +1,42 @@
 <template>
   <section class="roll-editor" aria-label="ROLL settings" data-roll-editor>
     <header class="editor-heading">
-      <strong>ROLL</strong>
-      <span>QUANTIZED STEREO SLICE / CLEAN-ROOM MODEL</span>
+      <strong>{{ t('ROLL') }}</strong>
+      <span>{{ t('QUANTIZED STEREO SLICE / CLEAN-ROOM MODEL') }}</span>
     </header>
     <div class="roll-controls">
       <label class="roll-control">
-        <span>SLICE</span>
+        <span>{{ t('SLICE') }}</span>
         <select aria-label="ROLL slice length in beats" :value="parameters.sliceBeats" @change="setNumber('sliceBeats', $event)">
           <option v-for="slice in slices" :key="slice" :value="slice">{{ sliceLabel(slice) }}</option>
         </select>
       </label>
       <label class="roll-control">
-        <span>DECAY {{ Math.round(parameters.decayPercent) }}%</span>
+        <span>{{ t('DECAY') }} {{ Math.round(parameters.decayPercent) }}%</span>
         <input aria-label="ROLL decay percent" type="range" min="0" max="100" step="1" :value="parameters.decayPercent" @input="setNumber('decayPercent', $event)" />
       </label>
       <label class="roll-control">
-        <span>PITCH {{ signed(parameters.pitchSemitones) }} st</span>
+        <span>{{ t('PITCH') }} {{ signed(parameters.pitchSemitones) }} {{ t('st') }}</span>
         <input aria-label="ROLL pitch semitones" type="range" min="-24" max="24" step="1" :value="parameters.pitchSemitones" @input="setNumber('pitchSemitones', $event)" />
       </label>
       <label class="roll-control">
-        <span>DIRECTION</span>
+        <span>{{ t('DIRECTION') }}</span>
         <select aria-label="ROLL playback direction" :value="parameters.direction" @change="setNumber('direction', $event)">
-          <option :value="0">FORWARD</option>
-          <option :value="1">REVERSE</option>
-          <option :value="2">ALTERNATE</option>
+          <option :value="0">{{ t('FORWARD') }}</option>
+          <option :value="1">{{ t('REVERSE') }}</option>
+          <option :value="2">{{ t('ALTERNATE') }}</option>
         </select>
       </label>
     </div>
-    <p class="roll-note">Auto-captures and retriggers while active. Pitch changes playback rate and slice duration.</p>
+    <p class="roll-note">{{ t('Auto-captures and retriggers while active. Pitch changes playback rate and slice duration.') }}</p>
   </section>
 </template>
 
 <script setup lang="ts">
+import { useUiLanguage } from '../../composables/useUiLanguage';
+
+const { t } = useUiLanguage();
+
 import { computed } from 'vue';
 import { ROLL_SLICE_BEATS, createDefaultRollParameters, sanitizeRollParameters, type RollParameters } from '../../audio/rollParameters';
 

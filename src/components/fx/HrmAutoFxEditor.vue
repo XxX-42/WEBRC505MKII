@@ -2,29 +2,29 @@
   <section class="hrm-auto-editor" aria-label="HRM AUTO experimental settings" data-hrm-auto-editor>
     <header class="editor-heading">
       <strong>HRM AUTO <span>(EXPERIMENTAL)</span></strong>
-      <span>CLEAN-ROOM MIDI HARMONY CONTROLS</span>
+      <span>{{ t('CLEAN-ROOM MIDI HARMONY CONTROLS') }}</span>
     </header>
     <div class="hrm-auto-controls">
       <label class="hrm-auto-control">
-        <span>KEY</span>
+        <span>{{ t('KEY') }}</span>
         <select aria-label="HRM AUTO key" :value="parameters.key" @change="setNumber('key', $event)">
           <option v-for="key in HRM_AUTO_KEY_OPTIONS" :key="key.value" :value="key.value">{{ key.label }}</option>
         </select>
       </label>
       <label class="hrm-auto-control">
-        <span>SCALE</span>
+        <span>{{ t('SCALE') }}</span>
         <select aria-label="HRM AUTO scale" :value="parameters.scale" @change="setNumber('scale', $event)">
           <option v-for="scale in HRM_AUTO_SCALE_OPTIONS" :key="scale.value" :value="scale.value">{{ scale.label }}</option>
         </select>
       </label>
       <label class="hrm-auto-control">
-        <span>MIDI CHANNEL</span>
+        <span>{{ t('MIDI CHANNEL') }}</span>
         <select aria-label="HRM AUTO MIDI channel" :value="parameters.midiChannel" @change="setNumber('midiChannel', $event)">
           <option v-for="channel in 16" :key="channel" :value="channel">{{ channel }}</option>
         </select>
       </label>
       <label class="hrm-auto-control">
-        <span>EFFECT MIX {{ Math.round(parameters.mixPercent) }}%</span>
+        <span>{{ t('EFFECT MIX') }} {{ Math.round(parameters.mixPercent) }}%</span>
         <input aria-label="HRM AUTO effect mix percent" type="range" min="0" max="100" step="1" :value="parameters.mixPercent" @input="setNumber('mixPercent', $event)" />
       </label>
     </div>
@@ -34,11 +34,15 @@
       </button>
       <span role="status" aria-live="polite" data-midi-status>{{ midiStateText }}</span>
     </div>
-    <p class="hrm-auto-note">Experimental clean-room control mapping; pitch tracking and harmony voicing may differ from the hardware. MIDI access is requested only after pressing Connect MIDI.</p>
+    <p class="hrm-auto-note">{{ t('Experimental clean-room control mapping; pitch tracking and harmony voicing may differ from the hardware. MIDI access is requested only after pressing Connect MIDI.') }}</p>
   </section>
 </template>
 
 <script setup lang="ts">
+import { useUiLanguage } from '../../composables/useUiLanguage';
+
+const { t } = useUiLanguage();
+
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import { AudioEngine, type TrackFxMidiTarget } from '../../audio/AudioEngine';
 import type { MidiInputState } from '../../audio/MidiInputController';

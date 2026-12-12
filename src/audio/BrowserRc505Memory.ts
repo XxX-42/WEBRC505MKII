@@ -155,30 +155,33 @@ export function createBrowserRc505MemoryRuntime(engine: BrowserAudioEngine): Rc5
       transport.bpm, transport.timeSignature, transport.masterTrackId, transport.masterLoopLengthSamples,
       lastConfigurationKey]);
   };
-  const canSwitch = () => {
-    const allowed = engine.context.state !== 'closed' && engine.tracks.length === 5
-      && Transport.getInstance().state === TransportState.STOPPED && !engine.rhythmEngine.isRunning
-      && engine.tracks.every((track) => !track.historyBusy && [TrackState.EMPTY, TrackState.STOPPED].includes(track.state as typeof TrackState.EMPTY))
+  const readiness = (exportOnly = false) => {
+    const closed = engine.context.state === 'closed';
+    const frozenExport = closed && exportOnly;
+    const allowed = engine.tracks.length === 5
+      && (frozenExport || (!closed && Transport.getInstance().state === TransportState.STOPPED && !engine.rhythmEngine.isRunning))
+      && engine.tracks.every(track => !track.historyBusy && (track.state === TrackState.EMPTY ||
+        track.state === TrackState.STOPPED || (frozenExport && track.state === TrackState.PLAYING)))
       && engine.getTrackFxApply().every((gate) => !gate.pending && !gate.controlFaulted)
       && engine.getTrackFxStatus().every((bank) => bank.slots.every((slot) => !slot.pendingApply && slot.state !== 'loading' && slot.state !== 'error'))
       && [...engine.getSharedFxSnapshot('input'), ...engine.getSharedFxSnapshot('track')].every((slot) => slot.state !== 'loading' && slot.state !== 'error');
     return { allowed, reason: allowed ? '' : 'Stop all five tracks and Rhythm, and finish PCM/FX/gate operations before switching Memory.' };
   };
-  const assertStable = (expected: string) => {
-    const state = canSwitch();
+  const assertStable = (expected: string, exportOnly = false) => {
+    const state = readiness(exportOnly);
     if (!state.allowed) throw new Error(state.reason);
     if (revision() !== expected) throw new Error('Browser Memory changed during preparation; incumbent audio is unchanged.');
   };
   const runtime: Rc505MemoryRuntime = {
-    revision, contentRevision, canSwitch,
+    revision, contentRevision, canSwitch: () => readiness(), canExport: () => readiness(true),
     isPristine: () => engine.tracks.length === 5 && engine.tracks.every(track =>
       track.projectRevision === 0 && track.state === TrackState.EMPTY),
-    capture: async () => {
-      const expected = revision(); assertStable(expected);
+    capture: async (exportOnly = false) => {
+      const expected = revision(); assertStable(expected, exportOnly);
       const state = engine.captureMemoryConfiguration();
       state.bounce = normalizeBrowserBounceSettings(state.bounce);
       const archive = await engine.exportProjectArchive('Memory');
-      assertStable(expected);
+      assertStable(expected, exportOnly);
       const transport = Transport.getInstance();
       const fields: Rc505MemoryDocument['semantics']['fields'] = structuredClone(preservedFields);
       for (const [address, value] of Object.entries(supportedValues(state))) fields[address] = { availability: 'supported', value };

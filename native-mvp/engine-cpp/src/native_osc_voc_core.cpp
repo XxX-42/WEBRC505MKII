@@ -125,6 +125,7 @@ bool NativeOscVocCore::setConfig(const NativeOscVocConfig& config) noexcept {
     const bool octaveChanged = config.octaveShift != config_.octaveShift;
     const bool transposeChanged = config.transposeSemitones != config_.transposeSemitones;
     const bool channelChanged = config.midiChannel != config_.midiChannel;
+    if (channelChanged && webAudioScheduling_) clearHeldNotes();
 
     if (sampleRate_ != 0U && bandsChanged && !filterBank_.prepare(sampleRate_, config.bands)) {
         return false;
@@ -208,6 +209,11 @@ bool NativeOscVocCore::setParameter(std::string_view parameterId, float value,
         return true;
     }
     NativeOscVocConfig candidate = config_;
+    if (parameterId == "bands") {
+        if (!isIntegral(value) || value < 8.0f || value > static_cast<float>(kNativeVocoderMaxBands)) return false;
+        candidate.bands = static_cast<std::size_t>(value);
+        return setConfig(candidate);
+    }
     if (parameterId == "waveform") {
         if (!isIntegral(value) || value < 0.0f || value > 2.0f) {
             return false;
@@ -254,6 +260,10 @@ bool NativeOscVocCore::setParameter(std::string_view parameterId, float value,
 }
 
 void NativeOscVocCore::reset() noexcept {
+    clearHeldNotes();
+    wetMixCurrent_ = wetMixTarget_ = config_.wetMix;
+    wetMixRampRemaining_ = 0U;
+    wetMixStep_ = 0.0;
     filterBank_.reset();
     official_.reset();
     for (auto& voice : voices_) {
@@ -277,7 +287,7 @@ bool NativeOscVocCore::queueNoteOn(int channel, int note, int velocity,
     if (sampleRate_ == 0U || channel < 0 || channel > 15 || note < 0 || note > 127 ||
         velocity < 0 || velocity > 127 ||
         absoluteFrame == std::numeric_limits<std::uint64_t>::max() ||
-        channel != queuedMidiChannel_.load(std::memory_order_acquire)) {
+        (!webAudioScheduling_ && channel != queuedMidiChannel_.load(std::memory_order_acquire))) {
         rejectedEventCount_.fetch_add(1U, std::memory_order_acq_rel);
         return false;
     }
@@ -287,12 +297,13 @@ bool NativeOscVocCore::queueNoteOn(int channel, int note, int velocity,
     event.channel = static_cast<std::uint8_t>(channel);
     event.velocity = static_cast<std::uint8_t>(velocity);
     if (velocity == 0) {
+        if (webAudioScheduling_) return queueNoteOff(channel, note, absoluteFrame);
         event.type = EventType::NoteOff;
     } else {
         const int octave = queuedOctaveShift_.load(std::memory_order_acquire);
         const int transpose = queuedTransposeSemitones_.load(std::memory_order_acquire);
         const double frequency = noteFrequency(note, octave, transpose);
-        if (!frequencyIsSupported(frequency)) {
+        if (!webAudioScheduling_ && !frequencyIsSupported(frequency)) {
             rejectedEventCount_.fetch_add(1U, std::memory_order_acq_rel);
             return false;
         }
@@ -306,15 +317,27 @@ bool NativeOscVocCore::queueNoteOff(int channel, int note,
                                     std::uint64_t absoluteFrame) noexcept {
     if (sampleRate_ == 0U || channel < 0 || channel > 15 || note < 0 || note > 127 ||
         absoluteFrame == std::numeric_limits<std::uint64_t>::max() ||
-        channel != queuedMidiChannel_.load(std::memory_order_acquire)) {
+        (!webAudioScheduling_ && channel != queuedMidiChannel_.load(std::memory_order_acquire))) {
         rejectedEventCount_.fetch_add(1U, std::memory_order_acq_rel);
         return false;
     }
     Event event;
-    event.frame = absoluteFrame;
+    event.frame = webAudioScheduling_ ? std::max(absoluteFrame, frameClock_) : absoluteFrame;
     event.note = static_cast<std::uint8_t>(note);
     event.channel = static_cast<std::uint8_t>(channel);
     event.type = EventType::NoteOff;
+    // Do not strand a held key if the single-threaded queue is full.
+    return enqueueEvent(event) || (webAudioScheduling_ && channel == config_.midiChannel &&
+        replacePendingWithAllNotesOff(event.frame));
+}
+
+bool NativeOscVocCore::replacePendingWithAllNotesOff(std::uint64_t absoluteFrame) noexcept {
+    if (!webAudioScheduling_ || sampleRate_ == 0U ||
+        absoluteFrame == std::numeric_limits<std::uint64_t>::max()) return false;
+    eventTail_.store(eventHead_.load(std::memory_order_relaxed), std::memory_order_relaxed);
+    Event event;
+    event.frame = std::max(absoluteFrame, frameClock_);
+    event.type = EventType::AllNotesOff;
     return enqueueEvent(event);
 }
 
@@ -327,17 +350,26 @@ bool NativeOscVocCore::enqueueEvent(const Event& event) noexcept {
         lateEventCount_.fetch_add(1U, std::memory_order_acq_rel);
         return false;
     }
-    if (hasQueuedFrame_ && event.frame < lastQueuedFrame_) {
+    if (!webAudioScheduling_ && hasQueuedFrame_ && event.frame < lastQueuedFrame_) {
         rejectedEventCount_.fetch_add(1U, std::memory_order_acq_rel);
         return false;
     }
     const std::uint64_t head = eventHead_.load(std::memory_order_relaxed);
     const std::uint64_t tail = eventTail_.load(std::memory_order_acquire);
-    if (head - tail >= static_cast<std::uint64_t>(kNativeOscVocEventQueueCapacity)) {
+    const auto capacity = webAudioScheduling_ ? kStorageCapacity : kNativeOscVocEventQueueCapacity;
+    if (head - tail >= capacity) {
         overflowEventCount_.fetch_add(1U, std::memory_order_acq_rel);
         return false;
     }
-    events_[static_cast<std::size_t>(head % static_cast<std::uint64_t>(kNativeOscVocEventQueueCapacity))] = event;
+    auto position = head;
+    if (webAudioScheduling_) {
+        // Single-threaded here. Keep order stable for coincident events.
+        while (position > tail && events_[(position - 1U) % kStorageCapacity].frame > event.frame) {
+            events_[position % kStorageCapacity] = events_[(position - 1U) % kStorageCapacity];
+            --position;
+        }
+    }
+    events_[position % kStorageCapacity] = event;
     // A second timestamp check narrows the producer/consumer boundary race.
     // The queue remains SPSC; MIDI events should be queued before their frame.
     if (event.frame < publishedFrame_.load(std::memory_order_acquire)) {
@@ -418,11 +450,14 @@ bool NativeOscVocCore::synchronizeFrame(std::uint64_t absoluteFrame) noexcept {
         absoluteFrame == std::numeric_limits<std::uint64_t>::max()) {
         return false;
     }
+    if (webAudioScheduling_) {
+        if (absoluteFrame == frameClock_) return true;
+        clearHeldNotes();
+    }
     std::uint64_t tail = eventTail_.load(std::memory_order_acquire);
     const std::uint64_t head = eventHead_.load(std::memory_order_acquire);
     while (tail < head) {
-        const Event& event = events_[static_cast<std::size_t>(tail %
-            static_cast<std::uint64_t>(kNativeOscVocEventQueueCapacity))];
+        const Event& event = events_[tail % kStorageCapacity];
         if (event.frame >= absoluteFrame) break;
         lateEventCount_.fetch_add(1U, std::memory_order_acq_rel);
         ++tail;
@@ -455,13 +490,16 @@ void NativeOscVocCore::dispatchDueEvents(std::uint64_t frame) noexcept {
     std::uint64_t tail = eventTail_.load(std::memory_order_relaxed);
     const std::uint64_t head = eventHead_.load(std::memory_order_acquire);
     while (tail < head) {
-        const Event event = events_[static_cast<std::size_t>(tail %
-            static_cast<std::uint64_t>(kNativeOscVocEventQueueCapacity))];
+        const Event event = events_[tail % kStorageCapacity];
         if (event.frame > frame) {
             break;
         }
-        if (event.frame == frame && event.channel == static_cast<std::uint8_t>(config_.midiChannel)) {
-            if (event.type == EventType::NoteOn) {
+        if (event.frame == frame && event.type == EventType::AllNotesOff) {
+            clearHeldNotes();
+        } else if (event.frame == frame && event.channel == static_cast<std::uint8_t>(config_.midiChannel)) {
+            if (webAudioScheduling_) {
+                applyMonophonicEvent(event);
+            } else if (event.type == EventType::NoteOn) {
                 startVoice(event);
             } else {
                 releaseVoice(event.channel, event.note);
@@ -470,6 +508,49 @@ void NativeOscVocCore::dispatchDueEvents(std::uint64_t frame) noexcept {
         ++tail;
     }
     eventTail_.store(tail, std::memory_order_release);
+}
+
+void NativeOscVocCore::clearHeldNotes() noexcept {
+    heldVelocities_.fill(0U);
+    heldOrder_.fill(0U);
+    noteOrder_ = 0U;
+    for (auto& voice : voices_) voice.gateOpen = false;
+}
+
+void NativeOscVocCore::applyMonophonicEvent(const Event& event) noexcept {
+    const bool noteOn = event.type == EventType::NoteOn;
+    heldVelocities_[event.note] = noteOn ? event.velocity : 0U;
+    heldOrder_[event.note] = noteOn ? ++noteOrder_ : 0U;
+    const auto mostRecent = std::max_element(heldOrder_.begin(), heldOrder_.end());
+    auto& voice = voices_.front();
+    if (*mostRecent == 0U) {
+        voice.gateOpen = false;
+        return;
+    }
+    const auto note = static_cast<std::uint8_t>(mostRecent - heldOrder_.begin());
+    const float frequency = static_cast<float>(noteFrequency(note, config_.octaveShift, config_.transposeSemitones));
+    if (!frequencyIsSupported(frequency)) {
+        voice.gateOpen = false;
+        return;
+    }
+    const auto velocity = heldVelocities_[note];
+    if (!voice.active) {
+        auto next = event;
+        next.note = note;
+        next.velocity = velocity;
+        next.frequencyHz = frequency;
+        startVoice(next);
+        return;
+    }
+    if (voice.note != note) {
+        (void)voice.oscillatorA.setFrequency(frequency);
+        (void)voice.oscillatorB.setFrequency(frequency);
+        if (official_.active()) (void)voice.officialOscillator.setFrequency(frequency);
+    }
+    voice.note = note;
+    voice.channel = event.channel;
+    voice.targetAmplitude = static_cast<float>(velocity) / 127.0f;
+    voice.gateOpen = true;
 }
 
 void NativeOscVocCore::startVoice(const Event& event) noexcept {

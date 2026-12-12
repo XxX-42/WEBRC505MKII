@@ -1,3 +1,4 @@
+import { createDefaultFxPresetSlots } from '../ui/rc505/Rc505FxBankStore';
 import { sameNativeControlSnapshot } from '../audio/nativeFxParameterSnapshots';
 import { computed, effectScope, nextTick, reactive, ref, watch } from 'vue';
 import { AudioEngine } from '../audio/AudioEngine';
@@ -105,19 +106,8 @@ function hasRobotRuntimeRoute(location: FxLocation, type: string): boolean {
 const engine = AudioEngine.getInstance();
 const focus = usePanelFocus();
 
-const defaultInputSlots: FxSlotState[] = [
-  { id: 'A', type: 'DSP LPF', value: DEFAULT_BROWSER_INPUT_FILTER_CUTOFF, active: false },
-  { id: 'B', type: 'DELAY', value: 0, active: false },
-  { id: 'C', type: 'REVERB', value: 0, active: false },
-  { id: 'D', type: 'SLICER', value: 0, active: false },
-];
-
-const defaultTrackSlots: FxSlotState[] = [
-  { id: 'A', type: 'DSP LPF', value: 0, active: false },
-  { id: 'B', type: 'DELAY', value: 0, active: false },
-  { id: 'C', type: 'REVERB', value: 0, active: false },
-  { id: 'D', type: 'SLICER', value: 0, active: false },
-];
+const defaultInputSlots = createDefaultFxPresetSlots(DEFAULT_BROWSER_INPUT_FILTER_CUTOFF);
+const defaultTrackSlots = createDefaultFxPresetSlots();
 
 const state = reactive({
   inputSlots: structuredClone(defaultInputSlots) as FxSlotState[],
@@ -128,12 +118,8 @@ const state = reactive({
 // distinct from Browser's A–D bank so selecting an unavailable Native effect
 // can never masquerade as a working Browser implementation.
 const nativeFxState = reactive<{ inputSlots: FxSlotState[]; trackSlots: FxSlotState[] }>({
-  inputSlots: Array.from({ length: 4 }, (_, index) => ({
-    id: ['A', 'B', 'C', 'D'][index] as FxSlotId, type: '', value: 0, active: false,
-  })),
-  trackSlots: Array.from({ length: 4 }, (_, index) => ({
-    id: ['A', 'B', 'C', 'D'][index] as FxSlotId, type: '', value: 0, active: false,
-  })),
+  inputSlots: createDefaultFxPresetSlots(),
+  trackSlots: createDefaultFxPresetSlots(),
 });
 const nativeStatusRevision = ref(0);
 interface PendingNativeNamedParameters {
@@ -190,7 +176,27 @@ function reconcileNativeNamedParameters() {
   }
   if (changed) persistNativeFxSlots();
 }
-engine.onStatusChange(() => {
+// A running host owns its processors. Reconnect by reading the two banks,
+// never by sending the panel's cached defaults back as user edits.
+const awaitingBankReadback = new Set<FxLocation>(['input', 'track']);
+engine.onStatusChange((status) => {
+  if (status?.mode === 'native') {
+    if (!status.engineRunning || !status.bridgeAvailable) {
+      awaitingBankReadback.add('input');
+      awaitingBankReadback.add('track');
+    } else if (status.ready && awaitingBankReadback.size) {
+      queueMicrotask(() => {
+        if (!initialized || nativeMemoryHydrating || !engine.getUiStatus().ready) return;
+        for (const path of awaitingBankReadback) {
+          awaitingBankReadback.delete(path);
+          void adoptCommittedNativeSharedFxBank(path).catch(() => {
+            // Partial startup reports cannot replace confirmed UI values.
+            awaitingBankReadback.add(path);
+          });
+        }
+      });
+    }
+  }
   reconcileNativeNamedParameters();
   nativeStatusRevision.value += 1;
 });
@@ -275,11 +281,8 @@ export async function adoptCommittedBrowserFxState(configuration: BrowserMemoryC
   } finally { memoryHydrating -= 1; }
 }
 
-/** Hydrate seven Native banks only from acknowledged host snapshots. */
-export async function adoptCommittedNativeFxState(): Promise<void> {
-  const input = readConfirmedNativeFxUiBank('input'), shared = readConfirmedNativeFxUiBank('track');
-  const privateBanks = Array.from({ length: 5 }, (_, index) => readConfirmedNativeFxUiBank('track', index + 1));
-  const rows = (slots: typeof input) => slots.map((saved): FxSlotState => {
+function rowsFromNativeReadback(slots: ReturnType<typeof readConfirmedNativeFxUiBank>): FxSlotState[] {
+  return slots.map((saved): FxSlotState => {
     const parameters = { ...saved.parameters };
     if (saved.type === 'VOCODER') parameters.mix = parameters.mix_percent ?? parameters.mix ?? 100;
     if (saved.type === 'ELECTRIC') Object.assign(parameters, { electricCharacter: parameters.character, electricPitchSnapPercent: parameters['pitch-snap'], electricToneHz: parameters.tone, mix: (parameters.mix ?? 100) / 100 });
@@ -292,12 +295,33 @@ export async function adoptCommittedNativeFxState(): Promise<void> {
     slot.type = saved.type; slot.namedParametersByType = saved.type === NATIVE_CATALOG_EMPTY_LABEL ? undefined : { [saved.type]: { ...saved.parameters } };
     return slot;
   });
+}
+
+/** Publish a bridge-confirmed shared bank to the panel without sending slot writes. */
+export async function adoptCommittedNativeSharedFxBank(location: FxLocation): Promise<void> {
+  const rows = rowsFromNativeReadback(readConfirmedNativeFxUiBank(location));
+  nativeMemoryHydrating += 1;
+  try {
+    ensureInitialized();
+    const slots = location === 'input' ? nativeFxState.inputSlots : nativeFxState.trackSlots;
+    for (let index = 0; index < slots.length; index += 1) pendingNativeNamedParameters.delete(nativeNamedParameterKey(location, index));
+    slots.splice(0, 4, ...rows);
+    for (const slot of slots) adoptedControls.set(slot, adoptedSnapshot(slot));
+    nativeStatusRevision.value += 1;
+    await nextTick();
+  } finally { nativeMemoryHydrating -= 1; }
+}
+
+/** Hydrate seven Native banks only from acknowledged host snapshots. */
+export async function adoptCommittedNativeFxState(): Promise<void> {
+  const input = readConfirmedNativeFxUiBank('input'), shared = readConfirmedNativeFxUiBank('track');
+  const privateBanks = Array.from({ length: 5 }, (_, index) => readConfirmedNativeFxUiBank('track', index + 1));
   nativeMemoryHydrating += 1;
   try {
     pendingNativeNamedParameters.clear();
     await adoptCommittedNativeTrackFxState(privateBanks);
     ensureInitialized(); pendingNativeNamedParameters.clear();
-    nativeFxState.inputSlots.splice(0, 4, ...rows(input)); nativeFxState.trackSlots.splice(0, 4, ...rows(shared));
+    nativeFxState.inputSlots.splice(0, 4, ...rowsFromNativeReadback(input)); nativeFxState.trackSlots.splice(0, 4, ...rowsFromNativeReadback(shared));
     for (const slot of [...nativeFxState.inputSlots, ...nativeFxState.trackSlots]) adoptedControls.set(slot, adoptedSnapshot(slot));
     nativeStatusRevision.value += 1; await nextTick(); persistNativeFxSlots();
   } finally { nativeMemoryHydrating -= 1; }
@@ -547,9 +571,6 @@ function ensureInitialized() {
       state.inputSlots.forEach((slot, index) => syncSlotToEngine('input', index, slot));
       state.trackSlots.forEach((slot, index) => syncSlotToEngine('track', index, slot));
     }
-  } else if (!nativeMemoryHydrating) {
-    nativeFxState.inputSlots.forEach((slot, index) => syncSlotToEngine('input', index, slot));
-    nativeFxState.trackSlots.forEach((slot, index) => syncSlotToEngine('track', index, slot));
   }
 
   const scope = effectScope(true);
@@ -605,7 +626,6 @@ function ensureInitialized() {
         if (type === 'PITCH BEND') {
           slot.pitchBendParameters = sanitizePitchBendParameters(slot.pitchBendParameters ?? createDefaultPitchBendParameters());
           slot.value = (slot.pitchBendParameters.rangeSemitones / 24) * 100;
-          slot.active = false;
         }
       });
     });
@@ -620,7 +640,6 @@ function ensureInitialized() {
         if (type === 'PITCH BEND') {
           slot.pitchBendParameters = sanitizePitchBendParameters(slot.pitchBendParameters ?? createDefaultPitchBendParameters());
           slot.value = (slot.pitchBendParameters.rangeSemitones / 24) * 100;
-          slot.active = false;
         }
       });
     });
@@ -779,6 +798,7 @@ function parseNativeSlots(raw: unknown, target: FxSlotState[]) {
     const source = raw[index] as Partial<FxSlotState> | null;
     const slot = target[index];
     if (!source || !slot) continue;
+    if (!source.type || source.type === NATIVE_CATALOG_EMPTY_LABEL) continue;
     if (typeof source.type === 'string') slot.type = source.type;
     if (typeof source.value === 'number' && Number.isFinite(source.value)) slot.value = Math.max(0, Math.min(100, source.value));
     if (typeof source.active === 'boolean') slot.active = source.active;
@@ -904,7 +924,7 @@ export function useFxPanelState(location: FxLocation) {
   const options = computed(() => {
     if (!nativeTrackMode.value) return browserFxOptionsFor(location, activeSlot.value, slots.value.find(slot => slot.id === activeSlot.value)?.type);
     nativeStatusRevision.value;
-    return [NATIVE_CATALOG_EMPTY_LABEL, ...engine.getNativeCatalogFxOptions(location)];
+    return engine.getNativeCatalogFxOptions(location).filter(type => type && type !== NATIVE_CATALOG_EMPTY_LABEL);
   });
   const runtimeStatus = computed(() => {
     nativeStatusRevision.value;
@@ -923,6 +943,21 @@ export function useFxPanelState(location: FxLocation) {
     focus.setActiveFxSlot(location, slotId);
   };
 
+  // Only ordinary edits of the same algorithm may advance while ACK is in
+  // flight. A reset, a type switch or an unknown outcome remains a barrier.
+  function nativeNamedParameterTarget(slotIndex: number): Readonly<Record<string, number>> | undefined {
+    nativeStatusRevision.value;
+    const slot = slots.value[slotIndex];
+    const pending = pendingNativeNamedParameters.get(nativeNamedParameterKey(location, slotIndex));
+    if (!slot || !pending || pending.removedKeys.length || !Object.keys(pending.overrides).length ||
+        nativeCatalogEffectId(slot.type) !== pending.effectId ||
+        pending.overrides.official_variant !== slot.namedParametersByType?.[slot.type]?.official_variant) return;
+    const runtime = engine.getNativeCatalogFxSlotStatus(location, slotIndex);
+    if (!runtime || runtime.pendingRestart || runtime.outcomeUnknown || runtime.processingFaulted || runtime.controlFaulted ||
+        runtime.requestedEffectId !== pending.effectId || runtime.acknowledgedEffectId !== pending.effectId) return;
+    return pending.overrides;
+  }
+
   function setNativeNamedParameters(slotIndex: number, parameters: Record<string, number>): boolean {
     if (engine.getMode() !== 'native' || !Number.isInteger(slotIndex) || slotIndex < 0 || slotIndex >= 4 ||
         !parameters || typeof parameters !== 'object' || Array.isArray(parameters) ||
@@ -932,7 +967,12 @@ export function useFxPanelState(location: FxLocation) {
     const effectId = nativeCatalogEffectId(slot.type);
     const schema = engine.getNativeCatalogFxParameterSchema(slot.type, location, 0, parameters, slotIndex);
     const pendingKey = nativeNamedParameterKey(location, slotIndex);
-    if (!effectId || !schema || pendingNativeNamedParameters.has(pendingKey)) return false;
+    if (!effectId || !schema) return false;
+    if (pendingNativeNamedParameters.has(pendingKey)) {
+      const target = nativeNamedParameterTarget(slotIndex);
+      if (!target || parameters.official_variant !== target.official_variant ||
+          Object.keys(target).some(key => !Object.prototype.hasOwnProperty.call(parameters, key))) return false;
+    }
     const descriptors = new Map([...schema.parameters, ...schema.legacyAliases].map((descriptor) => [descriptor.id, descriptor]));
     for (const [key, value] of Object.entries(parameters)) {
       const descriptor = descriptors.get(key);
@@ -940,7 +980,7 @@ export function useFxPanelState(location: FxLocation) {
           (descriptor.discrete && !descriptor.discreteValues?.includes(value))) return false;
     }
     const runtime = engine.getNativeCatalogFxSlotStatus(location, slotIndex);
-    if (!runtime) return false;
+    if (!runtime || runtime.outcomeUnknown || runtime.pendingRestart) return false;
     const effectiveOverrides = adoptedControls.has(slot) && Object.keys(parameters).length
       ? { ...slot.namedParametersByType?.[slot.type], ...parameters } : parameters;
     const removedKeys = Object.keys(slot.namedParametersByType?.[slot.type] ?? {})
@@ -970,6 +1010,7 @@ export function useFxPanelState(location: FxLocation) {
     activeSlot,
     selectSlot,
     setNativeNamedParameters,
+    nativeNamedParameterTarget,
     nativeNamedParametersPending,
   };
 }

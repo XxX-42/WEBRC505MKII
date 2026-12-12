@@ -2,68 +2,80 @@
   <Teleport to="body">
     <Transition name="modal">
       <div v-if="isOpen" class="modal-overlay" @click="handleOverlayClick">
-        <div class="modal-container" @click.stop>
+        <div class="modal-container" role="dialog" aria-modal="true" :aria-label="t('NATIVE AUDIO SETTINGS')" @click.stop>
           <div class="modal-header">
             <h2 class="modal-title">{{ t('NATIVE AUDIO SETTINGS') }}</h2>
             <button class="close-btn" @click="close" :aria-label="t('Close audio settings')">×</button>
           </div>
 
           <div class="modal-content">
-            <div class="setting-group">
-              <label class="setting-label" for="backend">{{ t('BACKEND') }}</label>
-              <select id="backend" v-model="selectedBackend" @change="handleBackendChange" class="device-select" :disabled="!bridgeAvailable">
-                <option v-for="backend in backends" :key="backend" :value="backend">{{ backend }}</option>
-              </select>
-            </div>
 
-            <div class="setting-group">
-              <label class="setting-label" for="input-device">{{ t('INPUT DEVICE') }}</label>
-              <select id="input-device" v-model="selectedInput" @change="handleInputChange" class="device-select" :disabled="!bridgeAvailable">
-                <option v-for="device in inputDevices" :key="device.id" :value="device.id">
-                  {{ device.name }}
-                </option>
-              </select>
+            <div v-for="direction in directions" :key="direction.id" class="setting-row route-row">
+              <div class="setting-group half">
+                <label class="setting-label" :for="direction.id + '-device'">{{ t(direction.deviceLabel) }}</label>
+                <select :id="direction.id + '-device'" class="device-select" :value="deviceIds[direction.id]"
+                  :disabled="applying || devices[direction.id].length === 0" @change="selectDevice(direction.id, $event)">
+                  <option disabled value="">{{ t('SELECT AUDIO INTERFACE') }}</option>
+                  <optgroup v-for="backend in backendsFor(direction.id)" :key="backend" :label="backend">
+                    <option v-for="device in devices[direction.id].filter(item => item.backend === backend)"
+                      :key="device.id" :value="device.id" :disabled="!device.deviceId || device.available === false">
+                      {{ device.name }}{{ device.available === false ? ' · ' + t('DRIVER TEMPORARILY UNAVAILABLE') : '' }}
+                    </option>
+                  </optgroup>
+                </select>
+              </div>
+              <div class="setting-group channel-group">
+                <label class="setting-label" :for="direction.id + '-channel'">{{ t(direction.channelLabel) }}</label>
+                <select :id="direction.id + '-channel'" v-model="channelIds[direction.id]" class="device-select"
+                  :disabled="applying || !channelOptions[direction.id].length" @change="draftEdited = true">
+                  <option disabled value="">{{ t('SELECT CHANNEL') }}</option>
+                  <option v-for="channel in channelOptions[direction.id]" :key="channel.id" :value="channel.id">
+                    {{ channel.label }}
+                  </option>
+                </select>
+              </div>
             </div>
-
-            <div class="setting-group">
-              <label class="setting-label" for="output-device">{{ t('OUTPUT DEVICE') }}</label>
-              <select id="output-device" v-model="selectedOutput" @change="handleOutputChange" class="device-select" :disabled="!bridgeAvailable">
-                <option v-for="device in outputDevices" :key="device.id" :value="device.id">
-                  {{ device.name }}
-                </option>
-              </select>
-            </div>
+            <button type="button" class="device-select refresh-devices" :disabled="loading || applying"
+              @click="loadDevices(true)">{{ t('REFRESH DEVICES') }}</button>
+            <small v-if="cachedDevices" class="setting-help">{{ t('Showing the last detected devices. You can prepare a route while audio reconnects.') }}</small>
+            <small v-if="routeError" class="native-status-error" role="alert">{{ t(routeError) }}</small>
 
             <div class="setting-row">
               <div class="setting-group half">
                 <label class="setting-label" for="sample-rate">{{ t('SAMPLE RATE') }}</label>
-                <select id="sample-rate" v-model.number="selectedSampleRate" @change="handleSampleRateChange" class="device-select" :disabled="!bridgeAvailable">
+                <select id="sample-rate" v-model.number="selectedSampleRate" class="device-select" :disabled="applying || !sampleRates.length" @change="draftEdited = true">
                   <option v-for="sampleRate in sampleRates" :key="sampleRate" :value="sampleRate">
                     {{ sampleRate }} Hz
                   </option>
                 </select>
-                <small v-if="selectedBackend !== 'BROWSER'" class="setting-help">{{ t('Changing Native sample rate requires all five tracks to be empty. Export or back up loops, clear every track, then change the rate.') }}</small>
+                <small class="setting-help">{{ t('Changing Native sample rate requires all five tracks to be empty. Export or back up loops, clear every track, then change the rate.') }}</small>
               </div>
 
               <div class="setting-group half">
                 <label class="setting-label" for="buffer-frames">{{ t('BUFFER') }}</label>
-                <span v-if="selectedBackend === 'BROWSER'" class="device-select" aria-live="polite">
-                  {{ selectedBufferFrames > 0 ? t('{count} actual frames', { count: selectedBufferFrames }) : 'Waiting for render quantum' }}
-                </span>
-                <select v-else id="buffer-frames" v-model.number="selectedBufferFrames" @change="handleBufferChange" class="device-select" :disabled="!bridgeAvailable">
+                <select id="buffer-frames" v-model.number="selectedBufferFrames" class="device-select" :disabled="applying" @change="draftEdited = true">
                   <option v-for="buffer in bufferOptions" :key="buffer" :value="buffer">
-                    {{ t('{count} frames', { count: buffer }) }}
+                    {{ buffer === 0 ? t('DRIVER DEFAULT') : t('{count} frames', { count: buffer }) }}
                   </option>
                 </select>
               </div>
             </div>
 
-            <div v-if="selectedBackend !== 'BROWSER'" class="setting-group">
+            <div class="setting-group">
               <label class="setting-label" for="loop-storage-budget">{{ t('NATIVE LOOP MEMORY BUDGET') }}</label>
-              <select id="loop-storage-budget" v-model.number="selectedLoopStorageBudget" @change="handleLoopStorageBudgetChange" class="device-select" :disabled="!bridgeAvailable">
-                <option v-for="budget in loopStorageBudgets" :key="budget.bytes" :value="budget.bytes">{{ budget.label }}</option>
+              <select id="loop-storage-budget" v-model.number="selectedLoopStorageBudget" class="device-select" :disabled="applying" @change="draftEdited = true">
+                <option v-for="budget in loopStorageBudgets" :key="budget.bytes" :value="budget.bytes">{{ t('{size} (up to {rate} kHz / {seconds} s)', budget.caption) }}</option>
               </select>
               <small class="setting-help">{{ t('The default 768 MiB covers 300 seconds per track at 48 kHz. Choose 1.5 GiB for 96 kHz or 2.5 GiB for 192 kHz. The Native engine must allocate and touch this loop memory; available system RAM can still limit startup.') }}</small>
+            </div>
+
+            <div class="setting-group">
+              <button type="button" class="device-select" data-testid="apply-native-device-settings"
+                :disabled="!canApply" @click="applyDeviceSettings">
+                {{ t('APPLY NATIVE AUDIO SETTINGS') }}
+              </button>
+              <small v-if="!confirmedHost" class="setting-help">{{ t('Reconnect Native audio to apply this route.') }}</small>
+              <small v-if="configurationError" class="native-status-error" role="alert" :title="t(configurationError)">{{ t(configurationError) }}</small>
             </div>
 
             <div class="setting-group monitoring-group">
@@ -73,7 +85,7 @@
                   v-model="monitoringEnabled"
                   @change="handleMonitoringChange"
                   class="monitoring-checkbox"
-                  :disabled="!bridgeAvailable"
+                  :disabled="!confirmedHost || applying || !engineRunning"
                 >
                 <span class="checkbox-custom"></span>
                 <span>{{ t('SOFTWARE MONITORING') }}</span>
@@ -90,7 +102,7 @@
             <div class="setting-group">
               <div class="native-status" :class="{ offline: !bridgeAvailable }">
                 <span>{{ bridgeAvailable ? t('Native bridge connected') : t('Native bridge unavailable') }}</span>
-                <span v-if="lastError" class="native-status-error">{{ t(lastError) }}</span>
+                <span v-if="lastError" class="native-status-error" :title="t(lastError)">{{ t(lastError) }}</span>
               </div>
             </div>
           </div>
@@ -110,149 +122,166 @@
   </Teleport>
 </template>
 
+
 <script setup lang="ts">
-import { ref, onMounted, onUnmounted, watch } from 'vue';
-import { AudioEngine, type AudioBackend, type AudioDeviceInfo } from '../audio/AudioEngine';
-import HardwareButton from './ui/HardwareButton.vue';
+import { computed, onMounted, onUnmounted, reactive, ref, watch } from 'vue';
+import { AudioEngine } from '../audio/AudioEngine';
+import type { NativeAudioInterface, NativeAudioRouteCatalog, NativeStatus } from '../audio/NativeBridgeClient';
+import { readNativeRouteCatalog, saveNativeRouteCatalog } from '../audio/nativeRouteCatalogCache';
 import { useUiLanguage } from '../composables/useUiLanguage';
+import HardwareButton from './ui/HardwareButton.vue';
+
+type Direction = 'input' | 'output';
+const directions = [
+  { id: 'input', deviceLabel: 'INPUT INTERFACE', channelLabel: 'INPUT CHANNELS' },
+  { id: 'output', deviceLabel: 'OUTPUT INTERFACE', channelLabel: 'OUTPUT CHANNELS' },
+] as const;
 
 const { t } = useUiLanguage();
-
-const props = defineProps<{
-  modelValue: boolean
-}>();
-
-const emit = defineEmits<{
-  (e: 'update:modelValue', value: boolean): void
-}>();
-
+const props = defineProps<{ modelValue: boolean }>();
+const emit = defineEmits<{ 'update:modelValue': [value: boolean] }>();
 const engine = AudioEngine.getInstance();
 
-const isOpen = ref(props.modelValue);
-const backends = ref<AudioBackend[]>([]);
-const inputDevices = ref<AudioDeviceInfo[]>([]);
-const outputDevices = ref<AudioDeviceInfo[]>([]);
-const sampleRates = ref<number[]>([]);
-const bufferOptions = ref<number[]>([]);
-const selectedBackend = ref<AudioBackend>('WASAPI');
-const selectedInput = ref('');
-const selectedOutput = ref('');
+const isOpen = computed(() => props.modelValue);
+const cachedCatalog = readNativeRouteCatalog();
+const devices = reactive<Record<Direction, NativeAudioInterface[]>>({ input: cachedCatalog?.inputs ?? [], output: cachedCatalog?.outputs ?? [] });
+const cachedDevices = ref(Boolean(cachedCatalog));
+const draftEdited = ref(false);
+const deviceIds = reactive({ input: '', output: '' });
+const channelIds = reactive({ input: '', output: '' });
+const selected = computed(() => ({
+  input: devices.input.find(item => item.id === deviceIds.input),
+  output: devices.output.find(item => item.id === deviceIds.output),
+}));
+const backendsFor = (direction: Direction) => [...new Set(devices[direction].map(item => item.backend))];
+const selectDevice = (direction: Direction, event: Event) => {
+  draftEdited.value = true;
+  deviceIds[direction] = (event.target as HTMLSelectElement).value;
+  channelIds[direction] = '';
+  configurationError.value = '';
+};
+
+function ports(endpoint?: NativeAudioInterface) {
+  if (!endpoint?.deviceId || endpoint.available === false) return [];
+  const items: Array<{ id: string; first: number; count: number; label: string }> = [];
+  const label = (first: number, stereo: boolean) => {
+    const left = endpoint.channelNames?.[first - 1];
+    const right = endpoint.channelNames?.[first];
+    const name = left && stereo && right && right !== left && right !== left + '(R)' ? left + ' / ' + right : left;
+    const numbers = stereo ? first + '/' + (first + 1) : String(first);
+    return (name ? name + ' · ' : '') + numbers + (stereo ? ' (' + t('STEREO') + ')' : '');
+  };
+  for (let first = 1; first <= endpoint.channels; first += 1) {
+    if (first % 2 !== 0 && first < endpoint.channels) {
+      items.push({ id: first + ':2', first, count: 2, label: label(first, true) });
+    }
+    items.push({ id: first + ':1', first, count: 1, label: label(first, false) });
+  }
+  return items;
+}
+
+const channelOptions = computed(() => ({ input: ports(selected.value.input), output: ports(selected.value.output) }));
+const sampleRates = computed(() => selected.value.input?.sampleRates?.filter(
+  rate => selected.value.output?.sampleRates?.includes(rate)) ?? []);
 const selectedSampleRate = ref(48000);
+const bufferOptions = computed(() => {
+  const asio = selected.value.input?.backend === 'ASIO' || selected.value.output?.backend === 'ASIO';
+  const options = asio ? [0, 64, 128, 256, 512, 1024] : [64, 128, 256, 512, 1024];
+  return [...new Set([...options, ...(selectedBufferFrames.value > 0 ? [selectedBufferFrames.value] : [])])].sort((a, b) => a - b);
+});
 const selectedBufferFrames = ref(128);
 const loopStorageBudgets = [
-  { bytes: 768 * 1024 * 1024, label: '768 MiB (up to 48 kHz / 300 s)' },
-  { bytes: 1536 * 1024 * 1024, label: '1.5 GiB (up to 96 kHz / 300 s)' },
-  { bytes: 2560 * 1024 * 1024, label: '2.5 GiB (up to 192 kHz / 300 s)' },
+  { bytes: 768 * 1024 * 1024, caption: { size: '768 MiB', rate: 48, seconds: 300 } },
+  { bytes: 1536 * 1024 * 1024, caption: { size: '1.5 GiB', rate: 96, seconds: 300 } },
+  { bytes: 2560 * 1024 * 1024, caption: { size: '2.5 GiB', rate: 192, seconds: 300 } },
 ];
-const selectedLoopStorageBudget = ref(768 * 1024 * 1024);
-const monitoringEnabled = ref(false);
+const selectedLoopStorageBudget = ref(engine.nativeLooperStorageBudgetBytes);
 const bridgeAvailable = ref(engine.isBridgeAvailable());
+const engineRunning = ref(engine.getUiStatus().engineRunning);
 const lastError = ref(engine.getUiStatus().lastError);
-let unsubscribeMonitoring: (() => void) | null = null;
-let unsubscribeStatus: (() => void) | null = null;
-
-watch(() => props.modelValue, (newVal) => {
-  isOpen.value = newVal;
-  if (newVal) {
-    void loadDevices();
+const loading = ref(false);
+const applying = ref(false);
+const configurationError = ref('');
+const routeReadbackReady = ref(false);
+const confirmedHost = computed(() => bridgeAvailable.value && routeReadbackReady.value && !cachedDevices.value);
+const routeError = computed(() => {
+  const { input, output } = selected.value;
+  if (input?.backend === 'ASIO' && output?.backend === 'ASIO' && input.id !== output.id) {
+    return 'ASIO input and output must use the same driver.';
   }
+  if (input && output && !sampleRates.value.length) return 'No common sample rate for the selected interfaces.';
+  return '';
+});
+const selectedChannels = computed(() => ({
+  input: channelOptions.value.input.find(item => item.id === channelIds.input),
+  output: channelOptions.value.output.find(item => item.id === channelIds.output),
+}));
+const canApply = computed(() => confirmedHost.value && !applying.value && !loading.value && !routeError.value &&
+  !!selectedChannels.value.input && !!selectedChannels.value.output &&
+  sampleRates.value.includes(selectedSampleRate.value) && bufferOptions.value.includes(selectedBufferFrames.value));
+
+watch(sampleRates, rates => {
+  if (rates.length && !rates.includes(selectedSampleRate.value)) selectedSampleRate.value = rates[0]!;
+});
+watch(bufferOptions, options => {
+  if (!options.includes(selectedBufferFrames.value)) selectedBufferFrames.value = 128;
 });
 
-onMounted(async () => {
-  unsubscribeMonitoring = engine.onMonitoringChange((enabled) => {
-    monitoringEnabled.value = enabled;
-  });
-  unsubscribeStatus = engine.onStatusChange((status) => {
-    bridgeAvailable.value = status.bridgeAvailable;
-    lastError.value = status.lastError;
-  });
+function adoptConfirmedRoute(status: NativeStatus) {
+  monitoringEnabled.value = status.monitoringEnabled;
+  const input = devices.input.find(item => item.deviceId === status.inputDeviceId && item.name === status.inputDeviceName);
+  const output = devices.output.find(item => item.deviceId === status.outputDeviceId && item.name === status.outputDeviceName);
+  deviceIds.input = input?.id ?? '';
+  deviceIds.output = output?.id ?? '';
+  channelIds.input = input && status.inputChannelCount ? status.inputChannel + ':' + status.inputChannelCount : '';
+  channelIds.output = output && status.outputChannelCount ? status.outputChannel + ':' + status.outputChannelCount : '';
+  selectedSampleRate.value = status.sampleRate || 48000;
+  selectedBufferFrames.value = status.inputDeviceId ? status.requestedBufferFrames ?? (status.bufferFrames || 128) : 128;
+  selectedLoopStorageBudget.value = status.nativeLooperStorageBudgetBytes || engine.nativeLooperStorageBudgetBytes;
+}
 
-  if (isOpen.value) {
-    await loadDevices();
-  }
-});
-
-onUnmounted(() => {
-  unsubscribeMonitoring?.();
-  unsubscribeStatus?.();
-});
-
-const loadDevices = async () => {
+async function loadDevices(preserveDraft = false) {
+  if (loading.value || applying.value) return;
+  loading.value = true;
+  configurationError.value = '';
+  routeReadbackReady.value = false;
+  const installCatalog = (catalog: NativeAudioRouteCatalog) => {
+    const previous = { input: selected.value.input, output: selected.value.output };
+    devices.input = catalog.inputs;
+    devices.output = catalog.outputs;
+    cachedDevices.value = false;
+    saveNativeRouteCatalog(catalog);
+    for (const { id } of directions) {
+      const prior = previous[id];
+      if (prior && !devices[id].some(item => item.id === prior.id && item.name === prior.name && item.deviceId && item.available !== false)) {
+        deviceIds[id] = '';
+        channelIds[id] = '';
+      }
+    }
+  };
   try {
-    const selection = await engine.getDevices();
-    backends.value = selection.backends;
-    selectedBackend.value = selection.selectedBackend;
-    inputDevices.value = selection.inputs;
-    outputDevices.value = selection.outputs;
-    sampleRates.value = selection.sampleRates;
-    bufferOptions.value = selection.bufferOptions;
-    selectedInput.value = engine.selectedInputDeviceId || selection.inputs[0]?.id || '';
-    selectedOutput.value = engine.selectedOutputDeviceId || selection.outputs[0]?.id || '';
-    selectedSampleRate.value = engine.selectedSampleRate;
-    selectedBufferFrames.value = engine.selectedBufferFrames;
-    selectedLoopStorageBudget.value = engine.nativeLooperStorageBudgetBytes;
-    monitoringEnabled.value = engine.monitoringEnabled;
-  } catch (error) {
-    console.error('Failed to load native devices:', error);
+    const [catalog, status] = await Promise.allSettled([
+      engine.getNativeAudioRoutes().then(installCatalog), engine.getNativeAudioRouteStatus(),
+    ]);
+    if (catalog.status === 'rejected') cachedDevices.value = Boolean(devices.input.length || devices.output.length);
+    if (status.status === 'fulfilled') {
+      bridgeAvailable.value = true;
+      routeReadbackReady.value = true;
+      engineRunning.value = status.value.engineRunning;
+      lastError.value = status.value.lastError || '';
+      if (catalog.status === 'fulfilled' && (!preserveDraft || (!deviceIds.input && !deviceIds.output)) && !draftEdited.value) {
+        adoptConfirmedRoute(status.value);
+      }
+    }
+    const failure = status.status === 'rejected' ? status : catalog.status === 'rejected' ? catalog : null;
+    if (failure) configurationError.value = failure.reason instanceof Error ? failure.reason.message : String(failure.reason);
+  } finally {
+    loading.value = false;
   }
-};
+}
 
-const handleBackendChange = async () => {
-  try {
-    await engine.setBackend(selectedBackend.value);
-    await loadDevices();
-  } catch (error) {
-    alert(`Failed to change backend: ${error}`);
-  }
-};
-
-const handleInputChange = async () => {
-  try {
-    await engine.setInputDevice(selectedInput.value);
-    await loadDevices();
-  } catch (error) {
-    alert(`Failed to change input device: ${error}`);
-  }
-};
-
-const handleOutputChange = async () => {
-  try {
-    await engine.setOutputDevice(selectedOutput.value);
-    await loadDevices();
-  } catch (error) {
-    alert(`Failed to change output device: ${error}`);
-  }
-};
-
-const handleSampleRateChange = async () => {
-  try {
-    await engine.setSampleRate(selectedSampleRate.value);
-    await loadDevices();
-  } catch (error) {
-    selectedSampleRate.value = engine.selectedSampleRate;
-    alert(`Failed to change sample rate: ${error}`);
-  }
-};
-
-const handleLoopStorageBudgetChange = async () => {
-  try {
-    await engine.setNativeLooperStorageBudget(selectedLoopStorageBudget.value);
-    await loadDevices();
-  } catch (error) {
-    selectedLoopStorageBudget.value = engine.nativeLooperStorageBudgetBytes;
-    alert(`Failed to change loop memory budget: ${error}`);
-  }
-};
-
-const handleBufferChange = async () => {
-  try {
-    await engine.setBufferFrames(selectedBufferFrames.value);
-    await loadDevices();
-  } catch (error) {
-    alert(`Failed to change buffer size: ${error}`);
-  }
-};
-
+const monitoringEnabled = ref(engine.monitoringEnabled);
+let unsubscribeMonitoring: (() => void) | undefined;
 const handleMonitoringChange = async () => {
   if (monitoringEnabled.value) {
     const confirmed = confirm(
@@ -276,17 +305,58 @@ const handleMonitoringChange = async () => {
   }
 };
 
-const close = () => {
-  isOpen.value = false;
-  emit('update:modelValue', false);
-};
+let unsubscribeStatus: (() => void) | undefined;
+watch(isOpen, open => { if (open) void loadDevices(); });
+onMounted(() => {
+  unsubscribeMonitoring = engine.onMonitoringChange(enabled => { monitoringEnabled.value = enabled; });
+  unsubscribeStatus = engine.onStatusChange(status => {
+    const reconnected = !bridgeAvailable.value && status.bridgeAvailable;
+    bridgeAvailable.value = status.bridgeAvailable;
+    engineRunning.value = status.engineRunning;
+    lastError.value = status.lastError;
+    if (reconnected && isOpen.value) void loadDevices(true);
+  });
+  if (isOpen.value) void loadDevices();
+});
+onUnmounted(() => { unsubscribeStatus?.(); unsubscribeMonitoring?.(); });
 
-const handleOverlayClick = () => {
-  close();
-};
+async function applyDeviceSettings() {
+  const { input, output } = selected.value;
+  const { input: inputChannel, output: outputChannel } = selectedChannels.value;
+  if (!canApply.value || !input?.deviceId || !output?.deviceId || !inputChannel || !outputChannel) return;
+  configurationError.value = '';
+  applying.value = true;
+  try {
+    const status = await engine.configureNativeDeviceStream({
+      backend: input.backend, outputBackend: output.backend,
+      inputDeviceId: input.deviceId, inputDeviceName: input.name,
+      inputChannel: inputChannel.first, inputChannelCount: inputChannel.count,
+      outputDeviceId: output.deviceId, outputDeviceName: output.name,
+      outputChannel: outputChannel.first, outputChannelCount: outputChannel.count,
+      sampleRate: selectedSampleRate.value, bufferFrames: selectedBufferFrames.value,
+      nativeLooperStorageBudgetBytes: selectedLoopStorageBudget.value,
+    });
+    adoptConfirmedRoute(status);
+    draftEdited.value = false;
+  } catch (error) {
+    configurationError.value = error instanceof Error ? error.message : String(error);
+  } finally {
+    applying.value = false;
+  }
+}
+
+const close = () => emit('update:modelValue', false);
+const handleOverlayClick = close;
 </script>
 
 <style scoped>
+.route-row { align-items: flex-end; }
+.route-row > .setting-group { min-width: 0; }
+.channel-group { flex: 0 1 38%; }
+.refresh-devices { align-self: flex-start; }
+@media (max-width: 560px) {
+  .route-row { flex-direction: column; align-items: stretch; }
+}
 .modal-overlay {
   position: fixed;
   inset: 0;
@@ -341,6 +411,7 @@ const handleOverlayClick = () => {
 }
 
 .modal-content {
+  overflow-y: auto;
   padding: 24px;
   display: flex;
   flex-direction: column;
@@ -384,6 +455,32 @@ const handleOverlayClick = () => {
   line-height: 1.45;
 }
 
+.native-status {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 12px;
+  border-radius: 8px;
+  background: rgba(0, 255, 102, 0.08);
+  border: 1px solid rgba(0, 255, 102, 0.14);
+  font-size: 14px;
+}
+
+.native-status.offline {
+  background: rgba(255, 0, 51, 0.08);
+  border-color: rgba(255, 0, 51, 0.18);
+}
+
+.native-status-error {
+  color: #ff8b8b;
+}
+
+.modal-footer {
+  padding: 18px 24px;
+  display: flex;
+  justify-content: flex-end;
+  border-top: 2px solid #0d0d0d;
+}
 .monitoring-group {
   padding: 16px;
   border: 1px solid rgba(255, 255, 255, 0.08);
@@ -436,30 +533,4 @@ const handleOverlayClick = () => {
   font-size: 14px;
 }
 
-.native-status {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-  padding: 12px;
-  border-radius: 8px;
-  background: rgba(0, 255, 102, 0.08);
-  border: 1px solid rgba(0, 255, 102, 0.14);
-  font-size: 14px;
-}
-
-.native-status.offline {
-  background: rgba(255, 0, 51, 0.08);
-  border-color: rgba(255, 0, 51, 0.18);
-}
-
-.native-status-error {
-  color: #ff8b8b;
-}
-
-.modal-footer {
-  padding: 18px 24px;
-  display: flex;
-  justify-content: flex-end;
-  border-top: 2px solid #0d0d0d;
-}
 </style>

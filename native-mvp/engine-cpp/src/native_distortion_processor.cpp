@@ -11,6 +11,9 @@ constexpr double kPi = 3.141592653589793238462643383279502884;
 constexpr double kTwoPi = 2.0 * kPi;
 constexpr double kCutoffCyclesPerOversample = 0.118;
 constexpr float kMaxFiniteInput = 16.0f;
+constexpr float kFuzzBias = 0.12f;
+constexpr float kFuzzSharpness = 2.2f;
+const float kFuzzOffset = std::tanh(kFuzzSharpness * kFuzzBias);
 
 [[nodiscard]] float finiteBoundedInput(float value) noexcept {
     return std::isfinite(value) ? std::clamp(value, -kMaxFiniteInput, kMaxFiniteInput) : 0.0f;
@@ -37,6 +40,14 @@ constexpr float kMaxFiniteInput = 16.0f;
     }
 }
 
+[[nodiscard]] float legacyShape(float x, float makeupGain, unsigned int mode) noexcept {
+    switch (mode) {
+    case 1U: return std::clamp(x, -1.0f, 1.0f);
+    case 2U: return std::tanh(kFuzzSharpness * (x + kFuzzBias)) - kFuzzOffset;
+    default: return std::tanh(x) * makeupGain;
+    }
+}
+
 } // namespace
 
 bool NativeDistortionProcessor::prepare(unsigned int sampleRate) noexcept {
@@ -56,7 +67,9 @@ bool NativeDistortionProcessor::setConfig(
         config.mixPercent < 0.0f || config.mixPercent > 100.0f ||
         config.type > 5U || !std::isfinite(config.tone) || config.tone < -50.0f || config.tone > 50.0f ||
         !std::isfinite(config.directLevel) || config.directLevel < 0.0f || config.directLevel > 1.0f ||
-        !std::isfinite(config.effectLevel) || config.effectLevel < 0.0f || config.effectLevel > 1.0f) {
+        !std::isfinite(config.effectLevel) || config.effectLevel < 0.0f || config.effectLevel > 1.0f ||
+        config.legacyMode > 2U || !std::isfinite(config.outputGainDb) ||
+        config.outputGainDb < -24.0f || config.outputGainDb > 12.0f) {
         return false;
     }
 
@@ -65,6 +78,8 @@ bool NativeDistortionProcessor::setConfig(
     tone_.setTarget(config.tone, rampFrames);
     directLevel_.setTarget(config.directLevel, rampFrames);
     effectLevel_.setTarget(config.effectLevel, rampFrames);
+    legacyMode_.setTarget(static_cast<float>(config.legacyMode), rampFrames);
+    outputGain_.setTarget(gainForDriveDb(config.outputGainDb), rampFrames);
     const float driveGain = gainForDriveDb(config.driveDb);
     driveGain_.setTarget(driveGain, rampFrames);
     makeupGain_.setTarget(makeupForDrive(driveGain), rampFrames);
@@ -78,6 +93,8 @@ void NativeDistortionProcessor::reset() noexcept {
     tone_.reset(config_.tone);
     directLevel_.reset(config_.directLevel);
     effectLevel_.reset(config_.effectLevel);
+    legacyMode_.reset(static_cast<float>(config_.legacyMode));
+    outputGain_.reset(gainForDriveDb(config_.outputGainDb));
     processedFrames_ = 0U;
     for (auto& filter : toneFilters_) filter.reset();
     for (auto& state : channels_) {
@@ -111,6 +128,8 @@ float NativeDistortionProcessor::processInPlace(
         const float tone = tone_.next();
         const float direct = directLevel_.next();
         const float effect = effectLevel_.next();
+        const float legacyMode = legacyMode_.next();
+        const float outputGain = outputGain_.next();
         if (config_.officialControls && processedFrames_ % 16U == 0U) {
             for (auto& filter : toneFilters_) {
                 (void)filter.setParameters(dsp::BiquadType::HighShelf, sampleRate_,
@@ -120,7 +139,7 @@ float NativeDistortionProcessor::processInPlace(
         ++processedFrames_;
         const float leftInput = finiteBoundedInput(interleaved[offset]);
         float delayedDryLeft = 0.0f;
-        float wetLeft = processSample(0U, leftInput, driveGain, makeupGain, type, delayedDryLeft);
+        float wetLeft = processSample(0U, leftInput, driveGain, makeupGain, type, legacyMode, delayedDryLeft) * outputGain;
         if (config_.officialControls) wetLeft = toneFilters_[0].process(wetLeft);
         float outputLeft = wetMix <= 0.0f ? delayedDryLeft :
             (wetMix >= 1.0f ? wetLeft : delayedDryLeft * (1.0f - wetMix) + wetLeft * wetMix);
@@ -132,7 +151,7 @@ float NativeDistortionProcessor::processInPlace(
         if (channels >= 2U) {
             const float rightInput = finiteBoundedInput(interleaved[offset + 1U]);
             float delayedDryRight = 0.0f;
-            float wetRight = processSample(1U, rightInput, driveGain, makeupGain, type, delayedDryRight);
+            float wetRight = processSample(1U, rightInput, driveGain, makeupGain, type, legacyMode, delayedDryRight) * outputGain;
             if (config_.officialControls) wetRight = toneFilters_[1].process(wetRight);
             float outputRight = wetMix <= 0.0f ? delayedDryRight :
                 (wetMix >= 1.0f ? wetRight : delayedDryRight * (1.0f - wetMix) + wetRight * wetMix);
@@ -144,7 +163,7 @@ float NativeDistortionProcessor::processInPlace(
             // Keep the unused right-channel history settled if the caller later
             // changes from mono to stereo without resetting the processor.
             float ignoredDry = 0.0f;
-            (void)processSample(1U, 0.0f, driveGain, makeupGain, type, ignoredDry);
+            (void)processSample(1U, 0.0f, driveGain, makeupGain, type, legacyMode, ignoredDry);
         }
     }
     return peak;
@@ -156,6 +175,7 @@ float NativeDistortionProcessor::processSample(
     float driveGain,
     float makeupGain,
     float type,
+    float legacyMode,
     float& delayedDry
 ) noexcept {
     auto& state = channels_[channel];
@@ -171,13 +191,18 @@ float NativeDistortionProcessor::processSample(
     for (unsigned int phase = 0U; phase < kOversampling; ++phase) {
         const float oversampled = interpolate(channel, phase);
         const float preShaped = std::clamp(oversampled * driveGain, -64.0f, 64.0f);
-        float shaped = std::tanh(preShaped) * makeupGain;
+        float shaped;
         if (config_.officialControls) {
             const auto lower = static_cast<unsigned int>(std::clamp(type, 0.0f, 5.0f));
             const auto upper = std::min(lower + 1U, 5U);
             const float blend = type - static_cast<float>(lower);
             const float a = officialShape(preShaped, lower);
             shaped = a + (officialShape(preShaped, upper) - a) * blend;
+        } else {
+            const auto lower = static_cast<unsigned int>(legacyMode);
+            shaped = legacyShape(preShaped, makeupGain, lower);
+            const float blend = legacyMode - static_cast<float>(lower);
+            if (blend > 0.0f) shaped += (legacyShape(preShaped, makeupGain, lower + 1U) - shaped) * blend;
         }
         const float reconstructed = reconstruct(
             channel,

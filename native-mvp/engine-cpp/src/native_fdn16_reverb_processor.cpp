@@ -98,11 +98,19 @@ bool NativeFdn16ReverbProcessor::setConfig(
     const NativeFdn16ReverbConfig& config,
     std::uint64_t rampFrames
 ) noexcept {
+#if defined(__EMSCRIPTEN__)
+    // Browser's legacy damping knob spans 200 Hz to 0.499 × sample rate.
+    constexpr float minimumDampingHz = 200.0f;
+    constexpr float maximumDampingHz = 95808.0f;
+#else
+    constexpr float minimumDampingHz = 500.0f;
+    constexpr float maximumDampingHz = 20000.0f;
+#endif
     if (!std::isfinite(config.wetMix) || !std::isfinite(config.rt60Seconds) ||
         !std::isfinite(config.density) || config.density < 0.0f || config.density > 1.0f ||
         !std::isfinite(config.dampingCutoffHz) || config.wetMix < 0.0f || config.wetMix > 1.0f ||
         config.rt60Seconds < 0.1f || config.rt60Seconds > 20.0f ||
-        config.dampingCutoffHz < 500.0f || config.dampingCutoffHz > 20000.0f) {
+        config.dampingCutoffHz < minimumDampingHz || config.dampingCutoffHz > maximumDampingHz) {
         return false;
     }
 

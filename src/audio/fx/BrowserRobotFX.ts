@@ -3,6 +3,7 @@ import { createLiveInputTransposeNode, type LiveInputTransposeNode } from '../pi
 import { getLiveMonoPitchLatencySamples } from '../pitch/liveMono';
 import type { BrowserRobotModeReason, BrowserRobotProcessingMode } from './dsp/BrowserRobotDsp';
 import type { FXBase } from './FXBase';
+import { createCppPitchFxWorklet, loadCppFxWorklet, usesBrowserWasmEngine, type CppPitchFxWorklet } from '../wasm/cppFxWorklet';
 
 type FailureHandler = (error: Error) => void;
 type FailureKind = 'parameter' | 'runtime' | null;
@@ -26,6 +27,7 @@ interface RobotModeMessage {
   reason?: unknown;
   trackerLatencyFrames?: unknown;
   psolaLatencySamples?: unknown;
+  signalsmithLatencySamples?: unknown;
 }
 
 const MAX_LIVE_LATENCY_SECONDS = 0.1;
@@ -59,6 +61,8 @@ export class BrowserRobotFX implements FXBase {
   private readonly psolaGain: GainNode;
   private readonly psolaLatencySamplesValue: number;
   private analyzerNode: AudioWorkletNode | null = null;
+  private cppWorklet: CppPitchFxWorklet | null = null;
+  private cppSpectralLatencySamples = 0;
   private pitchNode: LiveInputTransposeNode | null = null;
   private processingModeValue: BrowserRobotProcessingMode = 'signalsmith';
   private modeReasonValue: BrowserRobotModeReason = 'unvoiced';
@@ -78,8 +82,10 @@ export class BrowserRobotFX implements FXBase {
   private officialInitialized = false;
   public error = '';
 
-  /** The private A–D chain acknowledges ROBOT only after both host processors exist. */
-  get processorReady(): boolean { return this.analyzerNode !== null && this.pitchNode !== null && !this.disposed && !this.error; }
+  /** The private A–D chain acknowledges ROBOT after the selected processor is ready. */
+  get processorReady(): boolean {
+    return this.analyzerNode !== null && (this.cppWorklet !== null || this.pitchNode !== null) && !this.disposed && !this.error;
+  }
 
   constructor(context: AudioContext, ensureModule: () => Promise<void>, onFailure?: FailureHandler) {
     this.context = context;
@@ -112,7 +118,7 @@ export class BrowserRobotFX implements FXBase {
   get latencySeconds(): number { return this.alignmentLatencySamplesValue / this.context.sampleRate; }
   get latencySamples(): number { return this.alignmentLatencySamplesValue; }
   get psolaLatencySamples(): number { return this.psolaLatencySamplesValue; }
-  get signalsmithLatencySamples(): number { return this.pitchNode?.latencySamples ?? 0; }
+  get signalsmithLatencySamples(): number { return this.pitchNode?.latencySamples ?? this.cppSpectralLatencySamples; }
   /** Tracker window/hop acquisition estimate, separate from shifter latency. */
   get trackerAcquisitionLatencyFrames(): number { return this.trackerLatencyFramesValue; }
   get processingMode(): BrowserRobotProcessingMode { return this.processingModeValue; }
@@ -146,7 +152,7 @@ export class BrowserRobotFX implements FXBase {
       this.initializeOfficialParameters(key);
       this.officialParameters[key] = value;
       this.parameters.robotNote = value;
-      this.analyzerNode?.port.postMessage({ type: 'configure', parameters: { robotNote: value } });
+      this.configureProcessor({ robotNote: value }, { official_note: value });
       this.clearParameterFailure(key);
       this.applyRouting();
       return;
@@ -159,7 +165,8 @@ export class BrowserRobotFX implements FXBase {
       this.initializeOfficialParameters(key);
       this.officialParameters[key] = value;
       this.parameters.robotFormantSemitones = officialFormantSemitones(value);
-      this.analyzerNode?.port.postMessage({ type: 'configure', parameters: { robotFormantSemitones: this.parameters.robotFormantSemitones } });
+      this.configureProcessor({ robotFormantSemitones: this.parameters.robotFormantSemitones },
+        { formant_semitones: this.parameters.robotFormantSemitones });
       this.clearParameterFailure(key);
       this.applyRouting();
       return;
@@ -171,20 +178,19 @@ export class BrowserRobotFX implements FXBase {
         return;
       }
       this.mix = value / 100;
+      this.configureProcessor(null, { mix_percent: value });
       this.clearParameterFailure(key);
       this.applyRouting();
       return;
     }
 
     let parameterKey: 'robotPitch' | 'robotFormantSemitones';
-    let bounded = value;
     if (key === 'pitch' || key === 'pitch_semitones' || key === 'robot.pitch' || key === 'robotPitch') {
       if (value < -24 || value > 24) {
         this.failClosed('ROBOT pitch must be between -24 and +24 semitones.', key);
         return;
       }
       this.parameters.robotNote = -1;
-      this.analyzerNode?.port.postMessage({ type: 'configure', parameters: { robotNote: -1 } });
       parameterKey = 'robotPitch';
     } else if (key === 'formant' || key === 'formant_semitones' || key === 'robot.formant' || key === 'robotFormantSemitones') {
       if (value < -12 || value > 12) {
@@ -197,8 +203,13 @@ export class BrowserRobotFX implements FXBase {
       return;
     }
 
-    this.parameters[parameterKey] = bounded;
-    this.analyzerNode?.port.postMessage({ type: 'configure', parameters: { [parameterKey]: bounded } });
+    this.parameters[parameterKey] = value;
+    if (parameterKey === 'robotPitch') {
+      if (!this.cppWorklet) this.configureProcessor({ robotNote: -1 }, {});
+      this.configureProcessor({ robotPitch: value }, { pitch_semitones: value });
+    } else {
+      this.configureProcessor({ robotFormantSemitones: value }, { formant_semitones: value });
+    }
     this.clearParameterFailure(key);
     this.applyRouting();
   }
@@ -211,6 +222,12 @@ export class BrowserRobotFX implements FXBase {
     }
   }
 
+  private configureProcessor(legacy: Record<string, number> | null, integrated: Record<string, number>): void {
+    const node = this.cppWorklet?.node ?? this.analyzerNode;
+    const parameters = this.cppWorklet ? integrated : legacy;
+    if (parameters) node?.port.postMessage({ type: 'configure', parameters });
+  }
+
   setBypass(bypass: boolean): void {
     if (this.disposed) return;
     const reactivating = this.bypassed && !bypass;
@@ -219,7 +236,7 @@ export class BrowserRobotFX implements FXBase {
       this.lastFrame = -1;
       this.processingModeValue = 'signalsmith';
       this.modeReasonValue = 'unvoiced';
-      this.analyzerNode?.port.postMessage({ type: 'reset' });
+      (this.cppWorklet?.node ?? this.analyzerNode)?.port.postMessage({ type: 'reset' });
       const node = this.pitchNode;
       if (node) {
         void node.setPitch(0, this.context.currentTime + node.latencySeconds, true,
@@ -228,7 +245,7 @@ export class BrowserRobotFX implements FXBase {
         });
       }
     }
-    this.analyzerNode?.port.postMessage({ type: 'set-bypass', value: bypass, rampFrames: 0 });
+    (this.cppWorklet?.node ?? this.analyzerNode)?.port.postMessage({ type: 'set-bypass', value: bypass, rampFrames: 0 });
     this.applyRouting();
   }
 
@@ -239,6 +256,8 @@ export class BrowserRobotFX implements FXBase {
   dispose(): void {
     if (this.disposed) return;
     this.disposed = true;
+    this.cppWorklet?.dispose();
+    this.cppWorklet = null;
     this.input.disconnect();
     this.directGain.disconnect();
     this.dryDelay.disconnect();
@@ -259,6 +278,10 @@ export class BrowserRobotFX implements FXBase {
     try {
       if (!this.context.audioWorklet || typeof AudioWorkletNode === 'undefined') {
         throw new Error('AudioWorklet is unavailable.');
+      }
+      if (usesBrowserWasmEngine('dsp')) {
+        await this.installCppProcessor();
+        return;
       }
       await this.ensureModule();
       if (this.disposed) return;
@@ -321,11 +344,38 @@ export class BrowserRobotFX implements FXBase {
     } catch (cause) {
       pitchNode?.disconnect();
       if (this.disposed) return;
+      this.cppWorklet?.dispose();
+      this.cppWorklet = null;
       this.pitchNode = null;
       this.analyzerNode?.disconnect();
       this.analyzerNode = null;
       this.failRuntime(`Browser ROBOT unavailable: ${cause instanceof Error ? cause.message : String(cause)}`);
     }
+  }
+
+  private cppParameters(): Record<string, number> {
+    const { robotPitch, robotFormantSemitones, robotNote } = this.parameters;
+    return {
+      pitch_semitones: robotPitch,
+      formant_semitones: robotFormantSemitones,
+      mix_percent: this.mix * 100,
+      ...(robotNote !== undefined && robotNote >= 0 ? { official_note: robotNote } : {}),
+    };
+  }
+
+  private async installCppProcessor(): Promise<void> {
+    const module = await loadCppFxWorklet(this.context);
+    if (this.disposed) return;
+    const worklet = createCppPitchFxWorklet(this.context, module, 'robot', 1, this.cppParameters(),
+      this.bypassed, message => this.failRuntime(message), raw => this.handleModeMessage(raw));
+    this.cppWorklet = worklet;
+    const latency = await worklet.ready;
+    if (this.disposed) return;
+    this.alignmentLatencySamplesValue = latency;
+    this.analyzerNode = worklet.node;
+    this.input.connect(worklet.node);
+    worklet.node.connect(this.dryGain);
+    this.applyRouting();
   }
 
   private handleAnalyzerMessage(raw: unknown): void {
@@ -375,6 +425,7 @@ export class BrowserRobotFX implements FXBase {
   }
 
   private handleModeMessage(raw: unknown): boolean {
+    if (this.disposed) return false;
     const message = raw as RobotModeMessage | null;
     if (message?.type !== 'robot-mode') return false;
     const validMode = message.mode === 'psola' || message.mode === 'signalsmith';
@@ -392,6 +443,12 @@ export class BrowserRobotFX implements FXBase {
     this.processingModeValue = message.mode as BrowserRobotProcessingMode;
     this.modeReasonValue = message.reason as BrowserRobotModeReason;
     this.trackerLatencyFramesValue = message.trackerLatencyFrames as number;
+    if (this.cppWorklet) {
+      if (typeof message.signalsmithLatencySamples === 'number') {
+        this.cppSpectralLatencySamples = message.signalsmithLatencySamples;
+      }
+      return true;
+    }
     const outputTime = (message.frame as number) / this.context.sampleRate + this.latencySeconds;
     this.applyRouting(outputTime);
     return true;
@@ -431,6 +488,11 @@ export class BrowserRobotFX implements FXBase {
 
   private applyRouting(atTime = this.context.currentTime): void {
     const direct = this.bypassed || this.failed || !this.analyzerNode ? 1 : 0;
+    if (this.cppWorklet) {
+      this.directGain.gain.setTargetAtTime(direct, atTime, 0.005);
+      this.dryGain.gain.setTargetAtTime(1 - direct, atTime, 0.005);
+      return;
+    }
     const active = !direct;
     const dry = direct ? 0 : active ? 1 - this.mix : 1;
     const psola = active && this.processingModeValue === 'psola' ? this.mix : 0;

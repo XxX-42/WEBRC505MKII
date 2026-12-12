@@ -1,12 +1,12 @@
 <template>
   <section class="robot-editor" aria-label="ROBOT settings" data-robot-editor>
     <header class="editor-heading">
-      <strong>ROBOT</strong>
-      <span>FIXED-PITCH VOICE CHARACTER</span>
+      <strong>{{ t('ROBOT') }}</strong>
+      <span>{{ t('FIXED-PITCH VOICE CHARACTER') }}</span>
     </header>
     <div class="robot-controls">
       <label class="robot-control">
-        <span>TARGET PITCH {{ signed(parameters.targetPitchSemitones) }} st</span>
+        <span>{{ t('TARGET PITCH') }} {{ signed(parameters.targetPitchSemitones) }} {{ t('st') }}</span>
         <input
           aria-label="ROBOT target pitch semitones"
           type="range"
@@ -18,7 +18,7 @@
         />
       </label>
       <label class="robot-control">
-        <span>EFFECT MIX {{ Math.round(parameters.mixPercent) }}%</span>
+        <span>{{ t('EFFECT MIX') }} {{ Math.round(parameters.mixPercent) }}%</span>
         <input
           aria-label="ROBOT effect mix percent"
           type="range"
@@ -30,7 +30,7 @@
         />
       </label>
       <label class="robot-control">
-        <span>FORMANT SHIFT {{ signed(parameters.formantShiftSemitones) }} st</span>
+        <span>{{ t('FORMANT SHIFT') }} {{ signed(parameters.formantShiftSemitones) }} {{ t('st') }}</span>
         <input
           aria-label="ROBOT formant shift semitones"
           type="range"
@@ -43,12 +43,16 @@
       </label>
     </div>
     <p class="robot-status" role="status" data-formant-status>
-      Experimental monophonic formant compensation preserves formants at 0 st and shifts independently at nonzero values. Polyphonic tracking, sound quality, and Roland fidelity are not verified.
+      {{ t('Experimental monophonic formant compensation preserves formants at 0 st and shifts independently at nonzero values. Polyphonic tracking, sound quality, and Roland fidelity are not verified.') }}
     </p>
   </section>
 </template>
 
 <script setup lang="ts">
+import { useUiLanguage } from '../../composables/useUiLanguage';
+
+const { t } = useUiLanguage();
+
 import { computed } from 'vue';
 import {
   createDefaultRobotFxParameters,

@@ -98,7 +98,7 @@ describe('Browser recovery facade adoption', () => {
     expect((facade as any).recoveredBrowserOutputGain).toBe(gain);
     const output = { value: 0, setValueAtTime: vi.fn((value: number) => { output.value = value; }) };
     Object.assign(second, {
-      masterGainNode: { gain: output },
+      masterOutputGain: output,
       initializeRecoveredOutputFromUserActivation: vi.fn(async () => { second.context.state = 'running'; }),
     });
     expect(output.value).toBe(0);

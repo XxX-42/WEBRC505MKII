@@ -8,7 +8,7 @@ import type { BrowserAutoRecSettings } from './BrowserAutoRecSettings';
 import type { BrowserBounceSettings } from './BrowserBounceSettings';
 import { BrowserAudioEngine, type BrowserAudioLatencyInfo, type BrowserAudioUiStatus, type BrowserInputCaptureErrorDiagnostic, type BrowserStepSlicerControl } from './BrowserAudioEngine';
 import { NativeAudioEngine, type LatencyInfo as NativeLatencyInfo, type NativeDeviceSelection, type NativeUiStatus as NativeEngineUiStatus, type NativeCatalogFxSlotRuntime } from './NativeAudioEngine';
-import type { NativeBackend, NativeCatalogMidiSlotStatus, NativeDeviceInfo, NativeDubMode, NativeFxParameterSchema, NativeFxSlot, NativeHqEngine, NativeLoopTransportConfig, NativeLoopTransportStatus, NativeProjectImportStatus, NativeStatus, NativeTrackPanEditContext } from './NativeBridgeClient';
+import type { NativeConfig, NativeBackend, NativeCatalogMidiSlotStatus, NativeDeviceInfo, NativeDubMode, NativeFxParameterSchema, NativeFxSlot, NativeHqEngine, NativeLoopTransportConfig, NativeLoopTransportStatus, NativeProjectImportStatus, NativeStatus, NativeTrackPanEditContext } from './NativeBridgeClient';
 import type { NativeTrackProxy } from './NativeTrackProxy';
 import type { BrowserFxAlgorithm, BrowserFxParameters } from './fx/dsp/BrowserFxDspCore';
 import type { NativeFxPath } from './nativeFxCatalog';
@@ -587,6 +587,19 @@ export class AudioEngine {
     await this.activeEngine.setInputDevice(deviceId);
   }
 
+  public getNativeAudioRoutes() {
+    return this.nativeEngine.getAudioRoutes();
+  }
+
+  public getNativeAudioRouteStatus() {
+    return this.nativeEngine.getAudioRouteStatus();
+  }
+
+  public async configureNativeDeviceStream(config: Omit<NativeConfig, 'monitoringEnabled'>) {
+    if (this.currentMode !== 'native') throw new Error('Native mode is required to apply Native device settings.');
+    return this.nativeEngine.configureDeviceStream(config);
+  }
+
   public async setOutputDevice(deviceId: string) {
     await this.activeEngine.setOutputDevice(deviceId);
   }
@@ -924,13 +937,28 @@ export class AudioEngine {
     }
     return runtime;
   }
+  public getMixerSignal(channel: string) {
+    return this.currentMode === 'native' ? this.nativeEngine.getMixerSignal(channel) : this.browser.getMixerSignal(channel);
+  }
+
+  public async setMixerInputMute(muted: boolean): Promise<void> {
+    if (this.currentMode === 'native') await this.nativeEngine.setMixerInputMute(muted);
+    else this.browser.setMixerInputMute(muted);
+  }
+
   public getMixerState(): MixerState { return this.activeEngine.getMixerState(); }
-  public getMixerControlIdentity(): string {
-    if (this.currentMode === 'native') return `${this.modeGeneration}:native:${this.nativeEngine.getMixerControlIdentity()}`;
+  public getTrackControlIdentity(): string {
+    if (this.currentMode === 'native') return `${this.modeGeneration}:native`;
     const context = this.browser.context;
     if (!context) return `${this.modeGeneration}:browser:unavailable`;
     if (!this.mixerContextIds.has(context)) this.mixerContextIds.set(context, ++this.mixerContextSequence);
-    return `${this.modeGeneration}:browser:${this.mixerContextIds.get(context)}:${context.state}`;
+    return `${this.modeGeneration}:browser:${this.mixerContextIds.get(context)}`;
+  }
+  public getMixerControlIdentity(): string {
+    if (this.currentMode === 'native') return `${this.modeGeneration}:native:${this.nativeEngine.getMixerControlIdentity()}`;
+    const identity = this.getTrackControlIdentity();
+    const context = this.browser.context;
+    return context ? `${identity}:${context.state}` : identity;
   }
   public async refreshMixerState(): Promise<MixerState> {
     const identity = this.getMixerControlIdentity();
@@ -1163,7 +1191,11 @@ export class AudioEngine {
       }, nativeOperationId ?? '');
     }
     if (!operationToken.browser) throw new Error('Browser project load is missing its operation-start revision guard');
-    this.browser.restoreProjectArchive(project, archive.byteLength, operationToken.browser);
+    await this.browser.restoreProjectArchive(project, archive.byteLength, operationToken.browser, () => {
+      if (this.currentMode !== 'browser' || this.modeGeneration !== operationToken.modeGeneration) {
+        throw new Error('Project load canceled because the audio mode changed while preparing the Browser project.');
+      }
+    });
     return null;
   }
 
@@ -1619,7 +1651,7 @@ export class AudioEngine {
   private applyRecoveredBrowserOutputGain(engine: BrowserAudioEngine): void {
     const gain = this.recoveredBrowserOutputGain;
     if (gain === null || this.browserEngine !== engine || engine.context.state !== 'running') return;
-    engine.masterGainNode.gain.setValueAtTime(gain, engine.context.currentTime);
+    engine.masterOutputGain.setValueAtTime(gain, engine.context.currentTime);
     this.recoveredBrowserOutputGain = null;
   }
 

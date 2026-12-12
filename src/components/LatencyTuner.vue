@@ -2,7 +2,7 @@
   <div class="latency-tuner" :class="{ collapsed: isCollapsed }">
     <div class="tuner-header" @click="toggleCollapse">
       <div class="header-label">
-        <span class="label-icon">IO</span>
+        <span class="label-icon">{{ t('IO') }}</span>
         <span>{{ t('SYSTEM') }}</span>
       </div>
       <button class="collapse-btn" :class="{ collapsed: isCollapsed }" :aria-label="t('Toggle system panel')">
@@ -31,11 +31,11 @@
           </div>
           <div class="stat-card">
             <div class="stat-label">{{ t('Sample Rate') }}</div>
-            <div class="stat-value">{{ latencyInfo.sampleRate }} Hz</div>
+            <div class="stat-value">{{ latencyInfo.sampleRate }} {{ t('Hz') }}</div>
           </div>
           <div class="stat-card">
             <div class="stat-label">{{ t('Buffer') }}</div>
-            <div class="stat-value">{{ latencyInfo.bufferFrames }} fr</div>
+            <div class="stat-value">{{ latencyInfo.bufferFrames }} {{ t('fr') }}</div>
           </div>
           <div class="stat-card">
             <div class="stat-label">{{ t('Round Trip') }}</div>
@@ -90,7 +90,7 @@
 
       <div v-if="uiError" class="error-panel">
         <div class="error-icon">{{ t('ERR') }}</div>
-        <div class="error-text">{{ t(uiError) }}</div>
+        <div class="error-text"><UiDiagnosticText :message="uiError" /></div>
       </div>
     </div>
   </div>
@@ -100,6 +100,7 @@
 import { onMounted, onUnmounted, ref } from 'vue';
 import { AudioEngine, type LatencyInfo } from '../audio/AudioEngine';
 import HardwareButton from './ui/HardwareButton.vue';
+import UiDiagnosticText from './UiDiagnosticText.vue';
 import { useUiLanguage } from '../composables/useUiLanguage';
 
 const { t } = useUiLanguage();
@@ -116,7 +117,7 @@ const toggleCollapse = () => {
 };
 
 const formatLatency = (value: number | null) => {
-  return value !== null ? `${value.toFixed(2)} ms` : 'N/A';
+  return value === null ? t('N/A') : t('{value} ms', { value: value.toFixed(2) });
 };
 
 const formatPeak = (value: number) => `${Math.round(value * 100)}%`;

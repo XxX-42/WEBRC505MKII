@@ -41,12 +41,19 @@ bool NativePolyPitchProcessor::prepareForFx(unsigned int sampleRate, float semit
     return prepareConfigured(sampleRate, semitones, 32U, 8U, true);
 }
 
+bool NativePolyPitchProcessor::prepareConnectedFx(unsigned int sampleRate, unsigned int channels) noexcept {
+    if (!prepareConfigured(sampleRate, 0.0f, 24U, 6U, false, channels)) return false;
+    inputChannels_ = channels;
+    return true;
+}
+
 bool NativePolyPitchProcessor::prepareConfigured(
     unsigned int sampleRate,
     float semitones,
     unsigned int blockMilliseconds,
     unsigned int intervalMilliseconds,
-    bool splitComputation
+    bool splitComputation,
+    unsigned int engineChannels
 ) noexcept {
     prepared_ = false;
     sampleRate_ = 0U;
@@ -54,16 +61,18 @@ bool NativePolyPitchProcessor::prepareConfigured(
     inputChannels_ = 0U;
     if (sampleRate < kMinimumSampleRate || sampleRate > kMaximumSampleRate ||
         blockMilliseconds < 16U || blockMilliseconds > 120U || intervalMilliseconds == 0U ||
-        intervalMilliseconds > blockMilliseconds || !validSemitones(semitones)) {
+        intervalMilliseconds > blockMilliseconds || engineChannels == 0U ||
+        engineChannels > kMaximumChannels || !validSemitones(semitones)) {
         return false;
     }
 
+    // Web Audio rounds its connected preset to the nearest sample. The
+    // split-computation presets retain Native's existing truncation.
+    const unsigned int rounding = splitComputation ? 0U : 500U;
+    const auto blockSamples = static_cast<int>((sampleRate * blockMilliseconds + rounding) / 1000U);
+    const auto intervalSamples = static_cast<int>((sampleRate * intervalMilliseconds + rounding) / 1000U);
     try {
-        const auto blockSamples = static_cast<int>(static_cast<float>(sampleRate) *
-            static_cast<float>(blockMilliseconds) / 1000.0f);
-        const auto intervalSamples = static_cast<int>(static_cast<float>(sampleRate) *
-            static_cast<float>(intervalMilliseconds) / 1000.0f);
-        engine_.configure(static_cast<int>(kEngineChannels), blockSamples, intervalSamples, splitComputation);
+        engine_.configure(static_cast<int>(engineChannels), blockSamples, intervalSamples, splitComputation);
         engine_.reset();
         targetFormantSemitones_ = 0.0f;
         formantBaseHz_ = 0.0f;
@@ -73,16 +82,15 @@ bool NativePolyPitchProcessor::prepareConfigured(
         sampleRate_ = sampleRate;
         latencySamples_ = static_cast<unsigned int>(engine_.inputLatency() + engine_.outputLatency());
         targetSemitones_ = semitones;
-        engine_.setTransposeSemitones(semitones, 8000.0f / static_cast<float>(sampleRate));
+        tonalityLimitHz_ = 8000.0f;
+        engine_.setTransposeSemitones(semitones, tonalityLimitHz_ / static_cast<float>(sampleRate));
     } catch (...) {
         sampleRate_ = 0U;
         latencySamples_ = 0U;
         return false;
     }
 
-    const auto expectedLatency = blockMilliseconds == 100U && intervalMilliseconds == 40U
-        ? calculateLatencySamples(sampleRate)
-        : calculateFxLatencySamples(sampleRate);
+    const auto expectedLatency = static_cast<unsigned int>(blockSamples + (splitComputation ? intervalSamples : 0));
     if (latencySamples_ != expectedLatency) {
         sampleRate_ = 0U;
         latencySamples_ = 0U;
@@ -92,10 +100,32 @@ bool NativePolyPitchProcessor::prepareConfigured(
     return true;
 }
 
+bool NativePolyPitchProcessor::setConnectedFxShape(float semitones, float tonalityHz, float formantSemitones,
+    float formantBaseHz, bool compensatePitch) noexcept {
+    if (!prepared_ || !std::isfinite(semitones) || semitones < -36.0f || semitones > 48.0f ||
+        !std::isfinite(tonalityHz) || tonalityHz <= 0.0f || tonalityHz > static_cast<float>(sampleRate_) * 0.5f ||
+        !validFormantSemitones(formantSemitones) || !std::isfinite(formantBaseHz) ||
+        formantBaseHz < 0.0f || formantBaseHz > static_cast<float>(sampleRate_) * 0.5f) return false;
+    try {
+        const auto rate = static_cast<float>(sampleRate_);
+        engine_.setTransposeSemitones(semitones, tonalityHz / rate);
+        engine_.setFormantSemitones(formantSemitones, compensatePitch);
+        engine_.setFormantBase(formantBaseHz / rate);
+    } catch (...) {
+        return false;
+    }
+    targetSemitones_ = semitones;
+    tonalityLimitHz_ = tonalityHz;
+    targetFormantSemitones_ = formantSemitones;
+    formantCompensation_ = compensatePitch;
+    formantBaseHz_ = formantBaseHz;
+    return true;
+}
+
 bool NativePolyPitchProcessor::setSemitones(float semitones) noexcept {
     if (!prepared_ || !validSemitones(semitones)) return false;
     try {
-        engine_.setTransposeSemitones(semitones, 8000.0f / static_cast<float>(sampleRate_));
+        engine_.setTransposeSemitones(semitones, tonalityLimitHz_ / static_cast<float>(sampleRate_));
     } catch (...) {
         return false;
     }
@@ -106,7 +136,7 @@ bool NativePolyPitchProcessor::setSemitones(float semitones) noexcept {
 bool NativePolyPitchProcessor::setOfficialBendSemitones(float semitones) noexcept {
     if (!prepared_ || !std::isfinite(semitones) || semitones < -36.0f || semitones > 48.0f) return false;
     try {
-        engine_.setTransposeSemitones(semitones, 8000.0f / static_cast<float>(sampleRate_));
+        engine_.setTransposeSemitones(semitones, tonalityLimitHz_ / static_cast<float>(sampleRate_));
     } catch (...) {
         return false;
     }
@@ -145,7 +175,7 @@ void NativePolyPitchProcessor::reset() noexcept {
     if (!prepared_) return;
     try {
         engine_.reset();
-        engine_.setTransposeSemitones(targetSemitones_, 8000.0f / static_cast<float>(sampleRate_));
+        engine_.setTransposeSemitones(targetSemitones_, tonalityLimitHz_ / static_cast<float>(sampleRate_));
         engine_.setFormantSemitones(targetFormantSemitones_, formantCompensation_);
         engine_.setFormantBase(formantBaseHz_ / static_cast<float>(sampleRate_));
     } catch (...) {

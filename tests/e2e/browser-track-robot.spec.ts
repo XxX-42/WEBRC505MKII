@@ -1,8 +1,8 @@
 import { expect, test, type Locator } from '@playwright/test';
 import { openEnhancedTools } from './uiHelpers';
 
-test('routes experimental ROBOT through one private track chain and preserves neighboring audio', async ({ page }) => {
-  await page.goto('/?audio=browser');
+test('routes shared C++ ROBOT through a private track chain and preserves neighboring audio', async ({ page }) => {
+  await page.goto('/?audio=browser&dsp=wasm');
   const result = await page.evaluate(async () => {
     const sampleRate = 48_000;
     const context = new AudioContext({ sampleRate, latencyHint: 'interactive' });

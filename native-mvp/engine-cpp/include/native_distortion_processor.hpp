@@ -27,6 +27,10 @@ struct NativeDistortionConfig {
     float tone = 0.0f;
     float directLevel = 0.0f;
     float effectLevel = 1.0f;
+    // Legacy waveshaper choices. 0 uses the original soft saturation, 1
+    // hard-clips, and 2 applies an asymmetric fuzz curve.
+    unsigned int legacyMode = 0U;
+    float outputGainDb = 0.0f;
 };
 
 class NativeDistortionProcessor final {
@@ -70,6 +74,7 @@ private:
         float driveGain,
         float makeupGain,
         float type,
+        float legacyMode,
         float& delayedDry
     ) noexcept;
     [[nodiscard]] float interpolate(unsigned int channel, unsigned int phase) const noexcept;
@@ -89,6 +94,8 @@ private:
     dsp::ParameterSmoother tone_{0.0f};
     dsp::ParameterSmoother directLevel_{0.0f};
     dsp::ParameterSmoother effectLevel_{1.0f};
+    dsp::ParameterSmoother legacyMode_{0.0f};
+    dsp::ParameterSmoother outputGain_{1.0f};
     std::array<dsp::Biquad, 2U> toneFilters_{};
     std::uint64_t processedFrames_ = 0U;
     unsigned int sampleRate_ = 0U;

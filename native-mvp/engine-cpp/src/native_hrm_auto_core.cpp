@@ -267,7 +267,11 @@ unsigned int NativeHrmAutoCore::collectTargets(std::array<int, 2U>& targets) con
 bool NativeHrmAutoCore::prepare(const Config& config) noexcept {
     prepared_ = false;
     if (!validConfig(config)) return false;
-    if (!voiceA_.prepareForFx(config.sampleRate, 0.0f) || !voiceB_.prepareForFx(config.sampleRate, 0.0f)) {
+    const auto prepareVoice = [&config](NativePolyPitchProcessor& voice) {
+        return config.webAudio ? voice.prepareConnectedFx(config.sampleRate, config.channels) :
+            voice.prepareForFx(config.sampleRate);
+    };
+    if (!prepareVoice(voiceA_) || !prepareVoice(voiceB_)) {
         return false;
     }
 
@@ -286,7 +290,8 @@ bool NativeHrmAutoCore::prepare(const Config& config) noexcept {
 
 bool NativeHrmAutoCore::configure(const Config& config) noexcept {
     if (!validConfig(config)) return false;
-    if (!prepared_ || config.sampleRate != config_.sampleRate || config.channels != config_.channels) {
+    if (!prepared_ || config.sampleRate != config_.sampleRate || config.channels != config_.channels ||
+        config.webAudio != config_.webAudio) {
         return prepare(config);
     }
 
@@ -391,12 +396,16 @@ bool NativeHrmAutoCore::enqueueMidi(const MidiEvent& event) noexcept {
     const std::uint8_t messageType = static_cast<std::uint8_t>(event.status & 0xf0U);
     if (messageType != 0x80U && messageType != 0x90U) return reject();
     const unsigned int eventChannel = static_cast<unsigned int>(event.status & 0x0fU) + 1U;
-    if (eventChannel != config_.midiChannel) return reject();
+    if (eventChannel != config_.midiChannel) return config_.webAudio || reject();
 
     const std::uint64_t current = currentFrame_.load(std::memory_order_acquire);
     const std::uint64_t floor = enqueueFloorFrame_.load(std::memory_order_acquire);
-    if (event.frame < current || event.frame < floor ||
-        (hasLastEnqueuedFrame_ && event.frame < lastEnqueuedFrame_)) {
+    MidiEvent queued = event;
+    if (config_.webAudio && (messageType == 0x80U || event.data2 == 0U)) {
+        queued.frame = std::max(queued.frame, std::max(current, floor));
+    }
+    if (queued.frame < current || queued.frame < floor ||
+        (!config_.webAudio && hasLastEnqueuedFrame_ && queued.frame < lastEnqueuedFrame_)) {
         return reject();
     }
 
@@ -406,9 +415,19 @@ bool NativeHrmAutoCore::enqueueMidi(const MidiEvent& event) noexcept {
         overflowCount_.fetch_add(1U, std::memory_order_relaxed);
         return false;
     }
-    eventQueue_[head & (kMidiQueueCapacity - 1U)] = event;
+    constexpr auto mask = kMidiQueueCapacity - 1U;
+    auto position = head;
+    // The Web Audio worklet handles enqueue and rendering on one thread.
+    // Native MIDI retains the SPSC producer/consumer contract.
+    if (config_.webAudio) {
+        while (position != tail && eventQueue_[(position - 1U) & mask].frame > queued.frame) {
+            eventQueue_[position & mask] = eventQueue_[(position - 1U) & mask];
+            --position;
+        }
+    }
+    eventQueue_[position & mask] = queued;
     queueHead_.store(head + 1U, std::memory_order_release);
-    lastEnqueuedFrame_ = event.frame;
+    lastEnqueuedFrame_ = queued.frame;
     hasLastEnqueuedFrame_ = true;
     return true;
 }
@@ -421,10 +440,15 @@ bool NativeHrmAutoCore::synchronizeFrame(std::uint64_t absoluteFrame) noexcept {
 
     const std::uint64_t oldFloor = enqueueFloorFrame_.load(std::memory_order_acquire);
     enqueueFloorFrame_.store(std::max(oldFloor, absoluteFrame), std::memory_order_release);
+    if (config_.webAudio) {
+        heldNoteRefs_.fill(0U);
+        heldNoteCount_ = 0U;
+        dryValidFromFrame_ = absoluteFrame;
+    }
     MidiEvent event{};
     while (peekEvent(event) && event.frame < absoluteFrame) {
         (void)popEvent(event);
-        handleMidi(event);
+        if (!config_.webAudio) handleMidi(event);
         lateEventCount_.fetch_add(1U, std::memory_order_relaxed);
     }
     currentFrame_.store(absoluteFrame, std::memory_order_release);
@@ -451,9 +475,12 @@ void NativeHrmAutoCore::reset() noexcept {
     decimatorCount_ = 0U;
     decimatorSum_ = 0.0;
     voiceCount_ = 0U;
+    webVoiceGainA_.reset(0.0f);
+    webVoiceGainB_.reset(0.0f);
     targetMidiNotes_ = {{-1, -1}};
     targetSemitones_ = {{0.0f, 0.0f}};
     currentFrame_.store(0U, std::memory_order_release);
+    dryValidFromFrame_ = 0U;
     enqueueFloorFrame_.store(0U, std::memory_order_release);
     queueHead_.store(0U, std::memory_order_release);
     queueTail_.store(0U, std::memory_order_release);
@@ -570,22 +597,55 @@ bool NativeHrmAutoCore::processSegment(float* interleaved, unsigned int frames,
 
     const bool wetActive = voiceCount_ > 0U && config_.mixPercent > 0.0f;
     const float mix = wetActive ? config_.mixPercent / 100.0f : 0.0f;
+    if (config_.webAudio) {
+        const float gainA = officialActive_ ? (voiceCount_ == 0U ? 0.0f : 1.0f) :
+            (voiceCount_ > 1U ? 0.5f * mix : mix);
+        const float gainB = !officialActive_ && voiceCount_ > 1U ? 0.5f * mix : 0.0f;
+        const auto rampLength = std::max(1U, config_.sampleRate / 200U);
+        if (gainA != webVoiceGainA_.target()) webVoiceGainA_.setTarget(gainA, rampLength);
+        if (gainB != webVoiceGainB_.target()) webVoiceGainB_.setTarget(gainB, rampLength);
+    }
     const unsigned int latency = latencyFrames();
     for (unsigned int frame = 0U; frame < frames; ++frame) {
         const std::uint64_t absoluteFrame = segmentStart + frame;
         const std::size_t destinationOffset = static_cast<std::size_t>(frame) * channels;
-        const std::size_t delayedRingOffset = absoluteFrame >= latency
+        const bool hasDryHistory = absoluteFrame >= latency && absoluteFrame - latency >= dryValidFromFrame_;
+        const std::size_t delayedRingOffset = hasDryHistory
             ? static_cast<std::size_t>((absoluteFrame - latency) & kDryRingMask) * channels
             : 0U;
         const float direct = officialActive_ ? officialDirect_.next() : 1.0f;
         const float harmony = officialActive_ ? officialHarmony_.next() : 1.0f;
         const float pan = officialActive_ ? officialPan_.next() : 0.0f;
+        if (config_.webAudio) {
+            const float gainA = webVoiceGainA_.next();
+            const float gainB = webVoiceGainB_.next();
+            const float dryGain = officialActive_ ? direct : 1.0f - gainA - gainB;
+            float wet[2U]{};
+            for (unsigned int channel = 0U; channel < channels; ++channel) {
+                const auto i = destinationOffset + channel;
+                wet[channel] = gainA * voiceAScratch_[i] + gainB * voiceBScratch_[i];
+            }
+            if (officialActive_ && channels == 2U && pan != 0.0f) {
+                // Preserve the Web Audio stereo pan law used by the old graph.
+                const auto inner = pan > 0.0f ? 0U : 1U;
+                const auto outer = 1U - inner;
+                const float angle = std::fabs(pan) * 1.5707963267948966f;
+                wet[outer] += wet[inner] * std::sin(angle);
+                wet[inner] *= std::cos(angle);
+            }
+            for (unsigned int channel = 0U; channel < channels; ++channel) {
+                const float dry = hasDryHistory ? dryRing_[delayedRingOffset + channel] : 0.0f;
+                const float output = dry * dryGain + harmony * wet[channel];
+                interleaved[destinationOffset + channel] = std::isfinite(output) ? output : 0.0f;
+            }
+            continue;
+        }
         const float angle = (pan + 1.0f) * 0.7853981633974483f;
         const float wetMono = channels == 2U
             ? (voiceAScratch_[destinationOffset] + voiceAScratch_[destinationOffset + 1U]) * 0.5f
             : voiceAScratch_[destinationOffset];
         for (unsigned int channel = 0U; channel < channels; ++channel) {
-            const float dry = absoluteFrame >= latency ? dryRing_[delayedRingOffset + channel] : 0.0f;
+            const float dry = hasDryHistory ? dryRing_[delayedRingOffset + channel] : 0.0f;
             if (officialActive_) {
                 const float gain = channels == 1U ? 1.0f
                     : 1.4142135623730951f * (channel == 0U ? std::cos(angle) : std::sin(angle));

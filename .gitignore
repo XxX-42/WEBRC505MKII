@@ -34,3 +34,8 @@ bench/hardware/results/
 bench/audio-parity/results/
 __pycache__/
 *.pyc
+.tools/
+public/worklets/rc505-browser-dsp.wasm
+public/worklets/rc505-browser-pitch.wasm
+public/worklets/rc505-browser-rack.wasm
+public/worklets/rc505-browser-rack.mjs

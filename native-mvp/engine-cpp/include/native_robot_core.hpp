@@ -74,6 +74,7 @@ public:
         // -12..12; must be zero unless formantPolicy is IndependentShift.
         float formantSemitones = 0.0f;
         float mixPercent = 100.0f;
+        bool webAudio = false;
     };
 
     NativeRobotCore() noexcept = default;
@@ -182,7 +183,7 @@ private:
         std::array<float, kDetectorRingCapacity> ring{};
         std::array<double, kDetectorMaximumLag + 1U> differences{};
         std::array<double, kDetectorMaximumLag + 1U> normalizedDifferences{};
-        unsigned int sampleRate = 0U;
+        double sampleRate = 0.0;
         unsigned int minimumLag = 0U;
         unsigned int maximumLag = 0U;
         unsigned int frameSamples = 0U;
@@ -199,11 +200,13 @@ private:
         double smoothedLogFrequency = 0.0;
         double previousMeasuredLogFrequency = 0.0;
         bool voiced = false;
+        bool webAudio = false;
 
-        [[nodiscard]] bool configure(unsigned int detectorRate) noexcept;
+        [[nodiscard]] bool configure(double detectorRate, bool browserProfile) noexcept;
         void reset() noexcept;
         void pushSample(float sample) noexcept;
         void analyzeFrame() noexcept;
+        void rejectPitch() noexcept;
     };
 
     [[nodiscard]] static bool validConfig(const Config& config) noexcept;

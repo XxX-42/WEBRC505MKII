@@ -7,12 +7,15 @@ namespace webrc::native {
 NativeHrmAutoProcessor::NativeHrmAutoProcessor(const NativeEffectDescriptor& descriptor) noexcept
     : NativeEffectProcessor(descriptor) {
     config_.mixPercent = 100.0f;
+#if defined(__EMSCRIPTEN__)
+    config_.webAudio = true;
+#endif
 }
 
 bool NativeHrmAutoProcessor::onPrepare() noexcept {
     config_.sampleRate = sampleRate();
     config_.channels = 2U;
-    config_.mixPercent = 100.0f;
+    config_.mixPercent = config_.webAudio ? 70.0f : 100.0f;
     return core_.prepare(config_);
 }
 
@@ -20,7 +23,7 @@ bool NativeHrmAutoProcessor::onSetParameter(std::string_view parameterId, float 
                                             std::uint64_t rampFrames) noexcept {
     (void)rampFrames;
     if (parameterId.substr(0U, 9U) == "official_") return core_.setOfficialParameter(parameterId, value);
-    if (parameterId == "mix_percent") {
+    if (parameterId == "mix_percent" && !config_.webAudio) {
         core_.disableOfficialControls();
         return setParameter(parameterId, value, rampFrames);
     }
@@ -35,6 +38,10 @@ bool NativeHrmAutoProcessor::onSetParameter(std::string_view parameterId, float 
     } else if (parameterId == "midi-channel") {
         if (value < 1.0f || value > 16.0f) return false;
         next.midiChannel = static_cast<std::uint8_t>(value);
+    } else if (parameterId == "mix_percent" && config_.webAudio) {
+        // The integrated worklet owns the active mix. Once official controls
+        // are active, D.LEVEL and HRM LEVEL take precedence over this value.
+        next.mixPercent = value;
     } else {
         return false;
     }
@@ -42,10 +49,9 @@ bool NativeHrmAutoProcessor::onSetParameter(std::string_view parameterId, float 
     if (sampleRate() != 0U) {
         next.sampleRate = sampleRate();
         next.channels = 2U;
-        next.mixPercent = 100.0f;
         if (!core_.configure(next)) return false;
     }
-    core_.disableOfficialControls();
+    if (!config_.webAudio) core_.disableOfficialControls();
     config_ = next;
     return true;
 }

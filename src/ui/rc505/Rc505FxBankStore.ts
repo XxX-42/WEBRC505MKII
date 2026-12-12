@@ -34,6 +34,10 @@ export function createEmptyFxPresetSlots(): FxSlotState[] {
   return FX_PRESET_BANK_IDS.map((id) => ({ id, type: '', value: 0, active: false }));
 }
 
+export function createDefaultFxPresetSlots(value = 50): FxSlotState[] {
+  return FX_PRESET_BANK_IDS.map((id) => ({ id, type: 'DSP LPF', value, active: false }));
+}
+
 export function createFxPresetBankDocument(
   runtime: FxPresetRuntime,
   location: FxPresetLocation,
@@ -41,7 +45,7 @@ export function createFxPresetBankDocument(
 ): FxPresetBankDocument {
   if (!isFourSlotRows(legacySlots)) throw new Error('FX bank migration requires four valid A–D slots.');
   const banks = Object.fromEntries(FX_PRESET_BANK_IDS.map((id) => [id, {
-    slots: id === 'A' ? cloneFxPresetSlots(legacySlots) : createEmptyFxPresetSlots(),
+    slots: id === 'A' ? cloneFxPresetSlots(legacySlots) : createDefaultFxPresetSlots(),
   }])) as Record<FxPresetBankId, FxPresetBankProfile>;
   return { version: 1, runtime, location, activeBank: 'A', banks };
 }

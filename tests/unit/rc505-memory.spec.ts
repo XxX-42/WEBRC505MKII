@@ -63,6 +63,87 @@ async function harness() {
   const memory = new Rc505Memory(runtime, store);
   return { runtime, store, memory, order, transport: () => epoch++, mutate: () => { epoch++; content++; }, forbid: () => { allowed = false; } };
 }
+describe('Classic Memory startup and blank selection', () => {
+  it('binds 01 without replacing existing loops on first use', async () => {
+    const h = await harness();
+    await h.memory.start();
+    expect(h.memory.currentNumber).toBe(1);
+    expect(h.memory.currentName).toBe('Memory01');
+    expect(h.store.read).not.toHaveBeenCalled();
+    expect(h.runtime.prepare).not.toHaveBeenCalled();
+    expect(h.store.write).not.toHaveBeenCalled();
+  });
+  it('recalls saved audio on cold startup but never over the same host or existing phrases', async () => {
+    for (const [host, pristine, recall] of [['old', true, false], ['new', false, false], ['new', true, true]] as const) {
+      const h = await harness();
+      h.runtime.isPristine = () => pristine;
+      h.runtime.hostId = () => host;
+      await h.memory.start({ slot: 3, name: 'Current', host: 'old' });
+      expect(h.memory.currentNumber).toBe(3);
+      expect(h.memory.currentName).toBe(recall ? 'TEST' : 'Current');
+      expect(h.runtime.prepare).toHaveBeenCalledTimes(recall ? 1 : 0);
+      expect(h.store.recovery).not.toHaveBeenCalled();
+    }
+  });
+  it('opens an unwritten slot with empty tracks and restores prior PCM and settings on return', async () => {
+    const h = await harness();
+    const drafts = new Map<number, Uint8Array>();
+    h.store.read = async () => null;
+    h.store.readDraft = async slot => drafts.get(slot) ?? null;
+    h.store.recovery = async (bytes, id) => { if (id) drafts.set(id, bytes); };
+    await h.memory.start();
+    await h.memory.load(2);
+    expect(h.memory.currentName).toBe('Memory02');
+    const empty = vi.mocked(h.runtime.prepare).mock.calls[0]![0];
+    expect((await decodeProjectArchive(empty.archive)).tracks).toEqual([null,null,null,null,null]);
+    expect(empty.semantics).toEqual((await document()).semantics);
+    await h.memory.load(1);
+    const restored = vi.mocked(h.runtime.prepare).mock.calls[1]![0];
+    expect(restored.archive).toEqual((await document()).archive);
+    expect(h.memory.currentName).toBe('Memory01');
+    expect(h.store.write).not.toHaveBeenCalled();
+  });
+  it('selects an empty slot without reinstalling an already empty graph', async () => {
+    const h = await harness();
+    h.store.read = async () => null;
+    const live = await document();
+    live.archive = await encodeProjectArchive({ name: '', bpm: 120, tracks: [null,null,null,null,null] });
+    h.runtime.capture = async () => live;
+    await h.memory.start();
+    await h.memory.load(99);
+    expect(h.memory.currentName).toBe('Memory99');
+    expect(h.runtime.prepare).not.toHaveBeenCalled();
+    expect(h.store.recovery).toHaveBeenCalledOnce();
+    const cold = new Rc505Memory({ ...h.runtime, isPristine: () => true }, h.store);
+    await cold.start({ slot: 99, name: 'Memory99' });
+    expect(cold.currentNumber).toBe(99);
+    expect(cold.currentName).toBe('Memory99');
+  });
+  it('leaves the original slot active if the empty-slot backup fails', async () => {
+    const h = await harness(); await h.memory.start();
+    h.store.read = async () => null;
+    h.store.recovery = async () => { throw new Error('Quota'); };
+    await expect(h.memory.load(2)).rejects.toThrow('Quota');
+    expect(h.memory.currentNumber).toBe(1);
+    expect(h.runtime.prepare).not.toHaveBeenCalled();
+  });
+  it('does not resurrect a cleared Memory as a new draft when leaving it', async () => {
+    const h = await harness();
+    h.store.readDraft = async () => null;
+    await h.memory.start();
+    await h.memory.clear(1);
+    await h.memory.load(3);
+    expect(h.store.recovery).toHaveBeenCalledWith(expect.any(Uint8Array));
+  });
+  it('does not replace a new edit that races startup recall', async () => {
+    const h = await harness();
+    h.runtime.isPristine = () => true;
+    h.store.read = async () => { h.mutate(); return encodeRc505Memory(await document(3)); };
+    await expect(h.memory.start({ slot: 3, name: 'TEST' })).rejects.toThrow(/changed/);
+    expect(h.runtime.prepare).not.toHaveBeenCalled();
+    expect(h.memory.currentNumber).toBeNull();
+  });
+});
 describe('Memory switch transaction guard', () => {
   it('keeps installed identity dirty when prepared resource cleanup fails', async () => {
     const h = await harness();

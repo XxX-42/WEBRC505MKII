@@ -27,23 +27,26 @@ constexpr float kPsolaProcessorConfidence = 0.55f;
 
 } // namespace
 
-bool NativeRobotCore::PitchTracker::configure(unsigned int detectorRate) noexcept {
-    if (detectorRate < 4000U || detectorRate > 12000U) return false;
+bool NativeRobotCore::PitchTracker::configure(double detectorRate, bool browserProfile) noexcept {
+    if (detectorRate < (browserProfile ? 2000.0 : 4000.0) ||
+        detectorRate > (browserProfile ? 48000.0 : 12000.0)) return false;
     const unsigned int minLag = std::max(2U, static_cast<unsigned int>(std::floor(
         static_cast<double>(detectorRate) / 1000.0)));
-    const unsigned int maxLag = static_cast<unsigned int>(std::ceil(
-        static_cast<double>(detectorRate) / 55.0));
+    const unsigned int maxLag = browserProfile
+        ? std::min(254U, static_cast<unsigned int>(std::floor(detectorRate / 80.0)))
+        : static_cast<unsigned int>(std::ceil(detectorRate / 55.0));
     if (maxLag < minLag || maxLag > kDetectorMaximumLag) return false;
-    const unsigned int frame = std::max(64U, maxLag * 3U);
+    const unsigned int window = browserProfile ? std::clamp(maxLag * 2U, 64U, 256U) : maxLag * 2U;
+    const unsigned int frame = window + maxLag;
     if (frame + 1U > kDetectorRingCapacity) return false;
 
     sampleRate = detectorRate;
     minimumLag = minLag;
     maximumLag = maxLag;
     frameSamples = frame;
-    analysisWindowSamples = frame - maxLag;
-    hopSamples = std::max(1U, static_cast<unsigned int>(std::lround(
-        static_cast<double>(detectorRate) * 0.005)));
+    analysisWindowSamples = window;
+    hopSamples = browserProfile ? 64U : std::max(1U, static_cast<unsigned int>(std::lround(detectorRate * 0.005)));
+    webAudio = browserProfile;
     if (hopSamples > frame) return false;
     reset();
     return true;
@@ -55,7 +58,7 @@ void NativeRobotCore::PitchTracker::reset() noexcept {
     normalizedDifferences.fill(1.0);
     writeIndex = 0U;
     sampleCount = 0U;
-    nextAnalysisSample = frameSamples;
+    nextAnalysisSample = webAudio ? ((frameSamples + hopSamples - 1U) / hopSamples) * hopSamples : frameSamples;
     goodFrames = 0U;
     badFrames = 0U;
     stableFrames = 0U;
@@ -78,11 +81,17 @@ void NativeRobotCore::PitchTracker::pushSample(float sample) noexcept {
 void NativeRobotCore::PitchTracker::analyzeFrame() noexcept {
     const unsigned int frameStart = (writeIndex + kDetectorRingCapacity - frameSamples) & kDetectorRingMask;
     double energy = 0.0;
-    for (unsigned int i = 0U; i < frameSamples; ++i) {
-        const double sample = ring[(frameStart + i) & kDetectorRingMask];
+    const auto rmsSamples = webAudio ? analysisWindowSamples : frameSamples;
+    const auto rmsStart = webAudio ? frameStart + maximumLag : frameStart;
+    for (unsigned int i = 0U; i < rmsSamples; ++i) {
+        const double sample = ring[(rmsStart + i) & kDetectorRingMask];
         energy += sample * sample;
     }
-    const double rms = std::sqrt(energy / static_cast<double>(frameSamples));
+    const double rms = std::sqrt(energy / static_cast<double>(rmsSamples));
+    if (webAudio && rms < 0.0008) {
+        rejectPitch();
+        return;
+    }
 
     differences[0] = 0.0;
     for (unsigned int lag = 1U; lag <= maximumLag; ++lag) {
@@ -106,7 +115,7 @@ void NativeRobotCore::PitchTracker::analyzeFrame() noexcept {
 
     unsigned int bestLag = 0U;
     double bestValue = std::numeric_limits<double>::infinity();
-    const double threshold = voiced ? 0.22 : kYinThreshold;
+    const double threshold = voiced && !webAudio ? 0.22 : kYinThreshold;
     for (unsigned int lag = minimumLag; lag <= maximumLag; ++lag) {
         const double value = normalizedDifferences[lag];
         if (value < bestValue) {
@@ -127,10 +136,10 @@ void NativeRobotCore::PitchTracker::analyzeFrame() noexcept {
     confidence = std::isfinite(bestValue)
         ? static_cast<float>(std::clamp(1.0 - bestValue, 0.0, 1.0))
         : 0.0f;
-    const bool candidate = rms >= kMinimumVoicedRms && bestLag > 0U && bestValue < threshold;
+    const double candidateThreshold = webAudio ? 0.38 : threshold;
+    const bool candidate = rms >= (webAudio ? 0.0008 : kMinimumVoicedRms) &&
+        bestLag > 0U && bestValue < candidateThreshold;
     if (candidate) {
-        ++goodFrames;
-        badFrames = 0U;
         double refinedLag = static_cast<double>(bestLag);
         if (bestLag > minimumLag && bestLag < maximumLag) {
             const double left = normalizedDifferences[bestLag - 1U];
@@ -141,30 +150,41 @@ void NativeRobotCore::PitchTracker::analyzeFrame() noexcept {
                 refinedLag += std::clamp(0.5 * (left - right) / denominator, -0.5, 0.5);
             }
         }
-        const float measuredHz = static_cast<float>(static_cast<double>(sampleRate) / refinedLag);
+        const float measuredHz = static_cast<float>(sampleRate / refinedLag);
+        if (webAudio && (measuredHz < 80.0f || measuredHz > 1000.0f)) {
+            rejectPitch();
+            return;
+        }
+        ++goodFrames;
+        badFrames = 0U;
         const double measuredLog = std::log(static_cast<double>(measuredHz));
         if (goodFrames == 1U || previousMeasuredLogFrequency <= 0.0) {
             stableFrames = 1U;
-        } else if (std::fabs(measuredLog - previousMeasuredLogFrequency) <= kMaximumPsolaStepLogFrequency) {
+        } else if (std::fabs(measuredLog - previousMeasuredLogFrequency) <=
+                   kMaximumPsolaStepLogFrequency * (webAudio ? 0.65 / 0.35 : 1.0)) {
             if (stableFrames < 1000U) ++stableFrames;
         } else {
             stableFrames = 1U;
         }
         previousMeasuredLogFrequency = measuredLog;
-        if (goodFrames == 1U || frequencyHz <= 0.0f) {
+        if (webAudio || goodFrames == 1U || frequencyHz <= 0.0f) {
             smoothedLogFrequency = measuredLog;
         } else {
             smoothedLogFrequency += (measuredLog - smoothedLogFrequency) * 0.35;
         }
         frequencyHz = static_cast<float>(std::exp(smoothedLogFrequency));
-        if (goodFrames >= 2U) voiced = true;
+        if (webAudio || goodFrames >= 2U) voiced = true;
     } else {
-        goodFrames = 0U;
-        stableFrames = 0U;
-        previousMeasuredLogFrequency = 0.0;
-        ++badFrames;
-        if (badFrames >= 3U) voiced = false;
+        rejectPitch();
     }
+}
+
+void NativeRobotCore::PitchTracker::rejectPitch() noexcept {
+    goodFrames = 0U;
+    stableFrames = 0U;
+    previousMeasuredLogFrequency = 0.0;
+    ++badFrames;
+    if (badFrames >= (webAudio ? 2U : 3U)) voiced = false;
 }
 
 bool NativeRobotCore::validConfig(const Config& config) noexcept {
@@ -187,16 +207,18 @@ bool NativeRobotCore::validConfig(const Config& config) noexcept {
 bool NativeRobotCore::prepare(const Config& config) noexcept {
     prepared_ = false;
     if (!validConfig(config)) return false;
-    if (!pitchProcessor_.prepareForFx(config.sampleRate, 0.0f)) return false;
+    if (!(config.webAudio ? pitchProcessor_.prepareConnectedFx(config.sampleRate, config.channels)
+                          : pitchProcessor_.prepareForFx(config.sampleRate, 0.0f))) return false;
     // The voice path raises only PSOLA's transient floor: formant-rich voiced
     // cycles can have large adjacent-sample slopes that otherwise hold off
     // every grain. Other NativePitchProcessor users keep the 0.08 default.
-    if (!psolaLeft_.prepare(config.sampleRate, kPsolaMinimumFrequencyHz, kPsolaMaximumFrequencyHz,
+    const float maximumPsolaHz = config.webAudio ? 1000.0f : kPsolaMaximumFrequencyHz;
+    if (!psolaLeft_.prepare(config.sampleRate, kPsolaMinimumFrequencyHz, maximumPsolaHz,
             0.0f, 0.105f)) {
         return false;
     }
     if (config.channels == 2U &&
-        !psolaRight_.prepare(config.sampleRate, kPsolaMinimumFrequencyHz, kPsolaMaximumFrequencyHz,
+        !psolaRight_.prepare(config.sampleRate, kPsolaMinimumFrequencyHz, maximumPsolaHz,
             0.0f, 0.105f)) {
         return false;
     }
@@ -205,11 +227,11 @@ bool NativeRobotCore::prepare(const Config& config) noexcept {
     const unsigned int commonLatency = std::max(signalsmithLatency, psolaLatency);
     if (commonLatency == 0U || commonLatency >= kDryRingCapacityFrames) return false;
 
-    const unsigned int decimation = std::max(1U, static_cast<unsigned int>(std::ceil(
+    const unsigned int decimation = config.webAudio ? 4U : std::max(1U, static_cast<unsigned int>(std::ceil(
         static_cast<double>(config.sampleRate) / 12000.0)));
-    const unsigned int detectorRate = static_cast<unsigned int>(std::lround(
-        static_cast<double>(config.sampleRate) / static_cast<double>(decimation)));
-    if (!tracker_.configure(detectorRate)) return false;
+    const double dividedRate = static_cast<double>(config.sampleRate) / static_cast<double>(decimation);
+    const double detectorRate = config.webAudio ? dividedRate : std::round(dividedRate);
+    if (!tracker_.configure(detectorRate, config.webAudio)) return false;
 
     config_ = config;
     detectorDecimation_ = decimation;
@@ -223,7 +245,8 @@ bool NativeRobotCore::prepare(const Config& config) noexcept {
 
 bool NativeRobotCore::configure(const Config& config) noexcept {
     if (!validConfig(config)) return false;
-    if (!prepared_ || config.sampleRate != config_.sampleRate || config.channels != config_.channels) {
+    if (!prepared_ || config.sampleRate != config_.sampleRate || config.channels != config_.channels ||
+        config.webAudio != config_.webAudio) {
         return prepare(config);
     }
     return applyRuntimeConfig(config);
@@ -413,13 +436,13 @@ void NativeRobotCore::selectProcessingMode() noexcept {
     processingMode_ = ProcessingMode::SignalsmithFallback;
     if (!tracker_.voiced || tracker_.frequencyHz <= 0.0f) {
         fallbackReason_ = FallbackReason::Unvoiced;
-    } else if (tracker_.stableFrames < kMinimumStablePitchFrames) {
+    } else if (tracker_.stableFrames < (config_.webAudio ? 3U : kMinimumStablePitchFrames)) {
         fallbackReason_ = FallbackReason::UnstablePitch;
-    } else if (tracker_.confidence < kPsolaMinimumConfidence) {
+    } else if (tracker_.confidence < (config_.webAudio ? 0.82f : kPsolaMinimumConfidence)) {
         fallbackReason_ = FallbackReason::AmbiguousOrLowConfidence;
     } else if (tracker_.frequencyHz < kPsolaMinimumFrequencyHz) {
         fallbackReason_ = FallbackReason::BelowPsolaFrequencyRange;
-    } else if (tracker_.frequencyHz > kPsolaMaximumFrequencyHz) {
+    } else if (tracker_.frequencyHz > (config_.webAudio ? 1000.0f : kPsolaMaximumFrequencyHz)) {
         fallbackReason_ = FallbackReason::AbovePsolaFrequencyRange;
     } else if (std::fabs(appliedPitchSemitones_) > kMaximumPsolaShift) {
         fallbackReason_ = FallbackReason::PitchShiftOutsidePsolaRange;

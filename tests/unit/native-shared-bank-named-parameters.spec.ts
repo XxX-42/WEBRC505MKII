@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { nextTick } from 'vue';
+import { mount } from '@vue/test-utils';
 
 async function setupNativeBanks() {
   vi.resetModules();
@@ -97,6 +98,60 @@ beforeEach(async () => { localStorage.clear(); nativeSetup = await setupNativeBa
 afterEach(() => vi.restoreAllMocks());
 
 describe('Native shared Input and Track named parameter controls', () => {
+  it.each(['input', 'track'] as const)('keeps %s PITCH BEND K3 moving while the last ACK is delayed', async path => {
+    const { engine, send, acknowledge, runtimes } = nativeSetup;
+    const bank = nativeSetup[path];
+    vi.mocked(engine.getNativeCatalogFxOptions).mockReturnValue(['PITCH BEND']);
+    // The default test adapter adds PHASER controls to a missing snapshot.
+    vi.mocked(engine.getNativeCatalogFxParameterSnapshot).mockImplementation((_path, _index, _track, overrides) => ({ ...overrides }));
+    vi.mocked(engine.getNativeCatalogFxParameterSchema).mockReturnValue({
+      version: 1, legacyAliases: [], parameters: [
+        { id: 'official_bend', label: 'BEND', minimum: 0, maximum: 100, defaultValue: 50, step: 1, smoothingMs: 0, discrete: false },
+        { id: 'official_pitch', label: 'PITCH', minimum: -3, maximum: 4, defaultValue: 4, step: 1, smoothingMs: 0, discrete: false },
+      ],
+    });
+    bank.selectSlot('A');
+    bank.slots.value[0]!.type = 'PITCH BEND';
+    await nextTick();
+    const runtime = engine.getNativeCatalogFxSlotStatus(path, 0)!;
+    runtimes.set(path + ':0', { ...runtime, acknowledgedEffectId: 'pitch_bend', requestedEffectId: 'pitch_bend' });
+    acknowledge(path, 0);
+    const { useDeviceScreenEditor } = await import('../../src/composables/useDeviceScreenEditor');
+    const { useDevicePanel } = await import('../../src/composables/useDevicePanel');
+    const target = path === 'input' ? 'input-fx' : 'track-fx';
+    const panel = useDevicePanel();
+    panel.openPage(target);
+    panel.classicDispatch({ type: 'OPEN_EDITOR', target, category: target });
+    let editor!: ReturnType<typeof useDeviceScreenEditor>;
+    const wrapper = mount({ setup() {
+      editor = useDeviceScreenEditor({ surface: 'classic' });
+      return () => null;
+    } });
+    try {
+      const bend = () => editor.fields.value[2]!;
+      expect(bend().key).toContain('official_bend');
+      send.mockClear();
+      for (let value = 51; value <= 63; value++) {
+        expect(bend().disabled, 'BEND ' + value + ': ' + bend().reason).toBe(false);
+        bend().setValue!(bend().encoderValue! + 1);
+        expect(bend().encoderValue).toBe(value);
+        expect(bend().shortValue).toBe(String(value));
+        expect(bend().fullText).toContain('BEND: ' + value);
+        expect(bend().value).toBe(50);
+      }
+      editor.fields.value[1]!.setValue!(2);
+      expect(send).toHaveBeenLastCalledWith(path, 0, expect.objectContaining({ official_bend: 63, official_pitch: 2 }));
+      expect(bank.nativeNamedParametersPending.value).toBe(true);
+      acknowledge(path, 0);
+      expect(bend().value).toBe(63);
+      expect(bank.nativeNamedParametersPending.value).toBe(false);
+      const oldField = bend();
+      bank.selectSlot('B');
+      send.mockClear();
+      oldField.setValue!(70);
+      expect(send).not.toHaveBeenCalled();
+    } finally { wrapper.unmount(); panel.goHome(); }
+  });
   it('validates host schema and persists controls only after an exact Native ACK for each bank', async () => {
     const { input, track, engine, send, acknowledge } = nativeSetup;
     input.slots.value[0]!.type = 'PHASER';
@@ -115,7 +170,8 @@ describe('Native shared Input and Track named parameter controls', () => {
     expect(input.nativeNamedParametersPending.value).toBe(true);
     expect(input.slots.value[0]!.namedParametersByType).toBeUndefined();
     expect(localStorage.getItem(storageKey)).toBe(before);
-    expect(send).toHaveBeenCalledWith('input', 0, { depth: 0, wet_mix: 0, rate_hz: 2 });
+    const mix = input.slots.value[0]!.value / 100;
+    expect(send).toHaveBeenCalledWith('input', 0, { depth: mix, wet_mix: mix, rate_hz: 2 });
     acknowledge('input', 0);
     expect(input.nativeNamedParametersPending.value).toBe(false);
     expect(input.slots.value[0]!.namedParametersByType?.PHASER).toEqual({ rate_hz: 2 });

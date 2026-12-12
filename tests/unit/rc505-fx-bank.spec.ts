@@ -49,6 +49,7 @@ async function loadNativeBankScenario(unacknowledged = new Set<number>()) {
   window.history.replaceState({}, '', '/?audio=native');
   const store = await import('../../src/ui/rc505/Rc505FxBankStore');
   const document = store.createFxPresetBankDocument('native', 'track', emptySlots() as never);
+  document.banks.B.slots = emptySlots() as typeof document.banks.B.slots; // legacy single-effect preset
   document.banks.B.slots[0]!.type = 'DELAY';
   document.activeBank = 'A';
   localStorage.setItem(store.fxPresetBankStorageKey('native', 'track'), store.serializeFxPresetBankDocument(document));
@@ -128,9 +129,9 @@ describe('RC-505 shared FX preset banks', () => {
     expect(banks.state.appliedBank).toBeNull(); expect(banks.canSelect.value).toBe(false);
     scope.stop();
   }, 45_000);
-  it('migrates the existing four rows to A by deep copy and initializes B–D empty', async () => {
+  it('migrates the existing four rows to A by deep copy and initializes B–D with bypassed LPF', async () => {
     vi.resetModules();
-    const { createFxPresetBankDocument } = await import('../../src/ui/rc505/Rc505FxBankStore');
+    const { createFxPresetBankDocument, createDefaultFxPresetSlots } = await import('../../src/ui/rc505/Rc505FxBankStore');
     const legacy = emptySlots() as Array<{ id: string; type: string; value: number; active: boolean; namedParametersByType?: Record<string, Record<string, number>> }>;
     legacy[0]!.type = 'DELAY';
     legacy[0]!.namedParametersByType = { DELAY: { delay_ms: 275 } };
@@ -138,9 +139,9 @@ describe('RC-505 shared FX preset banks', () => {
     const migrated = createFxPresetBankDocument('browser', 'track', legacy as never);
     expect(migrated.activeBank).toBe('A');
     expect(migrated.banks.A.slots).toEqual(legacy);
-    expect(migrated.banks.B.slots).toEqual(emptySlots());
-    expect(migrated.banks.C.slots).toEqual(emptySlots());
-    expect(migrated.banks.D.slots).toEqual(emptySlots());
+    expect(migrated.banks.B.slots).toEqual(createDefaultFxPresetSlots());
+    expect(migrated.banks.C.slots).toEqual(createDefaultFxPresetSlots());
+    expect(migrated.banks.D.slots).toEqual(createDefaultFxPresetSlots());
     legacy[0]!.namedParametersByType!.DELAY!.delay_ms = 20;
     expect(migrated.banks.A.slots[0]!.namedParametersByType?.DELAY?.delay_ms).toBe(275);
   });
@@ -197,7 +198,10 @@ describe('RC-505 shared FX preset banks', () => {
     expect(banks.state.appliedBank).toBe(null);
     expect(banks.state.requestedBank).toBe('B');
     expect(panel.slots.value[0]).toMatchObject({ id: 'A', type: 'DELAY' });
-    expect(setFxType).toHaveBeenCalledTimes(initialTypeWrites + 1);
+    // The legacy preset clears the three other default LPF slots as well.
+    expect(setFxType.mock.calls.slice(initialTypeWrites).map(([path, index]) => [path, index])).toEqual([
+      ['track', 0], ['track', 1], ['track', 2], ['track', 3],
+    ]);
     expect(banks.state.error).toMatch(/did not confirm all four/i);
     scope.stop();
   }, 15_000);

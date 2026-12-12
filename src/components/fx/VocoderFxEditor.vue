@@ -1,32 +1,36 @@
 <template>
   <section class="vocoder-editor" aria-label="VOCODER settings" data-vocoder-editor>
     <header class="editor-heading">
-      <strong>VOCODER</strong>
-      <span>FILTERBANK CARRIER</span>
+      <strong>{{ t('VOCODER') }}</strong>
+      <span>{{ t('FILTERBANK CARRIER') }}</span>
     </header>
     <div class="vocoder-controls">
       <label class="vocoder-control">
-        <span>FILTERBANK BANDS {{ parameters.bands }}</span>
+        <span>{{ t('FILTERBANK BANDS') }} {{ parameters.bands }}</span>
         <input aria-label="VOCODER filterbank bands" type="range" min="8" max="24" step="1" :value="parameters.bands" @input="setNumber('bands', $event)" />
       </label>
       <label class="vocoder-control">
-        <span>CARRIER</span>
+        <span>{{ t('CARRIER') }}</span>
         <select aria-label="VOCODER carrier" :value="parameters.carrier" @change="setNumber('carrier', $event)">
-          <option :value="0">Voice input</option>
-          <option :value="1">Internal saw</option>
-          <option :value="2">Internal square</option>
+          <option :value="0">{{ t('Voice input') }}</option>
+          <option :value="1">{{ t('Internal saw') }}</option>
+          <option :value="2">{{ t('Internal square') }}</option>
         </select>
       </label>
       <label class="vocoder-control">
-        <span>EFFECT MIX {{ Math.round(parameters.mixPercent) }}%</span>
+        <span>{{ t('EFFECT MIX') }} {{ Math.round(parameters.mixPercent) }}%</span>
         <input aria-label="VOCODER effect mix percent" type="range" min="0" max="100" step="1" :value="parameters.mixPercent" @input="setNumber('mixPercent', $event)" />
       </label>
     </div>
-    <p class="vocoder-note">Uses an envelope-following analysis filterbank to modulate the selected carrier. Formant shifting is unsupported and rejected.</p>
+    <p class="vocoder-note">{{ t('Uses an envelope-following analysis filterbank to modulate the selected carrier. Formant shifting is unsupported and rejected.') }}</p>
   </section>
 </template>
 
 <script setup lang="ts">
+import { useUiLanguage } from '../../composables/useUiLanguage';
+
+const { t } = useUiLanguage();
+
 import { computed } from 'vue';
 import {
   createDefaultVocoderParameters,

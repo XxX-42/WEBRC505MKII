@@ -249,6 +249,7 @@ export function createNativeRc505MemoryRuntime(port: NativeMemoryPort): Rc505Mem
   const assertStopped = (status: NativeStatus | null) => { const result = stopped(status); if (!result.allowed) throw new Error(result.reason); };
   return {
     revision,
+    hostId: () => port.status()?.hostIncarnationId,
     contentRevision,
     isPristine: () => {
       const status = port.status();
@@ -345,7 +346,7 @@ export function createNativeRc505MemoryRuntime(port: NativeMemoryPort): Rc505Mem
         semantics: { tempo, meter, fields },
         extensions: { WEBRC: { ...structuredClone(preservedExtensions), nativeMemory: settings, nativeOutputState: outputSettings(initial) } } };
     },
-    prepare: async (document: Rc505MemoryDocument, expectedRevision: string) => {
+    prepare: async (document: Rc505MemoryDocument, expectedRevision: string, source) => {
       if (port.pendingEdits?.() || revision() !== expectedRevision) throw new Error('Native Memory changed before preparation.');
       const transport = Transport.getInstance();
       const operationStartTransportMutationRevision = transport.projectMutationRevision;
@@ -353,7 +354,10 @@ export function createNativeRc505MemoryRuntime(port: NativeMemoryPort): Rc505Mem
       const expectedHostIncarnationId = port.status()?.hostIncarnationId;
       const current = await port.bridge.getStatus();
       assertStopped(current);
-      if (current.monitoringEnabled !== false) {
+      // Internal slot changes retain the current live route. External project
+      // files still require INPUT THRU off and cannot enable it.
+      const thru = source === 'slot' && current.monitoringEnabled === true;
+      if (current.monitoringEnabled !== thru) {
         throw new Error('Turn Native INPUT THRU off before opening a project.');
       }
       assertNoPendingAutoRec(port, current);
@@ -493,7 +497,7 @@ export function createNativeRc505MemoryRuntime(port: NativeMemoryPort): Rc505Mem
       }
       const decodedArchive = await decodeProjectArchive(document.archive);
       const importHostStatus = await port.bridge.getStatus();
-      if (importHostStatus.monitoringEnabled !== false) throw new Error('Native INPUT THRU changed before Memory preparation; no import was submitted.');
+      if (importHostStatus.monitoringEnabled !== thru) throw new Error('Native INPUT THRU changed before Memory preparation; no import was submitted.');
       if (JSON.stringify(panSnapshot(port, importHostStatus)) !== JSON.stringify(currentPans)) {
         throw new Error('Native PAN changed during Memory preparation; no import was submitted.');
       }
@@ -622,8 +626,8 @@ export function createNativeRc505MemoryRuntime(port: NativeMemoryPort): Rc505Mem
               throw new Error('Native host restarted during Memory readback; generation status is unverifiable and no stale settings were installed.');
             }
             port.publish(status, false);
-            if (status.monitoringEnabled || status.nativeRhythm?.enabled) {
-              throw new Error('Native Memory committed, but stopped Rhythm and INPUT THRU could not be confirmed.');
+            if (status.monitoringEnabled !== thru || status.nativeRhythm?.enabled) {
+              throw new Error('Native Memory committed, but stopped Rhythm and unchanged INPUT THRU could not be confirmed.');
             }
             if (targetRecQuantize !== undefined &&
                 (status.nativeMemory?.recQuantize !== targetRecQuantize || status.nativeRecordPlay?.quantize !== targetRecQuantize)) {
@@ -658,7 +662,7 @@ export function createNativeRc505MemoryRuntime(port: NativeMemoryPort): Rc505Mem
               if (transport.projectMutationRevision !== operationStartTransportMutationRevision) {
                 throw new Error('Native Memory committed, but transport changed before final synchronization; imported transport was not applied and Native rhythm may remain at the imported archive BPM.');
               }
-              if (readbackAcknowledged(finalStatus) &&
+              if (readbackAcknowledged(finalStatus) && finalStatus.monitoringEnabled === thru &&
                   JSON.stringify(panSnapshot(port, finalStatus)) === JSON.stringify(acknowledgedPans) &&
                   finalStatus.nativeRhythm?.available === true && finalStatus.nativeRhythm.bpm === document.semantics.tempo) {
                 // Commit opaque target metadata only after all ACKs survive the

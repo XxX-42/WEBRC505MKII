@@ -34,6 +34,9 @@ describe('semantic Memory UI sidecars', () => {
   it.each(['browser', 'native'] as const)('captures and recalls all four banks and switch profiles for %s after audio publication', async (mode) => {
     const h = harness(mode);
     h.documents.input.activeBank = 'C'; h.documents.track.activeBank = 'D';
+    // This legacy fixture has four empty engine rows, unlike new LPF banks.
+    h.documents.input.banks.C.slots = createEmptyFxPresetSlots();
+    h.documents.track.banks.D.slots = createEmptyFxPresetSlots();
     h.switches().input.C.mode = 'SINGLE'; h.switches().input.C.switchModes.B = 'MOMENT';
     h.switches().track.A.switchModes.D = 'MOMENT';
     const document = await h.runtime.capture();
@@ -61,6 +64,20 @@ describe('semantic Memory UI sidecars', () => {
     const document = await h.runtime.capture(), candidate = await h.runtime.prepare(document, h.runtime.revision());
     await expect(candidate.commit()).rejects.toBeInstanceOf(Rc505MemoryCommittedError);
     expect(h.commit).toHaveBeenCalledOnce(); expect(callback).toHaveBeenCalledOnce();
+  });
+
+  it('accepts confirmed LPF cutoff in official units without a legacy Hz field', async () => {
+    const h = harness('native');
+    const profile = h.documents.track.banks.B;
+    h.documents.track.activeBank = 'B';
+    profile.nativeParameters = profile.slots.map(() => ({ official_cutoff: 50 }));
+    (h.sourceDocument.extensions.WEBRC.nativeMemory as any).banks[1] = profile.slots.map(() => ({
+      effectId: 'filter.lpf', parameters: { official_cutoff: 50 }, bypassed: true,
+    }));
+    const document = await h.runtime.capture();
+    expect((document.extensions.WEBRC.rc505FxUi as any).banks.track.activeBank).toBe('B');
+    profile.slots[0].value = 12;
+    await expect(h.runtime.capture()).rejects.toThrow(/contradict/);
   });
 
   it('requires exact Native canonical proof and rejects contradictory saved named controls', async () => {

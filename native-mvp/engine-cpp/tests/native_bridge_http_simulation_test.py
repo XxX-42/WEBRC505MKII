@@ -159,6 +159,37 @@ def require(condition, message):
         raise AssertionError(message)
 
 
+def test_live_shared_catalog_switch(started):
+    """Swap active A in each shared bank and verify the audio callback, not just the HTTP write."""
+    require(started["nativeFx"].get("liveSharedCatalogReplacement"), "missing shared live FX capability")
+    for path, key in (("input", "inputCatalogSlots"), ("track", "catalogSlots")):
+        original = started["nativeFx"][key]
+        require(all(slot["effectId"] == "filter.lpf" and slot["appliedBypassed"]
+                    for slot in original), "empty shared slots must start as bypassed LPF")
+        revision = original[0]["appliedRevision"]
+        for effect, bypass in (("filter.lpf", False), ("radio", False), ("radio", True),
+                               ("radio", False), ("filter.lpf", False), ("filter.lpf", True)):
+            parameters = original[0]["parameters"] if effect == "filter.lpf" else {"drive": 50, "mix": 50}
+            code, result = request("/v1/native-fx/catalog-slot", "POST", {
+                "path": path, "slot": "A", "effectId": effect, "parameters": parameters,
+                "replaceParameters": True, "bypassed": bypass,
+            })
+            require(code == 200, f"{path} {effect} failed: {result.get('error')}")
+            for _ in range(80):
+                slot = result["nativeFx"][key][0]
+                if slot["appliedRevision"] == slot["requestedRevision"] > revision:
+                    break
+                time.sleep(0.01)
+                _, result = request("/v1/status")
+            require(slot["appliedRevision"] == slot["requestedRevision"] > revision and
+                    slot["effectId"] == effect and slot["appliedBypassed"] == bypass and
+                    slot["parameters"] == parameters and slot["prepared"] and not slot["processingFaulted"],
+                    f"{path} failed to acknowledge {effect}: {slot}")
+            require(result["engineRunning"] and result["hostIncarnationId"] == started["hostIncarnationId"]
+                    and result["nativeFx"][key][1:] == original[1:], "stream or adjacent slots changed")
+            revision = slot["appliedRevision"]
+
+
 def test_per_track_catalog_contract():
     path = "/v1/native-fx/catalog-slot"
     status, before = request("/v1/status")
@@ -412,6 +443,27 @@ def main():
         require(simulated_inputs and simulated_outputs, "simulation endpoints were not listed")
         require("SIMULATION ONLY" in simulated_inputs[0]["name"], "fake endpoint label is not explicit")
 
+        status, routes = request("/v1/audio/routes")
+        require(status == 200 and routes["inputs"][0]["channels"] == 2 and routes["outputs"][0]["channels"] == 2,
+                "missing Native channel catalog")
+        route = {"backend": "WASAPI", "outputBackend": "WASAPI", "inputDeviceId": "WASAPI:1",
+                 "outputDeviceId": "WASAPI:1", "inputChannel": 2, "inputChannelCount": 1,
+                 "outputChannel": 1, "outputChannelCount": 2, "sampleRate": 48000, "bufferFrames": 64}
+        status, selected = request("/v1/config/apply", "POST", route)
+        require(status == 200 and all(selected.get(k) == v for k, v in route.items()), ("route not confirmed", selected))
+        require(selected["monitoringEnabled"] is True, "first Native input must default to INPUT THRU")
+        status, muted = request("/v1/monitoring", "POST", {"enabled": False})
+        require(status == 200 and muted["monitoringEnabled"] is False, "manual INPUT THRU off was ignored")
+        status, reapplied = request("/v1/config/apply", "POST", route)
+        require(status == 200 and reapplied["monitoringEnabled"] is False, "route refresh reset an explicit mute")
+        for invalid in ({"inputChannel": 0}, {"inputChannelCount": 2}, {"outputChannel": 2},
+                        {"outputChannelCount": 3}, {"outputBackend": "UNKNOWN"}, {"inputDeviceName": "stale"}):
+            status, _ = request("/v1/config/apply", "POST", {**route, **invalid})
+            require(status == 400, ("invalid audio route accepted", invalid))
+        status, retained = request("/v1/status")
+        require(status == 200 and retained["inputChannel"] == 2 and retained["inputChannelCount"] == 1,
+                "rejected config replaced last confirmed audio route")
+
         status, configured = request("/v1/config/apply", "POST", {
             "backend": "WASAPI",
             "inputDeviceId": "WASAPI:1",
@@ -426,6 +478,23 @@ def main():
         require(status == 200 and started.get("engineRunning") is True, "fake stream did not expose simulated running state")
         status, engine_status = request("/v1/status")
         require(status == 200, "status endpoint failed after start")
+        meters = engine_status["mixerMeters"]
+        require(meters["version"] == 1 and len(meters["peaks"]) == 10 and all(
+            len(pair) == 2 and all(math.isfinite(value) and value >= 0 for value in pair)
+            for pair in meters["peaks"]), "mixer stereo signal snapshot invalid")
+        for invalid, expected in [({"muted": 1}, 400), ({"muted": True, "hostIncarnationId": "previous"}, 409)]:
+            require(request("/v1/mixer/input-mute", "POST", invalid)[0] == expected, "unsafe mute command accepted")
+        for mute in (True, False):
+            code, result = request("/v1/mixer/input-mute", "POST", {
+                "hostIncarnationId": engine_status["hostIncarnationId"], "muted": mute})
+            require(code == 200 and result["mixerMeters"]["inputMuteRequested"] is mute, "mute request rejected")
+            deadline = time.monotonic() + 1.0
+            while result["mixerMeters"]["inputMuted"] is not mute and time.monotonic() < deadline:
+                time.sleep(0.01)
+                result = request("/v1/status")[1]
+            require(result["mixerMeters"]["inputMuted"] is mute and result["engineRunning"]
+                    and result["monitoringEnabled"] == engine_status["monitoringEnabled"], "mute callback ACK failed")
+        test_live_shared_catalog_switch(engine_status)
         require(engine_status.get("nativeFx", {}).get("trackFxApplyAvailable") is True,
                 "host omitted callback-acknowledged per-track routing capability")
         for invalid in [{"trackId": 0, "enabled": False}, {"trackId": 6, "enabled": False},
@@ -786,6 +855,16 @@ def main():
 
         status, stopped = request("/v1/engine/stop", "POST", {})
         require(status == 200 and stopped.get("engineRunning") is False, "engine stop route failed in simulation")
+        # The following routing cases intentionally exercise enabled processors.
+        # Fresh LPFs are bypassed and type-only edits preserve the current switch.
+        for path, key in (("input", "inputCatalogSlots"), ("track", "catalogSlots")):
+            for row in stopped["nativeFx"][key]:
+                if row["bypassed"]:
+                    code, armed = request("/v1/native-fx/catalog-slot", "POST", {
+                        "path": path, "slot": row["slot"], "effectId": row["effectId"],
+                        "parameters": row["parameters"], "bypassed": False,
+                    })
+                    require(code == 200, f"unable to enable {path} {row['slot']}: {armed.get('error')}")
         status, configured = request("/v1/native-fx/catalog-slot", "POST", {
             "slot": "B",
             "effectId": "flanger",

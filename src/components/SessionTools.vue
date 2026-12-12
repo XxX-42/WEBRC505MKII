@@ -7,6 +7,7 @@ import { provideBrowserOnboarding } from '../composables/useBrowserOnboarding';
 import { useRc505Memory } from '../composables/useRc505Memory';
 import { useUiLanguage } from '../composables/useUiLanguage';
 import { readNativeLoadScreen } from '../ui/rc505/nativeLoadScreen';
+import UiDiagnosticText from './UiDiagnosticText.vue';
 
 const emit = defineEmits<{ close: []; 'setup-input': [] }>();
 const { t } = useUiLanguage();
@@ -96,11 +97,11 @@ onUnmounted(() => {
             </div>
           </template>
           <div v-else class="actions">
-            <button type="button" :disabled="projectBlocked" @click="run(exportFile)">{{ t('EXPORT PROJECT FILE') }}</button>
+            <button type="button" :disabled="busy || !!pending || !memory.state.exportAvailable" @click="run(exportFile)">{{ t('EXPORT PROJECT FILE') }}</button>
             <button type="button" :disabled="projectBlocked" @click="run(importFile)">{{ t('IMPORT PROJECT FILE') }}</button>
             <button type="button" :disabled="projectBlocked || !hasRecovery" @click="run(restore)">{{ t('RESTORE BEFORE SWITCH') }}</button>
           </div>
-          <p v-if="notice || (!memory.state.available && memory.state.reason)" role="status">{{ t(notice || memory.state.reason) }}</p>
+          <p v-if="notice || (!memory.state.available && memory.state.reason)" role="status"><UiDiagnosticText :message="notice || memory.state.reason" /></p>
         </section>
 
         <section>
@@ -110,8 +111,8 @@ onUnmounted(() => {
             <button type="button" :disabled="!performance.canStop" @click="run(() => engine.stopPerformanceRecording())">{{ t('STOP RECORDING') }}</button>
             <button type="button" :disabled="!performance.canExport" @click="run(async () => downloadLcdFile(await engine.exportPerformanceWav(), 'RC505-performance.wav'))">{{ t('EXPORT WAV') }}</button>
           </div>
-          <p>{{ t(performance.state.toUpperCase()) }} · {{ Math.floor(performance.durationSeconds) }} / {{ performance.maxSeconds }} s</p>
-          <p v-if="performance.message">{{ t(performance.message) }}</p>
+          <p>{{ t(performance.state.toUpperCase()) }} · {{ Math.floor(performance.durationSeconds) }} / {{ t('{count} seconds', { count: performance.maxSeconds }) }}</p>
+          <p v-if="performance.message"><UiDiagnosticText :message="performance.message" /></p>
         </section>
 
         <section v-if="audio.mode === 'browser'" :data-demo-state="demoState">
@@ -121,20 +122,20 @@ onUnmounted(() => {
             <button type="button" :disabled="!!capability.outputIssue || !!capability.inputIssue || audio.inputReady" @click="startRecording">{{ t('RECORD SETUP') }}</button>
           </div>
           <p role="status">{{ t(audio.inputReady ? 'INPUT READY · PRESS TRACK REC/PLAY' : 'MICROPHONE {state}', { state: t(microphonePermission.toUpperCase()) }) }}</p>
-          <p v-if="demoError || capability.outputIssue || capability.inputIssue">{{ t(demoError || capability.outputIssue?.message || capability.inputIssue?.message || '') }}</p>
+          <p v-if="demoError || capability.outputIssue || capability.inputIssue"><UiDiagnosticText :message="demoError || capability.outputIssue?.message || capability.inputIssue?.message || ''" /></p>
         </section>
 
         <section v-else>
           <h3>{{ t('NATIVE LOAD') }}</h3>
           <dl>
-            <dt>{{ t('SAMPLE RATE') }}</dt><dd>{{ nativeLoad.rate }}</dd>
-            <dt>{{ t('BUFFER') }}</dt><dd>{{ nativeLoad.block }}</dd>
-            <dt>{{ t('CALLBACK BUDGET') }}</dt><dd>{{ nativeLoad.deadline }}</dd>
-            <dt>{{ t('STATUS') }}</dt><dd>{{ t(nativeLoad.status) }} · {{ nativeLoad.configuration }}</dd>
+            <dt>{{ t('SAMPLE RATE') }}</dt><dd>{{ t(nativeLoad.rate) }}</dd>
+            <dt>{{ t('BUFFER') }}</dt><dd>{{ t(nativeLoad.block) }}</dd>
+            <dt>{{ t('CALLBACK BUDGET') }}</dt><dd>{{ t(nativeLoad.deadline) }}</dd>
+            <dt>{{ t('STATUS') }}</dt><dd>{{ t(nativeLoad.status) }} · {{ t(nativeLoad.configuration) }}</dd>
           </dl>
-          <p class="detail">{{ t(nativeLoad.detail) }}</p>
+          <p class="detail"><UiDiagnosticText :message="nativeLoad.detail" /></p>
         </section>
-        <p v-if="error" class="error" role="alert">{{ t(error) }}</p>
+        <p v-if="error" class="error" role="alert"><UiDiagnosticText :message="error" /></p>
       </section>
     </div>
   </Teleport>

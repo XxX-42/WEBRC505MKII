@@ -9,10 +9,82 @@ if(MSVC)
   add_compile_options(/utf-8 /Zc:lambda)
 endif()
 
+set(native_portable_sources
+  src/looper_core.cpp
+  src/dsp_primitives.cpp
+  src/native_output_stage.cpp
+  src/native_fdn16_reverb_processor.cpp
+  src/native_distortion_processor.cpp
+  src/native_preamp_processor.cpp
+  src/native_beat_repeat_processor.cpp
+  src/native_roll_processor.cpp
+  src/native_freeze_processor.cpp
+  src/native_beat_scatter_processor.cpp
+  src/native_tape_echo_processor.cpp
+  src/native_reverse_delay_processor.cpp
+  src/native_panning_delay_processor.cpp
+  src/native_mod_delay_processor.cpp
+  src/native_chorus_processor.cpp
+  src/native_phaser_processor.cpp
+  src/native_autopan_processor.cpp
+  src/native_vinyl_flick_processor.cpp
+  src/native_dynamics_processor.cpp
+  src/native_flanger_processor.cpp
+  src/native_stereo_enhance_processor.cpp
+  src/native_fx_catalog.cpp
+  src/native_electric_processor.cpp
+  src/native_g2b_processor.cpp
+  src/native_rhythm_engine.cpp
+  src/native_pitch_processor.cpp
+  src/native_poly_pitch_processor.cpp
+  src/native_auto_riff_core.cpp
+  src/native_hrm_auto_core.cpp
+  src/native_hrm_auto_processor.cpp
+  src/native_robot_core.cpp
+  src/native_vocoder_core.cpp
+  src/native_osc_voc_core.cpp
+  src/native_osc_voc_processor.cpp
+  src/native_osc_bot_core.cpp
+  src/native_osc_bot_processor.cpp
+)
+
+if(EMSCRIPTEN)
+  add_executable(rc505-browser-dsp src/browser_wasm_rack.cpp src/browser_pcm_history.cpp ${native_portable_sources})
+  target_include_directories(rc505-browser-dsp PRIVATE include)
+  target_include_directories(rc505-browser-dsp SYSTEM PRIVATE third_party/signalsmith/include)
+  target_compile_options(rc505-browser-dsp PRIVATE -fwasm-exceptions -msimd128)
+  target_link_options(rc505-browser-dsp PRIVATE
+    --no-entry -fwasm-exceptions -msimd128 -sSTANDALONE_WASM=1
+    # Each small FX or mixer node gets its own heap. The transport rack below
+    # owns the bulk loop allocation. Large effects grow their heap at prepare.
+    -sALLOW_MEMORY_GROWTH=1 -sINITIAL_HEAP=1048576 -sMAXIMUM_MEMORY=1610612736)
+  set_target_properties(rc505-browser-dsp PROPERTIES SUFFIX ".wasm")
+  add_executable(rc505-browser-rack src/browser_wasm_rack.cpp src/browser_pcm_history.cpp ${native_portable_sources})
+  target_include_directories(rc505-browser-rack PRIVATE include)
+  target_include_directories(rc505-browser-rack SYSTEM PRIVATE third_party/signalsmith/include)
+  target_compile_options(rc505-browser-rack PRIVATE -fwasm-exceptions -msimd128 -sSHARED_MEMORY=1)
+  target_link_options(rc505-browser-rack PRIVATE
+    --no-entry -fwasm-exceptions -msimd128 -sSHARED_MEMORY=1
+    -sMODULARIZE=1 -sEXPORT_ES6=1 -sENVIRONMENT=web,worker -sFILESYSTEM=0
+    -sALLOW_MEMORY_GROWTH=1 -sINITIAL_MEMORY=33554432 -sMAXIMUM_MEMORY=1610612736)
+  set_target_properties(rc505-browser-rack PROPERTIES SUFFIX ".mjs")
+  add_executable(rc505-browser-pitch src/browser_wasm_pitch.cpp src/native_poly_pitch_processor.cpp)
+  target_include_directories(rc505-browser-pitch PRIVATE include)
+  target_include_directories(rc505-browser-pitch SYSTEM PRIVATE third_party/signalsmith/include)
+  target_compile_options(rc505-browser-pitch PRIVATE -fwasm-exceptions -msimd128)
+  # Keep one streaming voice within the existing LIVE_FX budget of 20 WASM pages.
+  target_link_options(rc505-browser-pitch PRIVATE --no-entry -fwasm-exceptions -msimd128 -sSTANDALONE_WASM=1
+    -sINITIAL_MEMORY=1310720 -sALLOW_MEMORY_GROWTH=0 -sABORTING_MALLOC=0)
+  set_target_properties(rc505-browser-pitch PROPERTIES SUFFIX ".wasm")
+  return()
+endif()
+
 option(ENABLE_ASIO "Enable ASIO backend support when the local SDK is available" OFF)
 set(ASIOSDK_DIR "" CACHE PATH "Path to the Steinberg ASIO SDK root")
 option(NATIVE_PORTABLE_TESTS_ONLY "Build the device-free Native DSP/rhythm tests without fetching Windows audio or bridge dependencies" OFF)
 option(NATIVE_BRIDGE_SIMULATION_ONLY "Build a test-only HTTP host with a fake no-audio RtAudio endpoint" OFF)
+set(NATIVE_BRIDGE_LISTEN_PORT "17755" CACHE STRING "Loopback port for the real Native audio host")
+set(NATIVE_BRIDGE_UI_PORT "" CACHE STRING "Restrict the real Native host to the given loopback UI port when set")
 option(NATIVE_ENABLE_RUBBERBAND_HQ "Enable Native offline HQ_RENDER with Rubber Band R2/R3 (GPL-2.0-or-later dependency)" OFF)
 option(NATIVE_PREAMP_EXPERIMENTAL_STABLE_ADAA "Enable the experimental constant-cancelled PREAMP ADAA arithmetic candidate (not quality accepted; default OFF)" OFF)
 set(RUBBERBAND_INCLUDE_DIR "" CACHE PATH "Directory containing rubberband/RubberBandStretcher.h")
@@ -193,44 +265,7 @@ enable_strict_warnings(project_archive_codec_interop)
 
 if(NATIVE_PORTABLE_TESTS_ONLY)
 
-  add_library(native_dsp_portable STATIC
-    src/looper_core.cpp
-    src/dsp_primitives.cpp
-    src/native_output_stage.cpp
-    src/native_fdn16_reverb_processor.cpp
-    src/native_distortion_processor.cpp
-    src/native_preamp_processor.cpp
-    src/native_beat_repeat_processor.cpp
-    src/native_roll_processor.cpp
-    src/native_freeze_processor.cpp
-    src/native_beat_scatter_processor.cpp
-    src/native_tape_echo_processor.cpp
-    src/native_reverse_delay_processor.cpp
-    src/native_panning_delay_processor.cpp
-    src/native_mod_delay_processor.cpp
-    src/native_chorus_processor.cpp
-    src/native_phaser_processor.cpp
-    src/native_autopan_processor.cpp
-    src/native_vinyl_flick_processor.cpp
-    src/native_dynamics_processor.cpp
-    src/native_flanger_processor.cpp
-    src/native_stereo_enhance_processor.cpp
-    src/native_fx_catalog.cpp
-    src/native_electric_processor.cpp
-    src/native_g2b_processor.cpp
-    src/native_rhythm_engine.cpp
-    src/native_pitch_processor.cpp
-    src/native_poly_pitch_processor.cpp
-    src/native_auto_riff_core.cpp
-    src/native_hrm_auto_core.cpp
-    src/native_hrm_auto_processor.cpp
-    src/native_robot_core.cpp
-    src/native_vocoder_core.cpp
-    src/native_osc_voc_core.cpp
-    src/native_osc_voc_processor.cpp
-    src/native_osc_bot_core.cpp
-    src/native_osc_bot_processor.cpp
-  )
+  add_library(native_dsp_portable STATIC ${native_portable_sources})
   target_include_directories(native_dsp_portable PUBLIC include)
   target_include_directories(native_dsp_portable SYSTEM PUBLIC third_party/signalsmith/include)
   enable_native_preamp_experimental_adaa(native_dsp_portable)
@@ -1000,15 +1035,23 @@ if(ENABLE_ASIO)
     message(FATAL_ERROR "ENABLE_ASIO requires ASIOSDK_DIR.")
   endif()
 
-  file(GLOB ASIO_COMMON_SOURCES "${ASIOSDK_DIR}/common/*.cpp")
-  file(GLOB ASIO_HOST_SOURCES "${ASIOSDK_DIR}/host/*.cpp")
-
-  if(NOT ASIO_COMMON_SOURCES OR NOT ASIO_HOST_SOURCES)
-    message(FATAL_ERROR "ASIOSDK_DIR is missing ASIO SDK source files.")
+  if(NOT WIN32 OR NOT EXISTS "${ASIOSDK_DIR}/host/pc/asiolist.cpp" OR
+     NOT EXISTS "${ASIOSDK_DIR}/common/asio.cpp" OR
+     NOT EXISTS "${ASIOSDK_DIR}/host/asiodrivers.cpp")
+    message(FATAL_ERROR "ASIOSDK_DIR must point to the Windows ASIO SDK root.")
   endif()
 
-  target_sources(rtaudio PRIVATE ${ASIO_COMMON_SOURCES} ${ASIO_HOST_SOURCES})
-  target_include_directories(rtaudio PUBLIC "${ASIOSDK_DIR}/common" "${ASIOSDK_DIR}/host")
+  # RtAudio owns the driver list. Use the same ASIOExit guard as its wrapper.
+  file(READ "${ASIOSDK_DIR}/common/asio.cpp" ASIO_WRAPPER)
+  string(REPLACE "asioDrivers->removeCurrentDriver();"
+    "if (asioDrivers) asioDrivers->removeCurrentDriver();" ASIO_WRAPPER "${ASIO_WRAPPER}")
+  set(ASIO_WRAPPER_PATH "${CMAKE_CURRENT_BINARY_DIR}/asio_rtaudio_wrapper.cpp")
+  file(CONFIGURE OUTPUT "${ASIO_WRAPPER_PATH}" CONTENT "${ASIO_WRAPPER}" @ONLY)
+  target_sources(rtaudio PRIVATE "${ASIO_WRAPPER_PATH}"
+    "${ASIOSDK_DIR}/host/asiodrivers.cpp" "${ASIOSDK_DIR}/host/pc/asiolist.cpp")
+  target_include_directories(rtaudio BEFORE PRIVATE
+    "${ASIOSDK_DIR}/common" "${ASIOSDK_DIR}/host" "${ASIOSDK_DIR}/host/pc")
+  target_compile_definitions(rtaudio PRIVATE __WINDOWS_ASIO__)
   target_compile_definitions(rtaudio PUBLIC RTAUDIO_API_ASIO)
 endif()
 
@@ -1060,8 +1103,27 @@ enable_native_preamp_experimental_adaa(native_audio_core)
 enable_rubberband_hq(native_audio_core)
 
 add_executable(native_bridge_host src/native_bridge_host.cpp)
+if(NOT NATIVE_BRIDGE_LISTEN_PORT MATCHES "^[1-9][0-9]*$" OR NATIVE_BRIDGE_LISTEN_PORT GREATER 65535)
+  message(FATAL_ERROR "NATIVE_BRIDGE_LISTEN_PORT must be an integer from 1 to 65535.")
+endif()
+target_compile_definitions(native_bridge_host PRIVATE WEBRC_NATIVE_DEFAULT_PORT=${NATIVE_BRIDGE_LISTEN_PORT})
+if(NOT NATIVE_BRIDGE_UI_PORT STREQUAL "")
+  if(NOT NATIVE_BRIDGE_UI_PORT MATCHES "^[1-9][0-9]*$" OR NATIVE_BRIDGE_UI_PORT GREATER 65535)
+    message(FATAL_ERROR "NATIVE_BRIDGE_UI_PORT must be an integer from 1 to 65535.")
+  endif()
+  target_compile_definitions(native_bridge_host PRIVATE WEBRC_NATIVE_UI_PORT_TEXT="${NATIVE_BRIDGE_UI_PORT}")
+endif()
 target_link_libraries(native_bridge_host PRIVATE native_audio_core httplib::httplib nlohmann_json::nlohmann_json)
+if(WIN32 AND ENABLE_ASIO)
+  target_include_directories(native_bridge_host PRIVATE "${ASIOSDK_DIR}/common" "${ASIOSDK_DIR}/host" "${ASIOSDK_DIR}/host/pc")
+endif()
 copy_native_notices_next_to(native_bridge_host)
+if(ENABLE_ASIO AND EXISTS "${ASIOSDK_DIR}/LICENSE.txt")
+  add_custom_command(TARGET native_bridge_host POST_BUILD
+    COMMAND ${CMAKE_COMMAND} -E make_directory "$<TARGET_FILE_DIR:native_bridge_host>/THIRD_PARTY/steinberg-asio"
+    COMMAND ${CMAKE_COMMAND} -E copy_if_different "${ASIOSDK_DIR}/LICENSE.txt"
+      "$<TARGET_FILE_DIR:native_bridge_host>/THIRD_PARTY/steinberg-asio/LICENSE.txt")
+endif()
 if(WIN32)
   target_link_libraries(native_bridge_host PRIVATE ws2_32 bcrypt)
 endif()

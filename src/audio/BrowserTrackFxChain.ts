@@ -484,7 +484,7 @@ export class BrowserTrackFxChain {
 
   getStatus(trackId: number): BrowserTrackFxStatus {
     const wasm = signalsmithLiveWasmSnapshot(this.context);
-    const wasmResourceNote = `Live Signalsmith WASM reserved ${formatMiB(wasm.reservedBytes)} / ${formatMiB(SIGNALSMITH_LIVE_WASM_BUDGET_BYTES)} per AudioContext (${wasm.liveFxProcessorCount} LIVE_FX, ${wasm.livePolyProcessorCount} LIVE_POLY; ${formatMiB(wasm.measuredBytes)} measured linear-memory capacity). Per-node ceilings: 1.25 MiB LIVE_FX, 4 MiB LIVE_POLY. ${wasm.pendingCount} pending; ${wasm.releaseUnconfirmedCount} disposal(s) unconfirmed. The maximum steady graph is 84 LIVE_FX plus five LIVE_POLY processors (125 MiB total), leaving 3 MiB for replacements; larger candidates can be refused while keeping the incumbent. This cap covers WASM linear memory only, not loop buffers, JavaScript heap, browser RSS, HQ export, or realtime performance.`;
+    const wasmResourceNote = `Live Signalsmith WASM reserved ${formatMiB(wasm.reservedBytes)} / ${formatMiB(SIGNALSMITH_LIVE_WASM_BUDGET_BYTES)} per AudioContext (${wasm.liveFxProcessorCount} LIVE_FX, ${wasm.livePolyProcessorCount} LIVE_POLY; ${formatMiB(wasm.measuredBytes)} measured linear-memory capacity). Reservations: 1.25 MiB per LIVE_FX voice, 4 MiB per LIVE_POLY processor. ${wasm.pendingCount} pending; ${wasm.releaseUnconfirmedCount} disposal(s) unconfirmed. The maximum steady graph reserves 84 LIVE_FX voices and five LIVE_POLY processors (125 MiB total), leaving 3 MiB for replacements. This cap covers WASM linear memory only.`;
     return {
       trackId,
       available: true,

@@ -2,19 +2,19 @@
   <section class="g2b-editor" aria-label="G2B settings" data-g2b-editor>
     <header class="editor-heading">
       <strong>G2B</strong>
-      <span>OCTAVE-DOWN TRACKER / CLEAN-ROOM MODEL</span>
+      <span>{{ t('OCTAVE-DOWN TRACKER / CLEAN-ROOM MODEL') }}</span>
     </header>
     <div class="g2b-controls">
       <label class="g2b-control">
-        <span>TRACKING {{ Math.round(parameters.tracking) }}%</span>
+        <span>{{ t('TRACKING') }} {{ Math.round(parameters.tracking) }}%</span>
         <input aria-label="G2B tracking sensitivity" type="range" min="0" max="100" step="1" :value="parameters.tracking" @input="setNumber('tracking', $event)" />
       </label>
       <label class="g2b-control">
-        <span>OCTAVE BLEND {{ Math.round(parameters.blend) }}%</span>
+        <span>{{ t('OCTAVE BLEND') }} {{ Math.round(parameters.blend) }}%</span>
         <input aria-label="G2B sub octave blend" type="range" min="0" max="100" step="1" :value="parameters.blend" @input="setNumber('blend', $event)" />
       </label>
       <label class="g2b-control">
-        <span>BODY {{ Math.round(parameters.body) }} Hz</span>
+        <span>{{ t('BODY') }} {{ Math.round(parameters.body) }} {{ t('Hz') }}</span>
         <input aria-label="G2B body cutoff hertz" type="range" min="0" max="100" step="1" :value="bodyPosition" :aria-valuetext="`${Math.round(parameters.body)} Hz`" @input="setNumber('body', $event)" />
       </label>
     </div>
@@ -22,6 +22,10 @@
 </template>
 
 <script setup lang="ts">
+import { useUiLanguage } from '../../composables/useUiLanguage';
+
+const { t } = useUiLanguage();
+
 import { computed } from 'vue';
 import { sanitizeG2bParameters, type G2bParameters } from '../../audio/g2bParameters';
 

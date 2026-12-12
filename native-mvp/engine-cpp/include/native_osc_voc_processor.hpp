@@ -27,6 +27,9 @@ public:
     [[nodiscard]] bool synchronizeFrame(std::uint64_t absoluteFrame) noexcept {
         return core_.synchronizeFrame(absoluteFrame);
     }
+    [[nodiscard]] bool replacePendingWithAllNotesOff(std::uint64_t absoluteFrame) noexcept {
+        return core_.replacePendingWithAllNotesOff(absoluteFrame);
+    }
     [[nodiscard]] std::size_t queuedEventCount() const noexcept { return core_.queuedEventCount(); }
     [[nodiscard]] std::uint64_t overflowEventCount() const noexcept { return core_.overflowEventCount(); }
     [[nodiscard]] std::uint64_t lateEventCount() const noexcept { return core_.lateEventCount(); }

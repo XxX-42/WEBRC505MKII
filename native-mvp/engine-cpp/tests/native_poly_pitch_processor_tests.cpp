@@ -262,6 +262,27 @@ void testHostFallbackConditionsRemainExplicit() {
         NativePitchFallbackReason::ProcessorNotPrepared);
 }
 
+void testConnectedFxRetuneInCallback() {
+    constexpr unsigned int rate = 48000U;
+    NativePolyPitchProcessor processor;
+    assert(processor.prepareConnectedFx(rate, 1U));
+    assert(processor.latencySamples() == 1152U);
+    std::vector<float> tone(rate);
+    for (unsigned int frame = 0; frame < rate; ++frame) {
+        tone[frame] = static_cast<float>(0.3 * std::sin(2.0 * kPi * 220.0 * frame / rate));
+    }
+    test_alloc::beginTracking();
+    assert(processor.setConnectedFxShape(12.0f, 8000.0f, 0.0f, 0.0f, false));
+    for (unsigned int frame = 0; frame < rate; frame += 64U) {
+        if (frame == rate / 2U) assert(processor.setConnectedFxShape(-12.0f, 8000.0f, 3.0f, 220.0f, true));
+        assert(processor.processInterleaved(tone.data() + frame, 64U, 1U));
+    }
+    test_alloc::endTracking();
+    assert(test_alloc::count() == 0U);
+    assert(powerAt(tone, 7200U, 21600U, rate, 440.0) > 100.0 * powerAt(tone, 7200U, 21600U, rate, 220.0));
+    assert(powerAt(tone, 31200U, 45600U, rate, 110.0) > 100.0 * powerAt(tone, 31200U, 45600U, rate, 220.0));
+}
+
 void testOfficialBendExtendedRangeKeepsLegacyContract() {
     NativePolyPitchProcessor processor;
     assert(processor.prepareForFx(48000U));
@@ -287,6 +308,7 @@ void testOfficialBendExtendedRangeKeepsLegacyContract() {
 
 int main() {
     testOfficialBendExtendedRangeKeepsLegacyContract();
+    testConnectedFxRetuneInCallback();
     testConfigurationAndReportedLatency();
     testCatalogPresetSpectralAccuracyAcrossFullRange();
     testUnityPitchRetainsSignalAfterReportedLatency();

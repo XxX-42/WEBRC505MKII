@@ -52,9 +52,9 @@ bool NativePhaserProcessor::setConfig(const PhaserProcessorConfig& config, std::
         config.directLevel < 0.0f || config.directLevel > 1.0f ||
         config.effectLevel < 0.0f || config.effectLevel > 1.0f ||
         config.rateHz < (config.officialControls ? 0.001f : 0.05f) ||
-        config.rateHz > (config.officialControls ? 100.0f : 10.0f) ||
+        config.rateHz > (config.officialControls ? 100.0f : kLegacyMaximumRateHz) ||
         config.depth < 0.0f || config.depth > 1.0f ||
-        config.feedback < -0.9f || config.feedback > 0.9f ||
+        config.feedback < -kMaximumFeedback || config.feedback > kMaximumFeedback ||
         config.wetMix < 0.0f || config.wetMix > 1.0f) {
         return false;
     }

@@ -2,11 +2,11 @@
   <section class="auto-riff-editor" aria-label="AUTO RIFF experimental settings" data-auto-riff-editor>
     <header class="editor-heading">
       <strong>AUTO RIFF <span>(EXPERIMENTAL)</span></strong>
-      <span>ONSET-TRIGGERED SCALE QUANTIZATION</span>
+      <span>{{ t('ONSET-TRIGGERED SCALE QUANTIZATION') }}</span>
     </header>
     <div class="auto-riff-controls">
       <label class="auto-riff-control">
-        <span>SCALE</span>
+        <span>{{ t('SCALE') }}</span>
         <select aria-label="AUTO RIFF scale" :value="parameters.scale" @change="setNumber('scale', $event)">
           <option v-for="scale in AUTO_RIFF_SCALE_OPTIONS" :key="scale.value" :value="scale.value">
             {{ scale.label }}
@@ -14,7 +14,7 @@
         </select>
       </label>
       <label class="auto-riff-control">
-        <span>STEP RATE</span>
+        <span>{{ t('STEP RATE') }}</span>
         <select aria-label="AUTO RIFF step rate in beats" :value="parameters.rateBeats" @change="setNumber('rateBeats', $event)">
           <option v-for="rate in AUTO_RIFF_RATE_OPTIONS" :key="rate" :value="rate">
             {{ rateLabel(rate) }}
@@ -22,19 +22,23 @@
         </select>
       </label>
       <label class="auto-riff-control">
-        <span>ONSET SENSITIVITY {{ Math.round(parameters.sensitivityPercent) }}%</span>
+        <span>{{ t('ONSET SENSITIVITY') }} {{ Math.round(parameters.sensitivityPercent) }}%</span>
         <input aria-label="AUTO RIFF onset sensitivity percent" type="range" min="0" max="100" step="1" :value="parameters.sensitivityPercent" @input="setNumber('sensitivityPercent', $event)" />
       </label>
       <label class="auto-riff-control">
-        <span>EFFECT MIX {{ Math.round(parameters.mixPercent) }}%</span>
+        <span>{{ t('EFFECT MIX') }} {{ Math.round(parameters.mixPercent) }}%</span>
         <input aria-label="AUTO RIFF effect mix percent" type="range" min="0" max="100" step="1" :value="parameters.mixPercent" @input="setNumber('mixPercent', $event)" />
       </label>
     </div>
-    <p class="auto-riff-note">Experimental pitch sequencing. Sensitivity sets the onset threshold; mix controls the pitch-shifted signal.</p>
+    <p class="auto-riff-note">{{ t('Experimental pitch sequencing. Sensitivity sets the onset threshold; mix controls the pitch-shifted signal.') }}</p>
   </section>
 </template>
 
 <script setup lang="ts">
+import { useUiLanguage } from '../../composables/useUiLanguage';
+
+const { t } = useUiLanguage();
+
 import { computed } from 'vue';
 import {
   AUTO_RIFF_RATE_OPTIONS,

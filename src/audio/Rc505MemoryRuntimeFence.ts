@@ -10,21 +10,30 @@ export interface Rc505MemoryRuntimeContext {
 
 export function fenceRc505MemoryRuntime(runtime: Rc505MemoryRuntime, context: Rc505MemoryRuntimeContext): Rc505MemoryRuntime {
   const revision = () => JSON.stringify([context.revision(), context.active(), runtime.revision()]);
+  const inactive = { allowed: false, reason: 'This Memory belongs to an inactive audio backend.' };
   const assert = (expected: string) => {
     if (!context.active() || revision() !== expected) throw new Error('Audio backend changed during Memory operation; switch canceled.');
   };
   return {
+    hostId: runtime.hostId,
     revision,
     contentRevision: () => runtime.contentRevision?.() ?? runtime.revision(),
     isPristine: () => context.active() ? runtime.isPristine?.() ?? null : null,
-    canSwitch: () => context.active() ? runtime.canSwitch() : { allowed: false, reason: 'This Memory belongs to an inactive audio backend.' },
-    capture: async () => { const expected = revision(); assert(expected); const document = await runtime.capture(); assert(expected); return document; },
-    prepare: async (document, expected) => {
+    canSwitch: () => context.active() ? runtime.canSwitch() : inactive,
+    canExport: () => context.active() ? runtime.canExport?.() ?? runtime.canSwitch() : inactive,
+    capture: async (exportOnly = false) => {
+      const expected = revision();
+      assert(expected);
+      const document = await (exportOnly ? runtime.capture(true) : runtime.capture());
+      assert(expected);
+      return document;
+    },
+    prepare: async (document, expected, source) => {
       assert(expected);
       const rawRevision = runtime.revision();
       const release = context.acquire();
       let prepared: Awaited<ReturnType<Rc505MemoryRuntime['prepare']>> | undefined;
-      try { prepared = await runtime.prepare(document, rawRevision); assert(expected); }
+      try { prepared = await runtime.prepare(document, rawRevision, source); assert(expected); }
       catch (error) { try { await prepared?.dispose(); } finally { release(); } throw error; }
       let disposed = false;
       return {

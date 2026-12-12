@@ -11,6 +11,9 @@ namespace {
 constexpr double kYinThreshold = 0.16;
 constexpr double kMinimumVoicedRms = 0.003;
 constexpr std::array<unsigned int, 8U> kRiffDegrees{{0U, 1U, 2U, 4U, 5U, 4U, 2U, 1U}};
+// Existing software-authored Browser phrase. The final negative degree is
+// its lower pickup. Both presets use the same timing and synthesis engine.
+constexpr std::array<int, 8U> kBrowserRiffDegrees{{0, 2, 4, 6, 4, 2, 0, -2}};
 
 [[nodiscard]] bool isFiniteRange(float value, float minimum, float maximum) noexcept {
     return std::isfinite(value) && value >= minimum && value <= maximum;
@@ -232,7 +235,7 @@ void NativeAutoRiffCore::YinTracker::analyzeFrame() noexcept {
     ++analysisSerial;
 }
 
-bool NativeAutoRiffCore::prepare(unsigned int sampleRate) noexcept {
+bool NativeAutoRiffCore::prepare(unsigned int sampleRate, bool browserPreset) noexcept {
     prepared_ = false;
     sampleRate_ = 0U;
     detectorLatencySamples_ = 0U;
@@ -242,9 +245,13 @@ bool NativeAutoRiffCore::prepare(unsigned int sampleRate) noexcept {
         static_cast<double>(sampleRate) / 12000.0)));
     const unsigned int detectorRate = static_cast<unsigned int>(std::lround(
         static_cast<double>(sampleRate) / static_cast<double>(decimation)));
-    if (!detector_.configure(detectorRate) || !shifter_.prepareForFx(sampleRate, 0.0f)) return false;
+    if (!detector_.configure(detectorRate)) return false;
+    const bool shifterReady = browserPreset
+        ? shifter_.prepareConnectedFx(sampleRate, kMaximumChannels) : shifter_.prepareForFx(sampleRate);
+    if (!shifterReady) return false;
 
     sampleRate_ = sampleRate;
+    browserPreset_ = browserPreset;
     detectorDecimation_ = decimation;
     const double analysisDelay = (static_cast<double>(detector_.frameSamples) +
         static_cast<double>(detector_.hopSamples)) * decimation;
@@ -336,6 +343,7 @@ bool NativeAutoRiffCore::setParameter(std::string_view name, float value) noexce
 
 bool NativeAutoRiffCore::setTempoBpm(float bpm) noexcept {
     if (!prepared_ || !isFiniteRange(bpm, kMinimumTempoBpm, kMaximumTempoBpm)) return false;
+    if (tempoBpm_ == bpm) return true;
     tempoBpm_ = bpm;
     stepPeriodSamples_ = calculateStepPeriod();
     if (sequenceRunning_) nextStepSample_ = sampleCursor_ + stepPeriodSamples_;
@@ -344,6 +352,7 @@ bool NativeAutoRiffCore::setTempoBpm(float bpm) noexcept {
 
 bool NativeAutoRiffCore::setQuarterNotesPerMeasure(float beats) noexcept {
     if (!prepared_ || !isFiniteRange(beats, 0.125f, 128.0f)) return false;
+    if (quarterNotesPerMeasure_ == beats) return true;
     quarterNotesPerMeasure_ = beats;
     stepPeriodSamples_ = calculateStepPeriod();
     if (sequenceRunning_) nextStepSample_ = sampleCursor_ + stepPeriodSamples_;
@@ -428,6 +437,22 @@ void NativeAutoRiffCore::advanceSequenceAt(std::uint64_t absoluteFrame) noexcept
 
 float NativeAutoRiffCore::calculateStepSemitones() const noexcept {
     if (rootMidiNote_ < 0 || scale_ > 4U) return 0.0f;
+    if (browserPreset_) {
+        const unsigned int phraseScale = officialKey_ >= 0 ? 1U : scale_;
+        const int degreeCount = phraseScale == 0U ? 12 : (phraseScale == 4U ? 5 : 7);
+        const int degree = kBrowserRiffDegrees[stepIndex_ % kRiffLength];
+        // Offset a signed degree by an octave before indexing the scale.
+        const unsigned int offsetDegree = static_cast<unsigned int>(degreeCount + degree);
+        int semitones = scaleDegreeSemitone(phraseScale, offsetDegree) - 12;
+        if (officialKey_ >= 0) {
+            const auto sourceMidi = sourceHeld() ? std::lround(heldMidi_) :
+                std::lround(69.0 + 12.0 * std::log2(static_cast<double>(detectedFrequencyHz_) / 440.0));
+            const auto tonic = officialKey_ + 12L * std::lround(
+                static_cast<double>(rootMidiNote_ - officialKey_) / 12.0);
+            semitones += static_cast<int>(tonic - sourceMidi);
+        }
+        return static_cast<float>(std::clamp(semitones, -24, 24));
+    }
     if (officialKey_ >= 0) {
         const float source = sourceHeld() ? heldMidi_
             : static_cast<float>(69.0 + 12.0 * std::log2(static_cast<double>(detectedFrequencyHz_) / 440.0));

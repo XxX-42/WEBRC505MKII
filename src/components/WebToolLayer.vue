@@ -15,7 +15,7 @@
         {{ t('AUDIO SETTINGS') }}
       </button>
       <button class="tool-btn" type="button" @click="showEnhanced = true">{{ t('ENHANCED') }}</button>
-      <p v-if="monitoringError" class="thru-error" role="alert">{{ t(monitoringError) }}</p>
+      <p v-if="monitoringError" class="thru-error" role="alert"><UiDiagnosticText :message="monitoringError" /></p>
     </div>
 
     <LatencyTuner class="tool-latency" />
@@ -35,11 +35,12 @@ import BrowserAudioSettings from './BrowserAudioSettings.vue';
 import LatencyTuner from './LatencyTuner.vue';
 import EnhancedTools from './EnhancedTools.vue';
 import SessionTools from './SessionTools.vue';
+import UiDiagnosticText from './UiDiagnosticText.vue';
 import { useMonitoringControls } from '../composables/useMonitoringControls';
 import { useUiLanguage } from '../composables/useUiLanguage';
 
 defineEmits<{ 'setup-input': [] }>();
-const { t } = useUiLanguage();
+const { t, feedback } = useUiLanguage();
 
 const engine = AudioEngine.getInstance();
 const showEnhanced = ref(false);
@@ -52,11 +53,11 @@ const monitoringError = monitoring.error;
 const monitoringPending = monitoring.pending;
 const monitoringReady = monitoring.ready;
 const monitoringDisabled = computed(() => !monitoringReady.value || monitoringPending.value);
-const thruDisabledTitle = computed(() => !monitoringReady.value ? t(monitoring.unavailableReason.value) : undefined);
+const thruDisabledTitle = computed(() => !monitoringReady.value ? feedback(monitoring.unavailableReason.value) : undefined);
 const thruAriaLabel = computed(() => monitoringPending.value
   ? t('Changing direct monitoring state')
   : !monitoringReady.value
-    ? t('Direct monitoring unavailable: {reason}', { reason: t(monitoring.unavailableReason.value) })
+    ? t('Direct monitoring unavailable: {reason}', { reason: feedback(monitoring.unavailableReason.value) })
     : isThruActive.value ? t('Disable direct monitoring') : t('Enable direct monitoring'));
 let unsubscribeStatus: (() => void) | null = null;
 const AUDIO_SETTINGS_EVENT = 'rc505-open-audio-settings';

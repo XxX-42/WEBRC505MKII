@@ -1,5 +1,5 @@
 import { Rc505MemoryCommittedError, rc505MemoryContentKey, type Rc505Json, type Rc505MemoryDocument, type Rc505MemoryRuntime } from '../audio/Rc505Memory';
-import { nativeCatalogEffectId, nativeCatalogMacroParameters } from '../audio/nativeFxCatalog';
+import { nativeCatalogEffectId, nativeCatalogMacroParameters, nativeFilterAmount } from '../audio/nativeFxCatalog';
 import { FX_PRESET_BANK_IDS, fxPresetBankStorageKey, parseFxPresetBankDocument,
   type FxPresetBankDocument, type FxPresetLocation, type FxPresetRuntime } from '../ui/rc505/Rc505FxBankStore';
 import type { Rc505FxSwitchSettings } from '../ui/rc505/Rc505FxSwitchController';
@@ -111,7 +111,13 @@ function validateActiveProfiles(snapshot: UiSnapshot, document: Rc505MemoryDocum
         const proof = profile.nativeParameters?.[slotIndex];
         if (!proof) { unproven = true; return; }
         if (stable(proof) !== stable(saved.parameters)) throw new Error(`Memory ${location} Native FX proof contradicts its engine snapshot.`);
-        const expected = { ...nativeCatalogMacroParameters(slot.type, slot.value), ...authored };
+        // Native filters can report only official_cutoff in panel units.
+        // Never require the legacy cutoff_hz alias for that representation.
+        const officialFilter = proof.official_cutoff !== undefined &&
+          nativeFilterAmount(saved.effectId, proof) !== undefined;
+        const expected = officialFilter
+          ? { official_cutoff: slot.value, ...authored }
+          : { ...nativeCatalogMacroParameters(slot.type, slot.value), ...authored };
         const derivedClock = new Set(['bpm', 'tempo', 'quarterNotesPerMeasure', 'official_bpm', 'official_quarter_notes_per_measure']);
         if (Object.entries(expected).some(([key, value]) => (!derivedClock.has(key) || Object.prototype.hasOwnProperty.call(authored, key)) && proof[key] !== value)) throw new Error(`Memory ${location} Native FX bank controls contradict their confirmed proof.`);
       } else {
@@ -168,7 +174,22 @@ export function wrapRc505MemoryUiRuntime(base: Rc505MemoryRuntime, runtime: FxPr
     }
     return JSON.stringify([base.contentRevision?.() ?? base.revision(), lastUiContent]);
   };
+  const checkReadiness = (exportOnly: boolean) => {
+    const readiness = (exportOnly ? base.canExport?.() : undefined) ?? base.canSwitch();
+    if (!readiness.allowed) return readiness;
+    try {
+      const ports = requirePorts(runtime);
+      if (locations.some(location => ports.banks[location].some(port => !port.canCapture()))) {
+        throw new Error('Finish pending FX bank operations before capturing Memory.');
+      }
+      ports.switches.capture();
+    } catch (error) {
+      return { allowed: false, reason: error instanceof Error ? error.message : String(error) };
+    }
+    return readiness;
+  };
   const result: Rc505MemoryRuntime = {
+    hostId: base.hostId,
     revision,
     contentRevision,
     isPristine: () => {
@@ -176,19 +197,16 @@ export function wrapRc505MemoryUiRuntime(base: Rc505MemoryRuntime, runtime: FxPr
       if (pristine !== true) return pristine ?? null;
       try { captureUi(); return true; } catch { return null; }
     },
-    canSwitch: () => {
-      const readiness = base.canSwitch(); if (!readiness.allowed) return readiness;
-      try { const ports = requirePorts(runtime); if (locations.some((location) => ports.banks[location].some((port) => !port.canCapture()))) throw new Error('Finish pending FX bank operations before switching Memory.'); ports.switches.capture(); }
-      catch (error) { return { allowed: false, reason: error instanceof Error ? error.message : String(error) }; }
-      return readiness;
-    },
-    capture: async () => {
-      const before = revision(), ui = captureUi(), document = await base.capture();
+    canSwitch: () => checkReadiness(false),
+    canExport: () => checkReadiness(true),
+    capture: async (exportOnly = false) => {
+      const before = revision(), ui = captureUi();
+      const document = await (exportOnly ? base.capture(true) : base.capture());
       if (before !== revision()) throw new Error('FX UI changed during Memory capture.');
       validateActiveProfiles(ui, document);
       return { ...document, extensions: { WEBRC: { ...document.extensions.WEBRC, [sidecarKey]: ui as unknown as Rc505Json } } };
     },
-    prepare: async (document, expectedRevision) => {
+    prepare: async (document, expectedRevision, source) => {
       if (expectedRevision !== revision()) throw new Error('Memory FX UI candidate is stale.');
       const ports = requirePorts(runtime);
       const partial = document.extensions.WEBRC[sidecarKey] === undefined;
@@ -199,7 +217,7 @@ export function wrapRc505MemoryUiRuntime(base: Rc505MemoryRuntime, runtime: FxPr
       const writes = writesFor(ui); preflight(writes);
       const previousStorage = writes.map(([key]) => [key, localStorage.getItem(key)] as const);
       const baseRevision = base.revision();
-      const candidate = await base.prepare(document, baseRevision);
+      const candidate = await base.prepare(document, baseRevision, source);
       if (expectedRevision !== revision()) { await candidate.dispose(); throw new Error('Memory FX UI changed during preparation.'); }
       let committed = false;
       return {
