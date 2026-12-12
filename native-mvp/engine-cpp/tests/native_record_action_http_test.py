@@ -42,7 +42,7 @@ def main():
             require(code == 200, value)
             ready = until(lambda status: status['nativeRecordPlay']['recAction'] == action and
                 status['nativeRecordPlay']['requestedRevision'] == status['nativeRecordPlay']['appliedRevision'])
-            require(ready['nativeRecordPlay']['quantizeAvailable'] is False, ready)
+            require(ready['nativeRecordPlay']['quantizeAvailable'] is True, ready)
             require(request('/v1/transport/record', 'POST', {'trackId': 1})[0] == 200, 'record failed')
             until(lambda status: status['nativeTracks'][0]['state'] == 'Recording')
             code, rejected_mode = request('/v1/native-dub-mode/config', 'POST', {'trackId': 1, 'mode': 'REPLACE2'})
@@ -51,7 +51,8 @@ def main():
             require(code == 409, rejected)
             code, accepted = request('/v1/transport/finish-record', 'POST', {'trackId': 1})
             require(code == 200, accepted)
-            revision = accepted['nativeRecordPlay']['finishRequested'][0]
+            revision = accepted['nativeRecordPlay']['acceptedFinishRequestRevision']
+            require(revision == accepted['nativeRecordPlay']['finishRequested'][0] > 0, 'missing REC finish receipt')
             committed = until(lambda status: status['nativeRecordPlay']['finishApplied'][0] == revision and status['nativeTracks'][0]['state'] == expected)
             require(committed['nativeRecordPlay']['recAction'] == action, committed)
             require(request('/v1/transport/finish-record', 'POST', {'trackId': 1})[0] == 409, 'duplicate completion accepted')
@@ -67,7 +68,7 @@ def main():
             require(request('/v1/record/settings', 'POST', body)[0] == 400, ('invalid settings accepted', body))
         for body in [{'trackId': 0, 'mode': 'OVERDUB'}, {'trackId': 1, 'mode': 'INVALID'}]:
             require(request('/v1/native-dub-mode/config', 'POST', body)[0] == 400, ('invalid DUB MODE request accepted', body))
-        print('Native REC ACTION: atomic REC->PLAY/REC->DUB, callback generations, shared-budget shadow and retained undo; measure quantize requires Native Rhythm')
+        print('Native REC ACTION, callback generations, shared-budget shadow and retained undo')
     finally:
         process.terminate()
         process.wait(timeout=5)

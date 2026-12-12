@@ -26,7 +26,6 @@ export function drawRc505LcdMixerLayout<T extends MixerPainter>(raster: T, scene
     const gain = row.gain;
     const known = gain !== undefined && Number.isFinite(gain);
     if (known) text(raster, String(Math.round(gain)), x + 1, 13, 14, 'right');
-    else text(raster, '--', x + 2, 13, 13);
 
     raster.fillRect(x + 8, 21, 1, 29);
     if (known) {
@@ -67,7 +66,7 @@ export function drawRc505LcdMixerLayout<T extends MixerPainter>(raster: T, scene
       drawMeter(row.stereo[0], 16, 5);
       drawMeter(row.stereo[1], 22, 5);
     } else if (row.meter !== undefined && Number.isFinite(row.meter)) drawMeter(row.meter, 16, 11);
-    else raster.fillRect(x + 18, 43, 6, 1);
+    else if (known) raster.fillRect(x + 18, 43, 6, 1);
     if (row.heldPeak !== undefined && Number.isFinite(row.heldPeak) && height(row.heldPeak) > 0)
       raster.fillRect(x + 16, 50 - height(row.heldPeak), 11, 1);
     if (scene.suffix === 'IN' && row.muted) {

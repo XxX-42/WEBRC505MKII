@@ -19,6 +19,11 @@ class Rc505CppWasmFx extends AudioWorkletProcessor {
         this.robotMode = -1;
         this.acceptsMidi = this.reportsHarmony || options.effectId === 'osc_voc_m';
         this.effectId = options.effectId;
+        this.algorithm = options.algorithm ?? options.effectId;
+        this.reportApplied = options.reportApplied === true;
+        this.lastRevision = 0;
+        this.pendingApplied = null;
+        this.officialControls = {};
         this.held = 0;
         this.voices = 0;
         this.targets = [-128, -128];
@@ -32,7 +37,10 @@ class Rc505CppWasmFx extends AudioWorkletProcessor {
         if (this.acceptsMidi) this.dsp.rc505_stream_midi_clock(this.handle, currentFrame);
         this.port.onmessage = ({ data }) => {
             if (!this.handle) return;
-            if (data?.type === 'configure') this.configure(data.parameters, 128);
+            if (data?.type === 'configure') {
+                const revision = data.revision ?? (this.reportApplied ? this.lastRevision + 1 : undefined);
+                this.configure(data.parameters, 128, revision);
+            }
             else if (data?.type === 'set-bypass') {
                 this.dsp.rc505_stream_bypass(this.handle, data.value, data.rampFrames ?? 128);
             } else if (data?.type === 'dispose') {
@@ -112,17 +120,35 @@ class Rc505CppWasmFx extends AudioWorkletProcessor {
         return true;
     }
 
-    configure(params, rampFrames) {
+    configure(params, rampFrames, revision) {
+        if (revision !== undefined) {
+            if (!Number.isSafeInteger(revision) || revision <= this.lastRevision) return;
+            this.lastRevision = revision;
+        }
+        this.pendingApplied = null;
         const keys = [];
+        let rejected = false;
         for (const [key, value] of Object.entries(params ?? {})) {
             if (!Number.isFinite(value) || !this.setControl(key) ||
                 !this.dsp.rc505_stream_parameter(this.handle, value, rampFrames)) {
-                this.port.postMessage({ type: 'error', message: `C++ FX rejected ${key}` });
+                rejected = true;
+                this.port.postMessage({ type: 'error', revision, rejected: true, message: `C++ FX rejected ${key}` });
             } else {
                 keys.push(key);
+                // Only record validated selections accepted by the C++ setter.
+                // A variant change resets its official program in the DSP.
+                if (key.startsWith('official_')) {
+                    if (key === 'official_variant' && this.officialControls[key] !== value) this.officialControls = {};
+                    this.officialControls[key] = Math.fround(value);
+                }
             }
         }
-        if (rampFrames) this.port.postMessage({ type: 'configure-ack', parameterKeys: keys });
+        if (rejected) return;
+        if (revision !== undefined) this.pendingApplied = {
+            type: 'configure-applied', revision, algorithm: this.algorithm,
+            frame: 0, parameters: this.officialControls,
+        };
+        if (rampFrames) this.port.postMessage({ type: 'configure-ack', revision, parameterKeys: keys });
     }
 
     process(inputs, outputs) {
@@ -155,13 +181,24 @@ class Rc505CppWasmFx extends AudioWorkletProcessor {
                 }
                 this.dsp.rc505_stream_bind_carrier(this.handle, carrierLeft ? frames : 0);
             }
-            this.dsp.rc505_stream_render(this.handle, frames, channels);
+            if (!this.dsp.rc505_stream_render(this.handle, frames, channels)) {
+                if (this.pendingApplied) {
+                    this.port.postMessage({ type: 'error', revision: this.pendingApplied.revision, message: 'C++ FX render failed' });
+                    this.pendingApplied = null;
+                }
+                return true;
+            }
             if (this.reportsHarmony) this.reportHarmony(currentFrame + offset + frames);
             if (this.reportsRobot) this.reportRobot(currentFrame + offset + frames);
             for (let i = 0; i < frames; i++) {
                 outLeft[offset + i] = samples[i * channels];
                 if (outRight) outRight[offset + i] = samples[i * channels + 1];
             }
+        }
+        if (outLeft.length && this.pendingApplied) {
+            this.pendingApplied.frame = currentFrame + outLeft.length;
+            this.port.postMessage(this.pendingApplied);
+            this.pendingApplied = null;
         }
         return true;
     }

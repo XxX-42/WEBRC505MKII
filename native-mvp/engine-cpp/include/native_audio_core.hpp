@@ -1,6 +1,8 @@
 #pragma once
 
 #include "looper_core.hpp"
+#include "rc505_settings.hpp"
+#include "rc505_transport.hpp"
 #include "native_autopan_processor.hpp"
 #include "native_osc_voc_processor.hpp"
 #include "native_output_stage.hpp"
@@ -11,6 +13,7 @@
 #include "project_archive_codec.hpp"
 
 #include <array>
+#include "rc505_panel_dsp.hpp"
 #include <atomic>
 #include <chrono>
 #include <cstdint>
@@ -183,6 +186,12 @@ struct EngineConfig {
 };
 
 struct EngineStatus {
+    Rc505Settings rc505Settings{};
+    std::uint64_t rc505SettingsRequestedRevision = 0U;
+    std::uint64_t rc505SettingsAppliedRevision = 0U;
+    std::array<int, kNativeTrackCount> rc505PendingStopMode{};
+    std::array<std::uint64_t, kNativeTrackCount> rc505PendingFrame{};
+    std::array<std::uint64_t, kNativeTrackCount> rc505NextStartFrame{};
     bool nativeAutoRecAvailable = true;
     bool nativeAutoRecEnabled = false;
     unsigned int nativeAutoRecSensitivity = 50U;
@@ -223,6 +232,8 @@ struct EngineStatus {
     std::array<std::uint64_t, kNativeTrackCount> nativeRecordingTempoTokenRevision{};
     std::array<NativeScheduledLoopStatus, kNativeTrackCount> nativeScheduledLoop{};
     std::array<unsigned int, 7> mixerLevels{100U, 100U, 100U, 100U, 100U, 100U, 100U};
+    unsigned int mixerLoopLevel = 100U;
+    unsigned int mixerInputLevel = 100U;
     bool bridgeHealthy = true;
     bool engineRunning = false;
     Backend backend = Backend::Wasapi;
@@ -393,6 +404,8 @@ struct EngineStatus {
     double roundTripEstimateMs = 0.0;
     // Aggregate capture, loop bus, program (loop + rhythm), rhythm, output and five strips.
     std::array<std::array<float, 2>, 10> mixerPeaks{};
+    rc505panel::Values panelValues = rc505panel::defaults;
+    std::uint64_t panelRevision = 0, panelRequested = 0;
     bool mixerInputMuted = false;
     bool mixerInputMuteRequested = false;
     float inputPeak = 0.0f;
@@ -429,6 +442,7 @@ struct EngineStatus {
     double streamTimeSeconds = 0.0;
     unsigned long long callbackTicks = 0;
     std::uint64_t nativeSampleFrame = 0U;
+    double midiTempoBpm = 0.0;
     struct NativeOscVocSlotStatus {
         bool selected = false;
         std::uint64_t currentFrame = 0U;
@@ -515,6 +529,8 @@ struct NativePitchConfig {
 };
 
 struct NativeMemorySettings {
+    bool rc505SettingsIncluded = false;
+    Rc505Settings rc505Settings{};
     bool autoRecEnabled = false;
     unsigned int autoRecSensitivity = 50U;
     bool autoRecIncluded = false;
@@ -629,7 +645,15 @@ public:
     DeviceCatalog refreshDeviceCatalogIfStopped();
     std::optional<EngineConfig> getCurrentConfig() const;
     EngineStatus getStatus() const;
+    struct MidiSnapshot {
+        bool audioRunning = false, transportRunning = false;
+        double bpm = 120.0, quarterNotes = 0.0;
+    };
+    MidiSnapshot midiSnapshot() const noexcept;
+    bool setMidiTempo(double bpm) noexcept;
+    bool applyMidiTransport(bool start, bool withTracks) noexcept;
     // Channels 0 MAIN, 1 MASTER, 2..6 track playback. Software buses only.
+    bool setPanelValue(unsigned int index, int value, std::uint64_t expected, std::string& error);
     bool setMixerInputMute(bool muted, std::string& error);
     bool setMixerLevel(unsigned int channel, unsigned int percent, std::string& error);
 
@@ -653,7 +677,9 @@ public:
     bool stopNativeAutoRecGeneration(std::size_t trackIndex, const std::string& intentId, std::uint64_t armRevision,
         std::uint64_t expectedContentRevision, const std::string& stopIntentId, bool& duplicate, std::string& error);
     bool finishRecordingTrack(std::size_t trackIndex, std::string& error, std::optional<double> provenanceBpm = std::nullopt,
-                              std::uint64_t provenanceRevision = 0U);
+                              std::uint64_t provenanceRevision = 0U, std::uint64_t* acceptedRevision = nullptr);
+    bool setRc505Settings(const Rc505Settings& settings, std::string& error,
+                          std::uint64_t* acceptedRevision = nullptr);
     bool setRecordAction(bool overdub, std::string& error);
     bool setRecordQuantizeMeasure(bool enabled, std::string& error);
     bool setTrackLoopSync(std::size_t trackIndex, bool enabled, std::string& error);
@@ -973,6 +999,18 @@ private:
                                          std::uint64_t* requestedRevision = nullptr,
                                          bool emergencySynchronizedStop = false);
     void applyTrackCommandAtCallback(const Command& command) noexcept;
+    bool publishRc505SettingsLocked(const Rc505Settings& settings, std::string& error, std::uint64_t* revision);
+    void prepareRc505Callback() noexcept;
+    void applyMidiAtCallback() noexcept;
+    void dispatchRc505Command(const Command& command) noexcept;
+    void cancelRc505Command(std::size_t track) noexcept;
+    void executeRc505Boundary(std::uint64_t frame) noexcept;
+    void configureRc505Track(std::size_t track) noexcept;
+    bool hasRc505Reference(std::size_t track) const noexcept;
+    bool isUnreferencedFirstTake(std::size_t track) const noexcept;
+    void adoptConfirmedFirstTempo(std::size_t track, double bpm) noexcept;
+    void finalizeFirstTempoLocked() noexcept;
+    std::uint64_t rc505StartFrame(std::size_t track, std::uint64_t now, bool record) const noexcept;
     [[nodiscard]] bool restoreTrackHistory(std::size_t trackIndex, bool redo, std::string& error);
     void invalidateTrackMarkLocked(std::size_t trackIndex) noexcept;
     [[nodiscard]] std::string trackMarkUnavailableReasonLocked(std::size_t trackIndex) const;
@@ -1078,6 +1116,8 @@ private:
     std::atomic<bool> projectImportCancelledByCallback_{false};
     std::array<float, kMaxCallbackFrames * 2U> nativeTrackMixScratch_{};
     struct NativeSegmentBuffers {
+        std::array<float, kMaxCallbackFrames * 2U> panelInput{};
+        std::array<float, kMaxCallbackFrames * 2U> trimmedInput{};
         std::array<std::array<float, kMaxCallbackFrames * 2U>, kNativeTrackCount> mix{};
         std::array<std::array<float, kMaxCallbackFrames * 2U>, kNativeTrackCount> playback{};
     };
@@ -1129,7 +1169,7 @@ private:
     std::array<std::uint64_t, kNativeTrackCount> recordFinishRequested_{};
     std::array<std::atomic<std::uint64_t>, kNativeTrackCount> recordFinishApplied_{};
     std::array<std::uint64_t, kNativeTrackCount> recordFinishRuntimeGeneration_{};
-    std::array<std::uint64_t, kNativeTrackCount> recordFinishCancelled_{};
+    std::array<std::atomic<std::uint64_t>, kNativeTrackCount> recordFinishCancelled_{};
     std::array<std::uint64_t, kNativeTrackCount> recordStopRequested_{};
     std::array<std::atomic<std::uint64_t>, kNativeTrackCount> recordStopApplied_{};
     std::array<std::uint64_t, kNativeTrackCount> recordStopRuntimeGeneration_{};
@@ -1330,6 +1370,9 @@ private:
     std::array<unsigned int, NativeEffectBank::kSlotCount> nativeTrackOfficialVariants_{};
     std::array<std::array<unsigned int, NativeEffectBank::kSlotCount>, kNativeTrackCount> nativePerTrackOfficialVariants_{};
     std::array<bool, NativeEffectBank::kSlotCount> nativeInputCatalogSlotBypassed_{};
+    // Extra bus trims are session controls, outside the v1 Memory seven-level array.
+    std::atomic<unsigned int> mixerLoopLevel_{100U};
+    std::atomic<unsigned int> mixerInputLevel_{100U};
     std::array<std::atomic<unsigned int>, 7> mixerLevels_{{100U, 100U, 100U, 100U, 100U, 100U, 100U}};
     NativeRhythmConfig nativeRhythmConfig_{};
     std::uint64_t nativeTempoRequestedRevision_ = 0U;
@@ -1341,6 +1384,28 @@ private:
     std::atomic<std::uint64_t> nativeTempoAppliedRevision_{0U};
     std::atomic<std::uint64_t> nativeTempoAppliedBpmBits_{0U};
     std::atomic<bool> nativeTempoAppliedValid_{false};
+    // The producer never reuses a slot until the audio owner has published a
+    // newer generation. Readers take the producer lock, the callback never does.
+    std::array<Rc505Settings, 16> rc505SettingsRing_{};
+    std::atomic<std::uint64_t> rc505Requested_{0U}, rc505Applied_{0U};
+    std::array<std::atomic<int>, kNativeTrackCount> rc505PendingStopMode_{};
+    std::array<std::atomic<bool>, kNativeTrackCount> rc505HistoryRestored_{};
+    std::array<std::atomic<std::uint64_t>, kNativeTrackCount> rc505PendingFrame_{};
+    std::array<std::atomic<std::uint64_t>, kNativeTrackCount> rc505NextStartFrame_{};
+    // Callback-owned state, shared by the duplex and split capture paths.
+    static_assert(std::atomic<double>::is_always_lock_free);
+    std::atomic<double> midiTempo_{0.0}, midiBpm_{120.0}, midiBeats_{0.0};
+    std::atomic<bool> midiRunning_{false};
+    std::atomic<int> midiRhythmOverride_{-1};
+    SpscRingQueue<unsigned, 16> midiCommands_;
+    Rc505Settings rc505Runtime_{};
+    Rc505Transport rc505Clock_{};
+    std::uint64_t rc505RuntimeRevision_ = 0U, rc505Frame_ = 0U;
+    unsigned int rc505Rate_ = 0U;
+    double rc505Bpm_ = 120.0, rc505BeatsPerBar_ = 4.0;
+    bool rc505RhythmEnabled_ = false;
+    std::array<Command, kNativeTrackCount> rc505Commands_{};
+    std::array<std::uint64_t, kNativeTrackCount> rc505CapacityFrame_{};
     std::uint64_t callbackFrameCursor_ = 0;
     std::atomic<std::uint64_t> publishedCallbackFrameCursor_{0U};
     std::atomic<std::uint64_t> nativeRhythmPhaseSnapshotSequence_{0U};
@@ -1378,10 +1443,16 @@ private:
     std::array<std::uint64_t, kNativeTrackCount> recordingTempoStartBpmBits_{};
     std::array<std::uint64_t, kNativeTrackCount> recordingTempoStartNativeRevision_{};
     std::array<bool, kNativeTrackCount> recordingTempoStartValid_{};
+    std::array<bool, kNativeTrackCount> firstTakeEligible_{};
+    std::array<std::uint64_t, kNativeTrackCount> firstTakeEnd_{};
+    std::array<std::atomic<double>, kNativeTrackCount> firstTakeEstimate_{};
+    std::atomic<bool> firstTempoConfirmationPending_{false};
     std::array<std::atomic<bool>, kNativeTrackCount> nativeRecordingTempoTokenValid_{};
     std::array<std::atomic<std::uint64_t>, kNativeTrackCount> nativeRecordingTempoTokenBpmBits_{};
     std::array<std::atomic<std::uint64_t>, kNativeTrackCount> nativeRecordingTempoTokenRevision_{};
     std::array<std::uint64_t, kNativeTrackCount> recordingTempoCandidateBpmBits_{};
+    std::array<bool, kNativeTrackCount> recordingMidiClock_{};
+    std::array<double, kNativeTrackCount> capturedMidiTempo_{};
     std::array<std::uint64_t, kNativeTrackCount> recordingTempoCandidateRevision_{};
     std::array<std::uint64_t, kNativeTrackCount> recordingTempoCandidateNativeRevision_{};
     std::array<std::uint64_t, kNativeTrackCount> recordingTempoCandidateStopRevision_{};
@@ -1395,6 +1466,11 @@ private:
         LoopTransportStatus::Disabled, LoopTransportStatus::Disabled
     }};
     std::array<std::array<std::atomic<float>, 2>, 10> mixerPeaks_{};
+    // Single pending snapshot. controlMutex_ serializes writers, the callback
+    // releases the slot only after the block has actually rendered.
+    rc505panel::Processor panelProcessor_;
+    rc505panel::Values panelPrevious_ = rc505panel::defaults, panelNext_ = rc505panel::defaults;
+    std::atomic<std::uint64_t> panelRequested_{0}, panelApplied_{0};
     std::atomic<bool> mixerInputMuteRequested_{false}, mixerInputMuted_{false};
     std::atomic<float> inputPeak_{0.0f};
     std::atomic<float> outputPeak_{0.0f};

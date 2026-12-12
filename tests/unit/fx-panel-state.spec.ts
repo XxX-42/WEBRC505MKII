@@ -1,25 +1,47 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { nextTick } from 'vue';
+import * as browserRuntime from '../../src/audio/BrowserAudioEngine';
+import * as browserRecovery from '../../src/audio/BrowserRecoveryCandidate';
+import * as browserChain from '../../src/audio/BrowserTrackFxChain';
+import * as browserControls from '../../src/composables/browserTrackFxParameters';
+import * as catalog from '../../src/audio/fx/catalog';
+import * as bridge from '../../src/audio/NativeBridgeClient';
+
+// Preserve the real decoder, effect classes and catalog across reloads. The
+// panel, AudioEngine facade and Native singleton must be re-created after
+// setting the URL and storage, including when a test re-opens a saved bank.
+vi.doMock('../../src/audio/BrowserAudioEngine', () => browserRuntime);
+vi.doMock('../../src/audio/BrowserRecoveryCandidate', () => browserRecovery);
+vi.doMock('../../src/audio/BrowserTrackFxChain', () => browserChain);
+vi.doMock('../../src/composables/browserTrackFxParameters', () => browserControls);
+vi.doMock('../../src/audio/fx/catalog', () => catalog);
+vi.doMock('../../src/audio/NativeBridgeClient', () => bridge);
+
+let previousEngine: import('../../src/audio/AudioEngine').AudioEngine | undefined;
+function releasePanel() {
+  // BrowserAudioEngine's module also retains the transport event emitter.
+  // Drop the previous instance's listeners without constructing a browser
+  // graph in Native-only tests.
+  const instance = previousEngine as unknown as { browserEngine?: browserRuntime.BrowserAudioEngine } | undefined;
+  instance?.browserEngine?.detachTransportBpmChangeSubscription();
+  previousEngine = undefined;
+}
 
 async function loadPanel(search: string, location: 'input' | 'track' = 'track', preserveStorage = false) {
+  releasePanel();
   vi.resetModules();
   if (!preserveStorage) localStorage.clear();
   window.history.replaceState({}, '', search);
   const module = await import('../../src/composables/useFxPanelState');
+  previousEngine = (await import('../../src/audio/AudioEngine')).AudioEngine.getInstance();
   return module.useFxPanelState(location);
 }
 
 describe('FX panel runtime selection', () => {
-  let runtimeModulesWarmed = false;
-  beforeEach(async () => {
+  beforeEach(() => localStorage.clear());
+  afterEach(() => {
+    releasePanel();
     localStorage.clear();
-    if (!runtimeModulesWarmed) {
-      // Compile the lazy runtime graph in the existing setup-hook budget.
-      // Each case still resets its modules/storage and keeps its original budget.
-      window.history.replaceState({}, '', '/?audio=native');
-      await import('../../src/composables/useFxPanelState');
-      runtimeModulesWarmed = true;
-    }
   });
 
   it('keeps Native FX disabled until a bridge status confirms catalog support', async () => {

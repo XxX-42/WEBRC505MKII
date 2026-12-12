@@ -1,19 +1,36 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { shallowMount, type VueWrapper } from '@vue/test-utils';
+import TopPanel from '../../src/components/TopPanel.vue';
+import InputFxPanel from '../../src/components/panel/InputFxPanel.vue';
+import TrackFxPanel from '../../src/components/panel/TrackFxPanel.vue';
+import * as browserChain from '../../src/audio/BrowserTrackFxChain';
+import * as browserControls from '../../src/composables/browserTrackFxParameters';
+import * as catalog from '../../src/audio/fx/catalog';
+
+// Compile the three real SFCs once. Each mount still uses fresh engine spies
+// and a fresh instance of the real panel module, hydrated from this case's
+// storage. Resolve the composable at setup time rather than capturing the
+// first test's store in the compiled components.
+type PanelModule = typeof import('../../src/composables/useFxPanelState');
+let panel: PanelModule;
+// useTrackFxTargetState retains this object when the SFC is imported.
+const engine = vi.hoisted(() => createEngine());
+vi.mock('../../src/audio/AudioEngine', () => ({ AudioEngine: { getInstance: () => engine } }));
+vi.mock('../../src/composables/useFxPanelState', () => ({
+  useFxPanelState: (location: 'input' | 'track') => panel.useFxPanelState(location),
+}));
+vi.doMock('../../src/audio/BrowserTrackFxChain', () => browserChain);
+vi.doMock('../../src/composables/browserTrackFxParameters', () => browserControls);
+vi.doMock('../../src/audio/fx/catalog', () => catalog);
 
 const wrappers: VueWrapper[] = [];
 afterEach(() => {
   wrappers.splice(0).forEach((wrapper) => wrapper.unmount());
-  vi.doUnmock('../../src/audio/AudioEngine');
   localStorage.clear();
 });
 
-async function loadPanel(surface: 'face' | 'tech', path: 'input' | 'track', type: string) {
-  vi.resetModules();
-  localStorage.clear();
-  const makeSlots = () => ['A', 'B', 'C', 'D'].map((id) => ({ id, type, value: 40, active: false }));
-  localStorage.setItem('webrc505_top_panel', JSON.stringify({ inputSlots: makeSlots(), trackSlots: makeSlots() }));
-  const engine = {
+function createEngine() {
+  return {
     getMode: () => 'browser', onStatusChange: vi.fn(() => () => {}),
     getCapabilities: () => ({ supportsInputFx: true, supportsTrackFx: true, fxReason: '' }),
     getNativeCatalogFxOptions: () => [], getNativeCatalogFxSlotStatus: () => null,
@@ -24,15 +41,19 @@ async function loadPanel(surface: 'face' | 'tech', path: 'input' | 'track', type
     setTrackFxNamedParameters: vi.fn(() => true), setTrackFxActive: vi.fn(() => true),
     getTrackFxStatus: vi.fn(() => []),
   };
-  vi.doMock('../../src/audio/AudioEngine', () => ({ AudioEngine: { getInstance: () => engine } }));
-  const component = surface === 'tech'
-    ? (await import('../../src/components/TopPanel.vue')).default
-    : path === 'input'
-      ? (await import('../../src/components/panel/InputFxPanel.vue')).default
-      : (await import('../../src/components/panel/TrackFxPanel.vue')).default;
+}
+
+async function loadPanel(surface: 'face' | 'tech', path: 'input' | 'track', type: string) {
+  vi.resetModules();
+  localStorage.clear();
+  const makeSlots = () => ['A', 'B', 'C', 'D'].map((id) => ({ id, type, value: 40, active: false }));
+  localStorage.setItem('webrc505_top_panel', JSON.stringify({ inputSlots: makeSlots(), trackSlots: makeSlots() }));
+  Object.assign(engine, createEngine());
+  panel = await vi.importActual<PanelModule>('../../src/composables/useFxPanelState');
+  const component = surface === 'tech' ? TopPanel : path === 'input' ? InputFxPanel : TrackFxPanel;
   const wrapper = shallowMount(component, { global: { stubs: { BrowserCatalogParametersEditor: false } } });
   wrappers.push(wrapper);
-  const state = (await import('../../src/composables/useFxPanelState')).useFxPanelState(path);
+  const state = panel.useFxPanelState(path);
   const title = `${path === 'input' ? 'Input' : 'Track'} FX slot A`;
   const editor = wrapper.get(`[data-${path}-named-controls]`);
   engine.setCatalogFxParameters.mockClear();

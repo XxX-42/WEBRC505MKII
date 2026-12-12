@@ -1,5 +1,5 @@
 import { expect, test } from '@playwright/test';
-import { ensureClassicStyle, startBrowserAudio } from './uiHelpers';
+import { startJsCapture } from './jsCaptureFixture';
 
 test('physical Undo/Redo control layer restores exact recorded stereo PCM through track REC/PLAY', async ({ page }) => {
   await page.addInitScript(() => {
@@ -28,17 +28,11 @@ test('physical Undo/Redo control layer restores exact recorded stereo PCM throug
     };
   });
 
-  await page.goto('/?audio=browser');
-  await ensureClassicStyle(page);
-  await startBrowserAudio(page);
+  await startJsCapture(page);
 
   const recorded = await page.evaluate(async () => {
-    const loadModule = (specifier: string) =>
-      (new Function('specifier', 'return import(specifier)') as (value: string) => Promise<any>)(specifier);
-    const { AudioEngine } = await loadModule('/src/audio/AudioEngine.ts');
-    const root = document.querySelector('.app-root') as (HTMLElement & { __vueParentComponent?: any }) | null;
-    const engine = root?.__vueParentComponent?.setupState?.engine ?? AudioEngine.getInstance();
-    const track = engine.tracks[0];
+    const { engine } = window.__rc505JsCapture;
+    const track = engine.tracks[0] as any;
     const waitFor = async (predicate: () => boolean, label: string) => {
       const deadline = Date.now() + 8_000;
       while (Date.now() < deadline) {
@@ -83,21 +77,15 @@ test('physical Undo/Redo control layer restores exact recorded stereo PCM throug
   await recordPlayButton.click();
   await expect(recordPlayButton).toHaveAttribute('data-hardware-role', 'REDO');
   await page.waitForFunction(() => {
-    const root = document.querySelector('.app-root') as (HTMLElement & { __vueParentComponent?: any }) | null;
-    const engine = root?.__vueParentComponent?.setupState?.engine;
-    return engine?.tracks?.[0]?.audioBuffer === null;
+    return (window.__rc505JsCapture.engine.tracks[0] as any).audioBuffer === null;
   });
 
   await recordPlayButton.click();
   await expect(recordPlayButton).toHaveAttribute('data-hardware-role', 'UNDO');
   await historyLayerButton.click();
   const restored = await page.evaluate(async () => {
-    const loadModule = (specifier: string) =>
-      (new Function('specifier', 'return import(specifier)') as (value: string) => Promise<any>)(specifier);
-    const { AudioEngine } = await loadModule('/src/audio/AudioEngine.ts');
-    const root = document.querySelector('.app-root') as (HTMLElement & { __vueParentComponent?: any }) | null;
-    const engine = root?.__vueParentComponent?.setupState?.engine ?? AudioEngine.getInstance();
-    const buffer = engine.tracks[0].audioBuffer as AudioBuffer | null;
+    const { engine } = window.__rc505JsCapture;
+    const buffer = (engine.tracks[0] as any).audioBuffer as AudioBuffer | null;
     if (!buffer || buffer.numberOfChannels !== 2) throw new Error('Redo did not restore a stereo loop');
     const interleaved = new Float32Array(buffer.length * 2);
     const left = buffer.getChannelData(0);
@@ -119,7 +107,6 @@ test('physical Undo/Redo control layer restores exact recorded stereo PCM throug
   expect(recorded.channels).toBe(2);
   expect(restored).toEqual(recorded);
   await page.evaluate(() => {
-    const root = document.querySelector('.app-root') as (HTMLElement & { __vueParentComponent?: any }) | null;
-    root?.__vueParentComponent?.setupState?.engine?.tracks?.[0]?.stop();
+    (window.__rc505JsCapture.engine.tracks[0] as any).stop();
   });
 });

@@ -28,6 +28,10 @@ class Rc505CppWasmRhythm extends AudioWorkletProcessor {
         if (!requestId || requestId !== Atomics.load(this.phase, 4)) return;
         if (message.type === 'stop') {
             this.invalidate(requestId, 2, currentFrame);
+        } else if (message.type === 'tempo' && this.request === requestId) {
+            if (this.api.rc505_rhythm_stream_tempo(this.rhythm, message.bpm, Math.max(currentFrame, this.lastEnd))) {
+                this.bpm = message.bpm;
+            }
         } else if (message.type === 'start') {
             this.request = requestId;
             this.bpm = message.bpm;
@@ -83,11 +87,15 @@ class Rc505CppWasmRhythm extends AudioWorkletProcessor {
             if (result === 2) {
                 const epoch = this.api.rc505_rhythm_stream_epoch(this.rhythm);
                 if (!this.publish(this.request, epoch, 0, 0)) break;
+                // Project a full bar from the exact next boundary. Early tempo
+                // changes may put the virtual previous bar before context zero.
+                const stepsPerBar = this.api.rc505_rhythm_stream_steps(this.rhythm);
+                const period = Math.round(stepsPerBar * sampleRate * 15 / this.bpm);
+                const next = this.api.rc505_rhythm_stream_next_measure(this.rhythm);
+                const originFrame = next >= period ? next - period : next;
                 this.port.postMessage({ type: 'measure-phase', backend: 'cpp-wasm', available: true,
                     requestId: this.request, epoch, bpm: this.bpm, sampleRate,
-                    originFrame: this.api.rc505_rhythm_stream_origin(this.rhythm),
-                    nextMeasureFrame: this.api.rc505_rhythm_stream_next_measure(this.rhythm),
-                    stepsPerBar: this.api.rc505_rhythm_stream_steps(this.rhythm) });
+                    originFrame, nextMeasureFrame: originFrame + period, stepsPerBar });
             }
             for (let i = 0; i < frames; i++) output[offset + i] = this.output[i];
         }

@@ -54,9 +54,17 @@ export class NativeRhythmEngine {
   get tempoAcknowledgement(): { host: string; revision: number; intent: string; bpm: number } | null {
     return this.lastTempoReceipt ? { ...this.lastTempoReceipt } : null;
   }
+  get measureOrdinal(): number | null {
+    const phase = this.host.status()?.nativeRhythm?.phase;
+    return this.isRunning && phase?.available && phase.snapshotStable && Number.isSafeInteger(phase.measureOrdinal)
+      ? phase.measureOrdinal : null;
+  }
+
+  /** The host's selected pattern meter can differ from the browser transport. */
   get meterLabel(): string | null {
-    const rhythm = this.host.status()?.nativeRhythm;
-    if (!rhythm?.available) return null;
+    const status = this.host.status();
+    const rhythm = status?.nativeRhythm;
+    if (!this.host.bridgeAvailable() || !status?.bridgeHealthy || !rhythm?.available) return null;
     const { meterNumerator: n, meterDenominator: d } = rhythm;
     return Number.isInteger(n) && n > 0 && Number.isInteger(d) && d > 0 ? n + '/' + d : null;
   }

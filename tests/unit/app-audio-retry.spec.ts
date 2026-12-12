@@ -1,11 +1,24 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { flushPromises, mount, type VueWrapper } from '@vue/test-utils';
+import App from '../../src/App.vue';
+
+// Mount-time stubs still import the entire panel and tool trees. Keep the
+// actual App, status strip and confirmation handlers, loading them just once.
+vi.mock('../../src/components/WebToolLayer.vue', () => ({ default: { render: () => null } }));
+vi.mock('../../src/components/shells/ClassicShell.vue', () => ({ default: { render: () => null } }));
+// The Memory composable imports FX panels that capture the engine at module
+// load. Startup only needs to know that no Memory transaction is in progress.
+vi.mock('../../src/composables/useRc505Memory', () => ({
+  useRc505Memory: () => ({ state: { busy: false } }),
+}));
+const getInstance = vi.hoisted(() => vi.fn());
+vi.mock('../../src/audio/AudioEngine', () => ({ AudioEngine: { getInstance, setPreferredMode: vi.fn() } }));
 
 describe('App audio startup', () => {
   let wrapper: VueWrapper | null = null;
   afterEach(() => {
     wrapper?.unmount(); wrapper = null;
-    vi.resetModules(); vi.doUnmock('../../src/audio/AudioEngine'); vi.clearAllMocks();
+    getInstance.mockReset();
   });
 
   async function setup(mode = 'browser') {
@@ -27,9 +40,8 @@ describe('App audio startup', () => {
       resumeFromUserActivation: vi.fn(async () => undefined), hasUnsavedLoops: vi.fn(() => false),
       restartNativeAudio: vi.fn(async () => undefined),
     };
-    vi.doMock('../../src/audio/AudioEngine', () => ({ AudioEngine: { getInstance: () => engine, setPreferredMode: vi.fn() } }));
-    const App = (await import('../../src/App.vue')).default;
-    wrapper = mount(App, { global: { stubs: { Teleport: true, WebToolLayer: true, ClassicShell: true, TechShell: true } } });
+    getInstance.mockReturnValue(engine);
+    wrapper = mount(App, { global: { stubs: { Teleport: true } } });
     await flushPromises();
     return {
       engine, status,

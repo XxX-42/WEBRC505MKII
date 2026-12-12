@@ -7,8 +7,8 @@ import {
   openTrackLcd,
   selectEnhancedEnum,
   setEnhancedNumber,
-  startBrowserAudio,
 } from './uiHelpers';
+import { startJsCapture } from './jsCaptureFixture';
 
 function readPcm24(buffer: Buffer, offset: number): number {
   let sample = buffer[offset]! | (buffer[offset + 1]! << 8) | (buffer[offset + 2]! << 16);
@@ -24,7 +24,10 @@ test('records, plays and overdubs distinct stereo through all five Browser track
     mediaDevices.getUserMedia = async () => {
       let synthetic = (window as any).__stereoTestInput;
       if (!synthetic) {
-        const context = new AudioContext();
+        // Keep the synthetic microphone and the recorder on one render clock.
+        // A second headless AudioContext can stall while the recorder advances.
+        const { AudioEngine } = await import('/src/audio/AudioEngine.ts');
+        const context = (AudioEngine.getInstance().tracks[0] as any).engine.context as AudioContext;
         const merger = context.createChannelMerger(2);
         const destination = context.createMediaStreamDestination();
         const left = context.createOscillator();
@@ -48,18 +51,11 @@ test('records, plays and overdubs distinct stereo through all five Browser track
       return synthetic.stream as MediaStream;
     };
   });
-  await page.goto('/?audio=browser');
-  await startBrowserAudio(page);
+  await startJsCapture(page);
 
   const result = await page.evaluate(async () => {
-    const loadModule = (specifier: string) =>
-      (new Function('specifier', 'return import(specifier)') as (value: string) => Promise<any>)(specifier);
-    const [{ AudioEngine }, { TrackState }] = await Promise.all([
-      loadModule('/src/audio/AudioEngine.ts'),
-      loadModule('/src/core/types.ts'),
-    ]);
-    const appRoot = document.querySelector('.app-root') as (HTMLElement & { __vueParentComponent?: any }) | null;
-    const engine = appRoot?.__vueParentComponent?.setupState?.engine ?? AudioEngine.getInstance();
+    const { TrackState } = await import('/src/core/types.ts');
+    const { engine } = window.__rc505JsCapture;
     const tracks = engine.tracks as Array<any>;
     if (engine.getMode() !== 'browser' || tracks.length !== 5) {
       throw new Error(`Expected five Browser TrackAudio instances; got mode=${engine.getMode()} tracks=${tracks.length}`);
@@ -113,6 +109,24 @@ test('records, plays and overdubs distinct stereo through all five Browser track
     const originalPortPostMessage = MessagePort.prototype.postMessage;
     let restoreTrackIoModuleLoader: (() => void) | null = null;
     try {
+      // An attached MediaStream can still be delivering the initial silent
+      // blocks. Check the actual capture source before testing delayed START.
+      const input = browser.currentInputStream as MediaStreamAudioSourceNode;
+      const split = context.createChannelSplitter(2);
+      const meters = [context.createAnalyser(), context.createAnalyser()];
+      const samples = meters.map(meter => new Float32Array(meter.fftSize));
+      input.connect(split);
+      meters.forEach((meter, channel) => split.connect(meter, channel));
+      try {
+        await waitFor(() => {
+          meters.forEach((meter, channel) => meter.getFloatTimeDomainData(samples[channel]!));
+          const signal = analyze(samples[0]!, samples[1]!);
+          return signal.leftRms > .15 && signal.rightRms > .10 && Math.abs(signal.correlation) < .25;
+        }, 'independent stereo signal at the actual recorder input');
+      } finally {
+        input.disconnect(split);
+        split.disconnect();
+      }
       const recordResults: Array<{ track: number; channels: number; length: number; leftRms: number; rightRms: number; correlation: number }> = [];
       for (let index = 0; index < tracks.length; index += 1) {
         const track = tracks[index];
@@ -170,7 +184,8 @@ test('records, plays and overdubs distinct stereo through all five Browser track
         }
 
         if (!track.isRecording) await track.startRecording();
-        await sleep(220);
+        await waitFor(() => track.recordingFramesCaptured >= context.sampleRate * .22,
+          `Track ${index + 1} captured at least 220 ms of PCM`);
         await track.stopRecording();
         await waitForRecordingComplete(track, index + 1);
 
@@ -205,7 +220,11 @@ test('records, plays and overdubs distinct stereo through all five Browser track
         leftAnalyser.connect(silentSink);
         rightAnalyser.connect(silentSink);
         silentSink.connect(context.destination);
-        await sleep(100);
+        // Wait for a complete stereo analysis window on the actual render
+        // clock. A wall-clock delay can expire before the first audio block.
+        const meterStart = context.currentTime;
+        await waitFor(() => context.currentTime - meterStart >= 2 * leftAnalyser.fftSize / context.sampleRate,
+          `Track ${index + 1} stereo playback render`);
         const leftRendered = new Float32Array(leftAnalyser.fftSize);
         const rightRendered = new Float32Array(rightAnalyser.fftSize);
         leftAnalyser.getFloatTimeDomainData(leftRendered);
@@ -213,7 +232,11 @@ test('records, plays and overdubs distinct stereo through all five Browser track
         const stereo = analyze(leftRendered, rightRendered);
         splitter.disconnect(); leftAnalyser.disconnect(); rightAnalyser.disconnect(); silentSink.disconnect();
         if (stereo.leftRms < 0.03 || stereo.rightRms < 0.02 || Math.abs(stereo.correlation) > 0.25) {
-          throw new Error(`Track ${index + 1} rendered playback lost stereo distinction: ${JSON.stringify(stereo)}`);
+          throw new Error(`Track ${index + 1} rendered playback lost stereo distinction: ${JSON.stringify({
+            ...stereo, level: track.track.playLevel, gain: track.gainNode.gain.value, pan: track.panNode.pan.value,
+            frames: sourceBuffer.length, state: track.state, offset: track.startOffset,
+            renderedSeconds: context.currentTime - meterStart, route: track.getPostFaderPreSharedTrackFxMeter(),
+          })}`);
         }
         playbackChannels.push(sourceBuffer.numberOfChannels);
       }

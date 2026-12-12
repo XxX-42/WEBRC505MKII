@@ -80,7 +80,7 @@
     <div class="display-cluster">
       <div class="screen-shell" aria-label="RC-505 status display" :class="{ 'boot-overlay': showBootLcd }">
         <div class="lcd-display" :class="{ 'lcd-editor-active': isClassicEditor, 'lcd-parameter-active': isClassicEditor, 'lcd-root-active': classicRoot !== null, 'lcd-mixer-active': classicView.kind === 'mixer', 'lcd-fx-play-active': isFxPlayScreen || isPlayOverview || tempoScreen }" :data-classic-screen="classicScreenId" :data-page-counter="pageCounter" data-testid="rc505-lcd-screen" @keydown.esc.stop.prevent="exitPage" @focusin="syncLcdConfirmationFocus">
-          <ClassicLcdPixels :scene="lcdScene" />
+          <ClassicLcdPixels :scene="lcdScene" :style="{ filter: lcdContrastFilter }" />
           <div v-if="lcdDetail" ref="lcdDetailElement" class="lcd-detail" tabindex="-1" data-testid="lcd-details-view" @keydown="navigateLcdDetail" @wheel.prevent="turnLcdDetailPage($event.deltaY)"><strong>{{ lcdDetail.label }}</strong><span>{{ lcdDetail.text }}</span><small>EXIT · BACK</small></div>
           <div v-if="!lcdDetail && tempoScreen" class="tempo-overlay" data-testid="tempo-screen">
             <div class="tempo-display"><span>TEMPO</span><strong>{{ bpm.toFixed(1).slice(0, -3) }}<u>{{ bpm.toFixed(1).slice(-3, -2) }}</u>{{ bpm.toFixed(1).slice(-2) }}</strong></div>
@@ -141,7 +141,7 @@
               :data-mixer-channel="classicView.kind === 'mixer' ? row.label : undefined" :data-meter-peak="row.meter" :data-meter-hold="row.heldPeak" :data-input-muted="row.muted" :data-mixer-encoder="classicView.kind === 'mixer' ? index + 1 : undefined"
               :aria-label="`${row.label}${row.reason ? `. ${row.reason}` : ''}`">
               <template v-if="classicView.kind === 'mixer'">
-                <span class="lcd-mixer-gain" :title="row.value">{{ row.gain === undefined ? '--' : Math.round(row.gain) }}</span>
+                <span class="lcd-mixer-gain" :title="row.value">{{ row.gain === undefined ? '' : Math.round(row.gain) }}</span>
                 <ClassicLcdMixerGlyph :gain="row.gain" :meter="row.meter" />
                 <span class="lcd-mixer-label">{{ row.label }}<template v-if="classicView.pageIndex !== 1 && classicView.pageIndex !== 2"><br>{{ classicView.pageIndex === 0 ? 'IN' : 'OUT' }}</template></span>
               </template>
@@ -157,9 +157,11 @@
             </div>
             <span v-if="loopFxGroup" class="lcd-loop-fx-caption" aria-hidden="true">FX</span>
           </div>
-          <div v-if="isTrackInputPage && !lcdDetail && !tempoScreen" class="lcd-input-routing" role="group" aria-label="Track input routing">
-            <div v-for="field in screenFields" :key="field.key" :data-field-key="field.key" aria-disabled="true" :title="field.reason">
-              <ClassicLcdEditorGlyph kind="unknown-switch" />
+          <div v-if="isTrackInputPage && !lcdDetail && !tempoScreen" class="lcd-input-routing" role="group" aria-label="Track input routing"
+            :style="{ gridTemplateColumns: 'repeat(' + screenFields.length + ', minmax(0, 1fr))' }">
+            <div v-for="(field, index) in screenFields" :key="field.key" :data-field-key="field.key" :aria-disabled="field.disabled"
+              :data-selected="index === selectedInputIndex" :title="field.reason">
+              <span>{{ field.shortValue }}</span>
               <b>{{ field.label }}</b>
             </div>
           </div>
@@ -167,7 +169,7 @@
             <div v-for="(group, index) in playTrackGroups" :key="group.label"
               :data-play-track-group="index" :data-selected-track="group.selected + 1">
               {{ group.label }}: track {{ group.selected + 1 }}.
-              {{ preview ? (group.values[group.selected] ? 'ON' : 'OFF') : 'Track participation controls unavailable.' }}
+              {{ group.values[group.selected] == null ? group.reason : group.values[group.selected] ? 'ON' : 'OFF' }}
             </div>
           </div>
           <LcdFieldGrid v-if="isClassicEditor && !isTrackInputPage && !isPlayTrackGroups" v-show="!lcdDetail && !tempoScreen" layout="parameter-dials" :fields="screenFields" :selected-index="screenEditor.selectedFieldIndex.value"
@@ -360,6 +362,7 @@
 </template>
 
 <script setup lang="ts">
+import { useRhythmAutomation } from '../../composables/rc505RhythmPolicy';
 import { computed, inject, nextTick, onMounted, onUnmounted, ref, watch } from 'vue';
 import { BOOT_READY_FRAME, SHUTDOWN_FRAME, useWiringLocked, wiringBootFrameKey } from './wiringBoot';
 import Rc505BootLcd from './Rc505BootLcd.vue';
@@ -392,6 +395,7 @@ import { browserFxPlaySlot, fxPlayTypeName, nativeFxPlaySlot, previewFxPlaySlot,
 import { MixerPeakHold } from '../../audio/MixerSignal';
 import { formatRc505TrackMeter } from '../../ui/rc505/Rc505TrackMeter';
 import { assertTrackFxApplyConfirmed } from '../../audio/TrackFxApplyStatus';
+import { rc505Setup, lcdContrastFilter, clampMemoryRecall } from '../../composables/useRc505Setup';
 import { useRc505Memory } from '../../composables/useRc505Memory';
 import { Rc505NavigationChord, type Rc505NavigationKey } from '../../ui/rc505/Rc505NavigationChord';
 import { rhythmUiState, useRhythmUiControls } from '../../composables/rhythmUiState';
@@ -465,7 +469,9 @@ const confirmedBpm = ref(transport.bpm);
 const previewBpm = ref<number | null>(null);
 const dialBpm = ref<number | null>(null);
 const bpm = computed(() => (props.preview ? previewBpm.value : dialBpm.value) ?? confirmedBpm.value);
-const tapLedColor = ref<'off' | 'red' | 'green'>('off');
+const beatColor = ref<'off' | 'red' | 'green'>('off');
+const recordAccent = ref(false);
+const tapLedColor = computed(() => recordAccent.value ? 'red' : beatColor.value);
 const tapActive = computed(() => !panelLocked.value && tapLedColor.value !== 'off');
 const TEMPO_SCREEN_IDLE_MS = 5000;
 const TAP_LED_PULSE_MS = 100;
@@ -473,7 +479,7 @@ const isPlaying = ref(false);
 const allTransportActive = computed(() => !panelLocked.value && (props.preview ? panelPreview.isAnyTrackPlaying.value : (audioReady.value || transportPending.value) && isPlaying.value));
 let locateTrackTimer: number | null = null;
 const outputLevel = ref(engine.getOutputLevel());
-function mixerTarget(channel: 'MAIN' | 'MASTER' | 'RHYTHM' | number, confirmed: number) {
+function mixerTarget(channel: 'MAIN' | 'MASTER' | 'LOOP' | 'INPUT' | 'RHYTHM' | number, confirmed: number) {
   capabilityRevision.value;
   return latestMixerWrites.target(`${engine.getMixerControlIdentity()}:${channel}`, confirmed);
 }
@@ -498,6 +504,7 @@ const rhythmState = computed(() => {
 const rhythmLedOn = computed(() => !panelLocked.value && (rhythmState.value === 'playing' || (rhythmState.value === 'standby' && tapActive.value)));
 let tapFlashTimer: number | null = null;
 let tapBeatTimer: number | null = null;
+let recordAccentTimer: number | null = null;
 let tempoScreenTimer: number | null = null;
 let tapResetTimer: number | null = null;
 let tapHoldTimer: number | null = null;
@@ -573,11 +580,16 @@ const isPlayTrackGroups = computed(() => {
   return view.kind === 'editor' && view.category === 'play' && view.pageIndex === 1;
 });
 const playGroupSelections = ref([0, 0]);
+const selectedInputIndex = computed(() => Math.min(screenEditor.selectedFieldIndex.value, Math.max(0, screenFields.value.length - 1)));
 const previewParticipation = ref<boolean[][]>([Array(5).fill(true), Array(5).fill(true)]);
-const playTrackGroups = computed(() => ['ALL START', 'ALL STOP'].map((label, index) => ({
-  label, selected: playGroupSelections.value[index] ?? 0,
-  values: props.preview ? previewParticipation.value[index]! : Array<boolean | null>(5).fill(null),
-})));
+const playTrackGroups = computed(() => ['ALL START', 'ALL STOP'].map((label, index) => {
+  const selected = playGroupSelections.value[index] ?? 0;
+  const fields = screenFields.value.slice(index * 5, index * 5 + 5);
+  return {
+    label, selected, reason: fields[selected]?.reason ?? '',
+    values: props.preview ? previewParticipation.value[index]! : fields.map(field => field.disabled ? null : field.value >= 50),
+  };
+}));
 watch(() => props.preview, () => { previewParticipation.value = [Array(5).fill(true), Array(5).fill(true)]; });
 const fxPlayLocation = computed(() => classicView.value.kind === 'play'
   ? classicScreenId.value === 'input-fx' ? 'input' : classicScreenId.value === 'track-fx' ? 'track' : null
@@ -632,7 +644,13 @@ const lcdContextLabel = computed(() => {
   }
   if (view.target === 'rhythm') return 'RHYTHM';
   if (isLoopStatusColorsPage.value) return screenEditor.pageTitle.value;
-  if (view.category === 'input-setup') return 'INPUT:SETUP';
+  const menuTitles: Record<string, string> = {
+    'output-routing': 'OUTPUT:ROUTING', 'output-input-rhythm': 'INPUT/RHYTHM',
+    'ctl-func-play': 'PANEL PLAY', 'ctl-func-undo': 'PANEL UNDO',
+    'input-setup': 'INPUT:SETUP', 'input-eq': 'INPUT:EQ', 'input-dynamics': 'INPUT:DYNAMICS',
+    'master-fx': 'MASTER FX',
+  };
+  if (view.target === 'menu' && menuTitles[view.category]) return menuTitles[view.category]!;
   if (view.category === 'factory-reset') return 'FACTORY RESET';
   if (view.category === 'ctl-func-preference') return 'CTL FUNC:PREFERENCE';
   return view.category.toUpperCase();
@@ -641,6 +659,7 @@ const menuRootSelected = computed(() => classicView.value.kind === 'menu-root');
 const loopRootSelected = computed(() => classicView.value.kind === 'loop-root');
 const isRhythmEditorSelected = computed(() => classicView.value.kind === 'editor' && classicView.value.target === 'rhythm');
 const isTrackInputPage = computed(() => classicView.value.kind === 'editor' && classicView.value.target === 'track' && classicView.value.pageIndex === 4);
+watch(isTrackInputPage, active => { if (active) screenEditor.selectField(0); });
 const hardwarePageArrows = computed(() => {
   const view = classicView.value;
   const picturedEditor = view.kind === 'editor' && (
@@ -760,6 +779,11 @@ const outputDisabledReason = computed(() => outputDisabled.value
   : '');
 const rhythmReason = computed(() => capabilities.value.rhythmReason || 'Rhythm playback is unavailable on this audio runtime.');
 const rhythmControlDisabled = computed(() => !audioReady.value || rhythmDisabled.value || rhythmPending.value);
+const rhythmAutomation = useRhythmAutomation({
+  engine, id: () => engine.getMode() + ':' + (memory.state.number ?? 0),
+  available: () => !props.preview && audioReady.value && !rhythmDisabled.value && !memory.state.busy,
+  armed: rhythmArmed, pending: () => rhythmPending.value, toggle: toggleRhythm, select: updateSelection,
+});
 const rhythmControlDisabledReason = computed(() => rhythmPending.value
   ? 'A rhythm command is pending.'
   : !audioReady.value
@@ -999,6 +1023,10 @@ const mixerInput = computed(() => {
   return classicView.value.kind === 'mixer' && classicView.value.pageIndex === 0 && !props.preview
     ? engine.getMixerSignal?.('INPUT') : undefined;
 });
+function inputTrim() {
+  const value = engine.getMixerState?.()?.input;
+  return typeof value === 'number' ? mixerTarget('INPUT', value) : undefined;
+}
 function selectedInput(channel: string) {
   const input = mixerInput.value;
   if (!input?.inputLabel) return undefined;
@@ -1094,22 +1122,26 @@ const runtimeRows = computed<LcdDataRow[]>(() => {
     });
     if (page.id === 'inputs') return page.channels.map((channel) => {
       const input = selectedInput(channel);
+      const gain = input ? inputTrim() : undefined;
       return {
+        gain,
         key: 'mixer-' + channel, label: channel, ...mixerReading(channel),
-        value: input?.muted ? 'MUTE' : input?.meter !== undefined ? 'INPUT' : 'UNAVAILABLE',
-        disabled: !input?.canMute, reason: input?.canMute ? 'Press to mute the selected capture input.' :
+        value: input?.muted ? 'MUTE' : gain !== undefined ? gain + '%' : input?.meter !== undefined ? 'INPUT' : 'UNAVAILABLE',
+        disabled: !input?.canMute && gain === undefined, reason: input?.canMute ? 'Press to mute the selected capture input.' :
           'No independent input control for this channel.',
       };
     });
     if (page.id === 'outputs') {
       const mixer = engine.getMixerState?.();
       const main = mixer?.available && typeof mixer.main === 'number' ? mixerTarget('MAIN', mixer.main) : undefined;
+      const loop = mixer?.available && typeof mixer.loop === 'number' ? mixerTarget('LOOP', mixer.loop) : undefined;
       return page.channels.map((channel) => ({
         key: `mixer-${channel}`, label: channel,
-        ...mixerReading(channel), value: channel === 'MAIN' && main !== undefined ? `${main}%` : 'UNAVAILABLE',
-        gain: channel === 'MAIN' ? main : undefined,
-        disabled: channel !== 'MAIN' || main === undefined,
-        reason: channel === 'MAIN'
+        ...mixerReading(channel), value: channel === 'MAIN' && main !== undefined ? main + '%'
+          : channel === 'LOOP' && loop !== undefined ? loop + '%' : 'UNAVAILABLE',
+        gain: channel === 'MAIN' ? main : channel === 'LOOP' ? loop : undefined,
+        disabled: channel === 'LOOP' ? loop === undefined : channel !== 'MAIN' || main === undefined,
+        reason: channel === 'LOOP' && loop !== undefined ? '' : channel === 'MAIN'
           ? main !== undefined
             ? 'Independent software MAIN gain scales loop playback and rhythm; monitoring bypasses MAIN.'
             : mixer?.reason || 'Independent MAIN output level is unavailable on this audio runtime.'
@@ -1171,12 +1203,17 @@ const lcdScene = computed<Rc505LcdScene>(() => {
     ...header, kind: 'mixer', rows: lcdDataRows.value, suffix: view.pageIndex === 0 ? 'IN' : view.pageIndex > 2 ? 'OUT' : '',
   };
   if (isPlayTrackGroups.value) return { ...header, status: undefined, kind: 'play-track-groups', groups: playTrackGroups.value };
-  if (isTrackInputPage.value) return { ...header, kind: 'routing', labels: screenFields.value.map(field => field.label) };
+  if (isTrackInputPage.value) return {
+    ...header, kind: 'routing', selected: selectedInputIndex.value,
+    inputs: screenFields.value.map(field => ({ label: field.label, enabled: field.disabled ? null : field.value >= 50 })),
+  };
   if (view.kind === 'editor' && view.category === 'input') return {
     ...header, kind: 'root', rows: screenFields.value.map(({ key, label }) => ({ key, label, value: '' })),
     groupFx: false, track: currentTrackId.value,
   };
-  if (view.kind === 'editor' && view.category === 'factory-reset') return { ...header, kind: 'reset', executable: false, scope: 'MEMORY+SYSTEM' };
+  if (view.kind === 'editor' && view.category === 'factory-reset') return {
+    ...header, kind: 'reset-setup', executable: !props.preview && screenFields.value[0]?.key === 'reset-app-setup' && !screenFields.value[0].disabled,
+  };
   if (view.kind === 'editor' && view.category === 'rec' && view.pageIndex > 0) {
     const fields = screenEditor.bounceFields.value;
     return { ...header, kind: 'bounce', enabled: fields[0] ? fields[0].value >= 50 : null,
@@ -1252,23 +1289,41 @@ const screenControls = computed<ScreenControl[]>(() => {
     onRotate: delta => { dispatchClassic({ type: 'ENCODER_ROTATE', encoderIndex: index, delta }); },
     onPress: () => { dispatchClassic({ type: 'ENCODER_PRESS', encoderIndex: index }); },
   }));
+  if (isTrackInputPage.value) {
+    const selected = selectedInputIndex.value;
+    const field = screenFields.value[selected];
+    const used = screenFields.value.length;
+    const control: ScreenControl = {
+      key: 'track-input-source', label: field?.label ?? 'INPUT', value: selected + 1,
+      min: 1, max: used, step: 1, color: 'white', disabled: screenFields.value.every(item => item.disabled),
+      canRotate: true, previewEditable: true, reason: field?.reason ?? '',
+      display: field?.shortValue ?? '--',
+      onRotate: delta => screenEditor.selectField(Math.max(0, Math.min(used - 1, selected + Math.trunc(delta)))),
+      onPress: () => {
+        if (!field || field.disabled) return;
+        setScreenField(selected, field.value >= 50 ? 0 : 100);
+      },
+    };
+    return [control, ...[2, 3, 4].map(i => infoControl('input-empty-' + i, '', '', 'Turn K1 to select. Press K1 to toggle.'))];
+  }
   if (isPlayTrackGroups.value) return [0, 0, 1, 1].map((groupIndex, index) => {
     const group = playTrackGroups.value[groupIndex]!;
-    const disabled = memory.state.busy;
+    const disabled = memory.state.busy || group.values[group.selected] == null;
     return {
       key: `play-group-${index}`, label: `${group.label} TRACK`, value: group.selected + 1,
       min: 1, max: 5, step: 1, color: 'white', disabled, canRotate: true, previewEditable: true,
-      reason: disabled ? 'Memory is busy.' : props.preview ? '' : 'Track participation cannot be changed on this runtime.',
+      reason: memory.state.busy ? 'Memory is busy.' : group.reason,
       display: `TRACK ${group.selected + 1}`,
       onRotate: (delta) => {
         if (Number.isFinite(delta)) playGroupSelections.value[groupIndex] = Math.max(0, Math.min(4, group.selected + Math.trunc(delta)));
       },
-      onPress: props.preview ? () => {
-        if (!disabled) {
+      onPress: () => {
+        if (disabled) return;
+        if (props.preview) {
           const tracks = previewParticipation.value[groupIndex]!;
           tracks[group.selected] = !tracks[group.selected];
-        }
-      } : undefined,
+        } else setScreenField(groupIndex * 5 + group.selected, group.values[group.selected] ? 0 : 100);
+      },
     };
   });
   if (isClassicEditor.value) {
@@ -1321,11 +1376,15 @@ const screenControls = computed<ScreenControl[]>(() => {
     const controlsForChannels = page.channels.map((channel): ScreenControl => {
       if (page.id === 'inputs') {
         const input = selectedInput(channel);
+        const gain = input ? inputTrim() : undefined;
         if (input?.inputLabel) return {
-          key: 'mixer-input-mute', label: input.inputLabel, value: input.muted ? 1 : 0,
-          min: 0, max: 1, step: 1, color: 'white', canRotate: false,
-          display: input.muted ? 'MUTE' : 'INPUT',
-          disabled: !input.canMute || memory.state.busy || inputMutePending.value,
+          key: 'mixer-input-mute', label: input.inputLabel, value: gain ?? 0,
+          min: 0, max: 200, step: 1, color: 'white', canRotate: gain !== undefined,
+          display: input.muted ? 'MUTE' : gain === undefined ? 'INPUT' : gain + '%',
+          disabled: (!input.canMute && gain === undefined) || memory.state.busy || inputMutePending.value,
+          onRotate: (delta, accelerated) => {
+            if (gain !== undefined) setMixerLevel('INPUT', mixerTarget('INPUT', gain) + delta * (accelerated ? 5 : 1));
+          },
           reason: input.canMute ? '' : 'Input mute unavailable on the connected audio host.',
           onPress: () => { void toggleInputMute(); },
         };
@@ -1342,6 +1401,15 @@ const screenControls = computed<ScreenControl[]>(() => {
           reason: memory.state.busy ? 'Memory transaction is pending.' : !available ? capability.levelReason || mixer?.reason || 'Track gain is unavailable.' : '',
           display: available ? `${value}%` : 'UNAVAILABLE', canRotate: available,
           onRotate: (delta, accelerated) => { void setMixerLevel(trackId, mixerTarget(trackId, value ?? 0) + delta * (accelerated ? 5 : 1)); } };
+      }
+      if (page.id === 'outputs' && channel === 'LOOP') {
+        const gain = engine.getMixerState?.()?.loop;
+        if (typeof gain === 'number') {
+          const value = mixerTarget('LOOP', gain);
+          return { key: 'mixer-loop', label: channel, value, min: 0, max: 200, step: 1, color: 'green',
+            disabled: memory.state.busy, reason: '', display: value + '%', canRotate: true,
+            onRotate: (delta, accelerated) => setMixerLevel('LOOP', mixerTarget('LOOP', gain) + delta * (accelerated ? 5 : 1)) };
+        }
       }
       if (page.id === 'outputs' && channel === 'MAIN') {
         const mixer = engine.getMixerState?.();
@@ -1375,13 +1443,28 @@ const screenControls = computed<ScreenControl[]>(() => {
   }
   if (view.kind === 'play') {
     // Play functions are independent of the five-track status display.
+    const reverb = props.preview ? undefined : engine.getPanelValues?.()?.[15];
+    const mfx: ScreenControl = reverb === undefined
+      ? infoControl('play-master-reverb', 'MFX REVERB', 'UNAVAILABLE', 'Master reverb control is not available in this runtime.')
+      : { key: 'play-master-reverb', label: 'MFX REVERB', value: reverb, min: 0, max: 40, step: 1,
+          color: 'white', display: String(reverb), disabled: memory.state.busy, reason: '', canRotate: true,
+          onRotate: (delta, accelerated) => {
+            const identity = engine.getMixerControlIdentity();
+            const key = identity + ':master-reverb';
+            const target = latestMixerWrites.target(key, reverb) + delta * (accelerated ? 5 : 1);
+            latestMixerWrites.submit(key, Math.max(0, Math.min(40, Math.round(target))),
+              next => engine.setPanelValue(15, next),
+              () => !props.preview && !memory.state.busy && engine.getMixerControlIdentity() === identity,
+              error => { pageActionHint.value = String(error); },
+              () => { capabilityRevision.value++; });
+          } };
     return [
-      { key: 'play-memory', label: 'MEMORY', value: playSlot.value ?? 1, min: RC505_MEMORY_MIN, max: RC505_MEMORY_MAX, step: 1, color: 'white',
+      { key: 'play-memory', label: 'MEMORY', value: playSlot.value ?? 1, min: rc505Setup.value.memoryMin, max: rc505Setup.value.memoryMax, step: 1, color: 'white',
         disabled: !memory.state.available || memory.state.busy, reason: memory.state.reason,
         display: playMemoryNumber.value, canRotate: true },
       infoControl('play-off-2', '', '', 'No function assigned.'),
       infoControl('play-off-3', '', '', 'No function assigned.'),
-      infoControl('play-master-reverb', 'MFX REVERB', 'UNAVAILABLE', 'Master reverb control is not available in this runtime.'),
+      mfx,
     ];
   }
   return Array.from({ length: 4 }, (_, index) => infoControl(`screen-empty-${index}`, '', ''));
@@ -1429,6 +1512,10 @@ function dispatchClassic(action: Rc505DisplayAction): Rc505DisplayState {
   clearTrackLocate();
   const next = device.classicDispatch(action);
   syncClassicPanel(next);
+  if (next.view.kind === 'editor' && next.view.category === 'midi'
+    && (action.type === 'ENCODER_PRESS' || action.type === 'ENTER')) {
+    window.dispatchEvent(new CustomEvent('rc505-open-midi-settings'));
+  }
   return next;
 }
 
@@ -1466,7 +1553,7 @@ function rotateScreenControl(index: number, delta: number, accelerated = false, 
   if (control.disabled || (props.preview && !control.previewEditable && classicView.value.kind !== 'memory-write')) return;
   if (control.key === 'play-memory') {
     // Recall replaces the session. Never open a slot crossed mid-drag.
-    memoryTarget.value = Math.max(RC505_MEMORY_MIN, Math.min(RC505_MEMORY_MAX, control.value + Math.trunc(delta)));
+    memoryTarget.value = clampMemoryRecall(control.value + Math.trunc(delta));
     if (memoryKeyTimer !== null) window.clearTimeout(memoryKeyTimer);
     if (source === 'keyboard') memoryKeyTimer = window.setTimeout(commitMemoryTarget, 100);
     else if (source !== 'pointer') commitMemoryTarget();
@@ -1573,12 +1660,14 @@ function hasActiveTracks(): boolean {
     TrackState.REC_STANDBY,
     TrackState.REC_FINISHING,
   ];
-  return engine.tracks.some((track) => activeStates.includes(track.state));
+  return engine.tracks.some(track => activeStates.includes(track.state)
+    || ('pendingFrame' in track && track.pendingFrame > 0)
+    || ('wasmOperation' in track && track.wasmOperation?.operationStatus === 'scheduled'));
 }
 
 function syncPlaybackState(): void {
   isPlaying.value = hasActiveTracks();
-  startArmedRhythmOnLoop();
+  rhythmAutomation.tick();
 }
 
 function syncBpm(): void { confirmedBpm.value = transport.bpm; dialBpm.value = null; }
@@ -1604,7 +1693,7 @@ function setOutputLevel(value: number): void {
   if (props.preview || outputDisabled.value || memory.state.busy) return;
   setMixerLevel('MASTER', value);
 }
-function setMixerLevel(channel: 'MAIN' | 'MASTER' | 1 | 2 | 3 | 4 | 5, value: number): void {
+function setMixerLevel(channel: 'MAIN' | 'MASTER' | 'LOOP' | 'INPUT' | 1 | 2 | 3 | 4 | 5, value: number): void {
   if (memory.state.busy || !Number.isFinite(value)) return;
   const identity = engine.getMixerControlIdentity();
   latestMixerWrites.submit(`${identity}:${channel}`, Math.max(0, Math.min(200, Math.round(value))), async target => {
@@ -1613,7 +1702,8 @@ function setMixerLevel(channel: 'MAIN' | 'MASTER' | 1 | 2 | 3 | 4 | 5, value: nu
     // Keep the draft until readback catches up, without delaying a newer write.
     if (engine.getMode() === 'browser' && typeof channel === 'string') {
       for (let i = 0; i < 12 && engine.getMixerControlIdentity() === identity && mixerTarget(channel, target) === target; i++) {
-        if ((channel === 'MAIN' ? engine.getMixerState().main : engine.getOutputLevel()) === target) break;
+        if ((channel === 'MAIN' ? engine.getMixerState().main : channel === 'LOOP' ? engine.getMixerState().loop
+          : channel === 'INPUT' ? engine.getMixerState().input : engine.getOutputLevel()) === target) break;
         await new Promise(resolve => window.setTimeout(resolve, 4));
       }
     }
@@ -1630,30 +1720,13 @@ function setMixerLevel(channel: 'MAIN' | 'MASTER' | 1 | 2 | 3 | 4 | 5, value: nu
   }, () => { if (channel === 'MASTER') outputSyncRevision.value += 1; });
 }
 
-function hasRunningLoop(): boolean {
-  return engine.tracks.some(({ state }) => state === TrackState.RECORDING
-    || state === TrackState.PLAYING || state === TrackState.OVERDUBBING);
-}
-
-function startArmedRhythmOnLoop(): void {
-  if (rhythmState.value === 'standby' && !rhythmControlDisabled.value && hasRunningLoop()) {
-    // Consume the loop trigger once. The green steady light still comes from the runtime.
-    rhythmArmed.value = false;
-    void toggleRhythm();
-  }
-}
-
 function pressRhythmStart(): void {
   if (props.preview) {
     void rhythmPreview.toggle();
     return;
   }
   if (rhythmControlDisabled.value) return;
-  if (rhythmState.value === 'off' && !hasRunningLoop()) {
-    rhythmArmed.value = true;
-    return;
-  }
-  void toggleRhythm();
+  rhythmAutomation.press();
 }
 
 function toggleAllTransport(): void {
@@ -1663,7 +1736,7 @@ function toggleAllTransport(): void {
   }
   if (!audioReady.value) return;
   if (hasActiveTracks()) engine.stopAllTracks();
-  else engine.playAllTracks();
+  else if (!rhythmAutomation.beforeLoop()) engine.playAllTracks();
   window.setTimeout(syncPlaybackState, 0);
 }
 
@@ -1729,28 +1802,55 @@ function confirmedTapBpm(): number | null {
 function clearTapFlash(): void {
   if (tapFlashTimer !== null) window.clearTimeout(tapFlashTimer);
   tapFlashTimer = null;
-  tapLedColor.value = 'off';
+  beatColor.value = 'off';
+}
+
+function externalTempo(): number | null {
+  return props.preview || !audioReady.value ? null : engine.getExternalTempo?.() ?? null;
 }
 
 function restartTapBeat(): void {
   if (tapBeatTimer !== null) window.clearTimeout(tapBeatTimer);
   clearTapFlash();
   const [beats, denominator] = transport.timeSignature;
-  const beatMs = 60_000 / bpm.value * 4 / denominator;
-  const origin = performance.now();
+  let boundary = performance.now();
+  let ordinal = 0;
   const renderBeat = () => {
-    const elapsed = Math.max(0, performance.now() - origin);
-    const beat = Math.floor(elapsed / beatMs);
-    const phase = elapsed - beat * beatMs;
+    // Sample the latest clock once per beat. Small MIDI rate corrections
+    // must never restart the bar or accumulate timer scheduling delays.
+    const beatMs = 60_000 / (externalTempo() ?? bpm.value) * 4 / denominator;
+    const now = performance.now();
+    const elapsed = Math.max(0, now - boundary);
+    const skipped = Math.floor(elapsed / beatMs);
+    const phase = elapsed - skipped * beatMs;
+    ordinal += skipped;
     clearTapFlash();
     if (phase < TAP_LED_PULSE_MS) {
-      tapLedColor.value = beat % beats === 0 ? 'red' : 'green';
+      beatColor.value = ordinal % beats === 0 ? 'red' : 'green';
       tapFlashTimer = window.setTimeout(clearTapFlash, TAP_LED_PULSE_MS - phase);
     }
-    tapBeatTimer = window.setTimeout(renderBeat, Math.ceil(beatMs - phase));
+    ordinal++;
+    boundary += (skipped + 1) * beatMs;
+    tapBeatTimer = window.setTimeout(renderBeat, Math.ceil(boundary - now));
   };
   renderBeat();
 }
+
+function clearRecordAccent(): void {
+  if (recordAccentTimer !== null) window.clearTimeout(recordAccentTimer);
+  recordAccentTimer = null;
+  recordAccent.value = false;
+}
+watch(() => controls.state.emptyRecordPress, () => {
+  clearRecordAccent();
+  if (!allTransportActive.value && rhythmState.value !== 'playing') {
+    restartTapBeat();
+    return;
+  }
+  // A second track must not move the running beat grid.
+  recordAccent.value = true;
+  recordAccentTimer = window.setTimeout(clearRecordAccent, TAP_LED_PULSE_MS);
+}, { flush: 'sync' });
 
 function clearTempoScreenTimer(): void {
   if (tempoScreenTimer !== null) window.clearTimeout(tempoScreenTimer);
@@ -1800,9 +1900,10 @@ function cancelTap(): void {
   scheduleTempoScreenDismiss();
 }
 watch(tempoScreen, visible => { if (!visible) clearTempoScreenTimer(); }, { flush: 'sync' });
-watch(bpm, restartTapBeat);
+watch(bpm, () => { if (externalTempo() === null) restartTapBeat(); });
 watch([() => props.preview, () => uiStatus.value.mode], () => {
   resetTapSession();
+  clearRecordAccent();
   clearTapFlash();
   previewBpm.value = null;
   rhythmArmed.value = false;
@@ -1860,6 +1961,7 @@ onUnmounted(() => {
   transport.off('time-signature-change', restartTapBeat);
   transport.off('start', syncPlaybackState);
   transport.off('stop', syncPlaybackState);
+  clearRecordAccent();
   clearTapFlash();
   if (tapBeatTimer !== null) window.clearTimeout(tapBeatTimer);
   clearTempoScreenTimer();

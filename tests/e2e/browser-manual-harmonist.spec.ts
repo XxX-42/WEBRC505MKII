@@ -4,7 +4,7 @@ test('adds two independently shifted voices on a running AudioContext with cente
   await page.goto('/?audio=browser');
 
   const result = await page.evaluate(async () => {
-    const context = new AudioContext({ sampleRate: 48_000, latencyHint: 'interactive' });
+    const context = new AudioContext({ sampleRate: 48_000, latencyHint: 'interactive', sinkId: { type: 'none' } } as AudioContextOptions);
     await context.resume();
     const { BrowserManualHarmonistFX } = await import('/src/audio/fx/BrowserManualHarmonistFX.ts');
     const fx = new BrowserManualHarmonistFX(context);
@@ -35,7 +35,11 @@ test('adds two independently shifted voices on a running AudioContext with cente
     oscillator.start();
     fx.setBypass(false);
 
-    const wait = (milliseconds: number) => new Promise((resolve) => setTimeout(resolve, milliseconds));
+    // Measure rendered audio time even if Chromium's audio thread is busy.
+    const wait = async (milliseconds: number) => {
+      const end = context.currentTime + milliseconds / 1000;
+      while (context.currentTime < end) await new Promise(resolve => setTimeout(resolve, 10));
+    };
     const peakNear = (analyser: AnalyserNode, frequency: number): { hz: number; db: number } => {
       const values = new Float32Array(analyser.frequencyBinCount);
       analyser.getFloatFrequencyData(values);

@@ -1,8 +1,8 @@
+import { openLegacyFx } from './legacyFxFixture';
 import path from 'node:path';
 import { expect, test, type Locator } from '@playwright/test';
 import {
   openEnhancedTools,
-  openFxEditor,
   startBrowserAudio,
 } from './uiHelpers';
 
@@ -80,11 +80,11 @@ test('keeps real per-track serial processing order through the shipped worklet b
 
 test('Tech compatibility FX editor: selects target track/slot and restores state independently from the shared bank', async ({ page }) => {
   await page.addInitScript({ path: path.join(process.cwd(), 'tests/e2e/initMocks.js') });
-  await page.goto('/?audio=browser&ui=tech');
-  await startBrowserAudio(page);
-  const panel = await openFxEditor(page, 'track');
-  await expect(page.locator('.app-root')).toHaveAttribute('data-ui-style', 'tech');
+  await openLegacyFx(page);
+  const panel = page.locator('.top-panel [data-panel=track-fx]');
+  await expect(panel).toBeVisible();
   await expect(page.locator('.device-drawer-layer[data-open="true"]')).toHaveCount(0);
+  await expect(panel.locator('select.fx-select').first()).toHaveValue('DSP LPF');
   await panel.getByLabel('Track FX target', { exact: true }).selectOption('1');
   await expect(panel.locator('[data-track-fx-context]')).toHaveText('TRACK 1 · SLOT A');
   await panel.getByLabel('Per-track FX type', { exact: true }).selectOption('DELAY');
@@ -97,9 +97,8 @@ test('Tech compatibility FX editor: selects target track/slot and restores state
   await panel.getByLabel('Track FX target', { exact: true }).selectOption('5');
   await panel.getByLabel('Select Track 5 FX slot D', { exact: true }).click();
   await panel.getByLabel('Per-track FX type', { exact: true }).selectOption('MANUAL PAN');
-  await page.reload();
-  await startBrowserAudio(page);
-  const restoredPanel = await openFxEditor(page, 'track');
+  await openLegacyFx(page, true);
+  const restoredPanel = page.locator('.top-panel [data-panel=track-fx]');
   await expect(restoredPanel.getByLabel('Track FX target', { exact: true })).toHaveValue('5');
   await expect(restoredPanel.locator('[data-track-fx-context]')).toHaveText('TRACK 5 · SLOT D');
   await expect(restoredPanel.getByLabel('Per-track FX type', { exact: true })).toHaveValue('MANUAL PAN');
@@ -109,21 +108,19 @@ test('Tech compatibility FX editor: selects target track/slot and restores state
   await restoredPanel.locator('summary').click();
   await expect(restoredPanel.getByLabel('Track 1 slot A delayTimeMs', { exact: true })).toHaveValue('211');
   await restoredPanel.getByLabel('Track FX target', { exact: true }).selectOption('shared');
-  await expect(restoredPanel.locator('select.fx-select').first()).toHaveValue('FILTER');
+  await expect(restoredPanel.locator('select.fx-select').first()).toHaveValue('DSP LPF');
 });
 
 test('LCD per-track OSC VOC editor sends MIDI connect for its exact track and slot', async ({ page }) => {
   await page.addInitScript({ path: path.join(process.cwd(), 'tests/e2e/initMocks.js') });
-  await page.goto('/?audio=browser&ui=tech');
-  await startBrowserAudio(page);
-  const panel = await openFxEditor(page, 'track');
+  await openLegacyFx(page);
+  const panel = page.locator('.top-panel [data-panel=track-fx]');
   await panel.getByLabel('Track FX target', { exact: true }).selectOption('4');
   await panel.getByLabel('Select Track 4 FX slot C', { exact: true }).click();
   await panel.getByLabel('Per-track FX type', { exact: true }).selectOption('OSC VOC (M)');
   await expect(panel.locator('[data-osc-voc-editor]')).toHaveCount(1);
   await page.evaluate(async () => {
-    const { AudioEngine } = await import('/src/audio/AudioEngine.ts');
-    const engine = AudioEngine.getInstance();
+    const { engine } = window.__rc505JsCapture;
     const global = window as unknown as { __capturedBrowserMidiTarget?: Record<string, unknown> };
     engine.connectMidiInput = (target) => {
       global.__capturedBrowserMidiTarget = target ? { ...target } : {};

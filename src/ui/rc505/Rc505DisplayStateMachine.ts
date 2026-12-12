@@ -15,9 +15,9 @@ import {
 
 const MAX_RETURN_DEPTH = 10;
 
-export function createRc505DisplayState(): Rc505DisplayState {
+export function createRc505DisplayState(startupPage = RC505_STARTUP_PAGE): Rc505DisplayState {
   return {
-    view: { kind: 'play', pageIndex: RC505_STARTUP_PAGE },
+    view: { kind: 'play', pageIndex: Number.isInteger(startupPage) ? clampPage(startupPage, RC505_PLAY_SCREENS.length) : 0 },
     returnStack: [],
     notice: '',
     lastConfirmation: null,

@@ -1,6 +1,12 @@
-import { RC505_MEMORY_MIN, RC505_MEMORY_MAX, RC505_PLAY_SCREENS, RC505_STARTUP_PAGE } from '../ui/rc505/rc505DisplayTypes';
+import { assignmentSources, assignmentTargets, editAssignment, editMapping, panelActions, panelMapping,
+  panelMemory, panelScope, panelScopes, panelSources, resetPanelPreview, setPanelScope, sourceModes, targetRange } from './useRc505PanelBindings';
+import { changeRhythmPolicy, readRhythmPolicy, requestRhythmVariation, startTriggers, stopTriggers, variationChanges } from './rc505RhythmPolicy';
 import { findOfficialRuntimeParameter, mergeOfficialParameterEdit, officialParameterDomain, resolveOfficialEffect } from '../audio/fx/official/parameters';
 import { computed, onScopeDispose, reactive, ref, watch } from 'vue';
+import { clearSetupPreview, rc505Setup, resetLocalSetup, updateRc505Setup } from './useRc505Setup';
+import { DEFAULT_RC505_LOOP_STATUS_COLORS } from '../ui/rc505/rc505ControlTypes';
+import { RC505_PLAY_SCREENS } from '../ui/rc505/rc505DisplayTypes';
+import { clearFxKnobPreview, fxKnobMode, setFxKnobMode } from './useRc505FxKnobMode';
 import { AudioEngine, type AudioDeviceInfo, type AudioDeviceSelection } from '../audio/AudioEngine';
 import { NativeProjectImportIndeterminateError, NativeProjectImportOutcomeUnknownError } from '../audio/NativeBridgeClient';
 import { ProjectMemory, type NativeProjectImportRecoveryOption } from '../audio/projectMemory';
@@ -29,6 +35,7 @@ import { useRhythmUiControls, rhythmUiState } from './rhythmUiState';
 import { useTrackFxTargetState } from './useTrackFxTargetState';
 import type { DeviceEditorPanel } from './createEnhancedDevicePanel';
 import { useRc505Controls } from './useRc505Controls';
+import { useRc505SettingFields } from './useRc505SettingFields';
 import { resolveNativeFxReadback } from '../ui/rc505/Rc505FxReadback';
 import { useRc505FxSwitchSettings } from './useRc505FxSwitchSettings';
 import { assertTrackFxApplyConfirmed } from '../audio/TrackFxApplyStatus';
@@ -38,6 +45,7 @@ import { useRc505LoopStatusColors } from './useRc505LoopStatusColors';
 import { RC505_LOOP_STATUS_PALETTE, type Rc505LoopStatusState } from '../ui/rc505/rc505ControlTypes';
 import { fullRc505FieldValue, rc505LcdFieldText } from '../ui/rc505/Rc505LcdFieldText';
 import { classicFxTypeLabel, rc505FxTypeChoices } from '../ui/rc505/rc505FxTypeChoices';
+import { rememberClassicFxSelection } from '../ui/rc505/rc505FxKnob';
 import { rc505FxLcdPages, rc505FxMixedEncoder } from '../ui/rc505/rc505FxLcdPages';
 
 export type DeviceScreenFieldKind = 'number' | 'enum' | 'boolean' | 'action';
@@ -271,7 +279,14 @@ export function useDeviceScreenEditor(options: DeviceScreenEditorOptions = {}) {
   const loopStatusColors = options.loopStatusColors ?? useRc505LoopStatusColors();
   const classic = options.surface === 'classic';
   const previewFx = classic && options.preview ? useClassicPanelPreview().fx : undefined;
+  const panelKey = ref(0);
+  const assignIndex = ref(0);
   const inPreview = () => previewFx !== undefined && options.preview?.() === true;
+  if (previewFx) {
+    const clearPreview = () => { clearFxKnobPreview(); clearSetupPreview(); resetPanelPreview(); };
+    watch(inPreview, clearPreview, { flush: 'sync' });
+    onScopeDispose(clearPreview);
+  }
   const fxTargets = (location: FxLocation) => inPreview() ? previewFx?.[location] : undefined;
   const fxOptions = (location: FxLocation) => {
     const preview = fxTargets(location);
@@ -362,6 +377,8 @@ export function useDeviceScreenEditor(options: DeviceScreenEditorOptions = {}) {
   // Only the editor that issued a write may keep turning through its pending ACK.
   const dialWrites = reactive(new Map<string, { target: number; done: Promise<void> }>());
   const dialIdentity = () => engine.getMixerControlIdentity?.() ?? engine.getMode?.();
+  const rc505Bindings = useRc505SettingFields(engine, inPreview, () => currentTrackId.value,
+    () => { statusRevision.value; return String(dialIdentity()); }, () => semanticMemory.state.busy);
   const dialKey = (field: string) => `${dialIdentity()}:${currentTrackId.value}:${field}`;
   watch([() => device.state.page, pageIndex, currentTrackId, () => semanticMemory.state.busy,
     () => { statusRevision.value; return dialIdentity(); }], () => dialWrites.clear(), { flush: 'sync' });
@@ -374,6 +391,8 @@ export function useDeviceScreenEditor(options: DeviceScreenEditorOptions = {}) {
       return current.done;
     }
     const entry = reactive({ target: value, done: Promise.resolve() });
+    const mode = engine.getMode();
+    const identity = dialIdentity();
     dialWrites.set(key, entry);
     entry.done = (async () => {
       try {
@@ -382,7 +401,7 @@ export function useDeviceScreenEditor(options: DeviceScreenEditorOptions = {}) {
           sent = entry.target;
           await write(sent);
         } while (dialWrites.get(key) === entry && entry.target !== sent && !semanticMemory.state.busy
-          && engine.getMode() === 'native' && !inPreview());
+          && mode === engine.getMode() && identity === dialIdentity() && !inPreview());
       } finally {
         if (dialWrites.get(key) === entry) dialWrites.delete(key);
       }
@@ -496,6 +515,7 @@ export function useDeviceScreenEditor(options: DeviceScreenEditorOptions = {}) {
         }
       }
       if (!sameType) {
+        rememberClassicFxSelection(row);
         if (target === 'input' && engine.getMode() === 'browser' && isBrowserInputFilter(choice.type)) {
           row.value = row.namedParametersByType?.[choice.type]?.official_cutoff ?? DEFAULT_BROWSER_INPUT_FILTER_CUTOFF;
         }
@@ -1007,7 +1027,10 @@ export function useDeviceScreenEditor(options: DeviceScreenEditorOptions = {}) {
         disabled: rhythm.disabled.value, reason: rhythm.message.value,
         ...(classic ? { shortValue: DRUM_KIT_CATALOG.find(kit => kit.index === rhythmUiState.kitIndex)?.officialName ?? '--' } : {}),
       }),
-      makeEnumField('variation', 'VARIATION', RHYTHM_VARIATIONS.indexOf(rhythmUiState.variation), fieldOptions(RHYTHM_VARIATIONS), (value) => { void rhythm.updateSelection({ variation: RHYTHM_VARIATIONS[value] ?? 'A' }); }, { disabled: rhythm.disabled.value, reason: rhythm.message.value }),
+      makeEnumField('variation', 'VARIATION', RHYTHM_VARIATIONS.indexOf(rhythmUiState.variation), fieldOptions(RHYTHM_VARIATIONS), (value) => {
+        const next = RHYTHM_VARIATIONS[value] ?? 'A';
+        if (!classic || inPreview() || !requestRhythmVariation(next)) void rhythm.updateSelection({ variation: next });
+      }, { disabled: rhythm.disabled.value, reason: rhythm.message.value }),
       makeEnumField('section', 'SECTION', RHYTHM_SECTIONS.indexOf(rhythmUiState.section), fieldOptions(RHYTHM_SECTIONS.map((item) => item.toUpperCase())), (value) => { void rhythm.updateSelection({ section: RHYTHM_SECTIONS[value] ?? 'main' }); }, { disabled: rhythm.disabled.value, reason: rhythm.message.value }),
       makeNumberField('swing', 'SWING', rhythmUiState.swingPercent, (value) => { void rhythm.updateSelection({ swingPercent: Math.max(50, Math.min(75, Math.round(value))) }); }, { min: 50, max: 75, step: 1, disabled: rhythm.disabled.value, reason: rhythm.message.value }),
       makeEnumField('quantize', 'QUANTIZE', RHYTHM_QUANTIZE_GRIDS.indexOf(rhythmUiState.quantizeGrid), fieldOptions(RHYTHM_QUANTIZE_GRIDS), (value) => { void rhythm.updateSelection({ quantizeGrid: RHYTHM_QUANTIZE_GRIDS[value] ?? '1/16' }); }, { disabled: rhythm.disabled.value, reason: rhythm.message.value }),
@@ -1017,13 +1040,27 @@ export function useDeviceScreenEditor(options: DeviceScreenEditorOptions = {}) {
 
     const genres = Array.from(new Set(RHYTHM_PATTERN_CATALOG.map(pattern => pattern.genre)));
     const availability = { disabled: rhythm.disabled.value, reason: rhythm.message.value };
+    const policyId = engine.getMode() + ':' + (semanticMemory.state.number ?? 0);
+    const policy = readRhythmPolicy(policyId, inPreview());
+    const policyOptions = { disabled: !inPreview() && rhythm.disabled.value, reason: rhythm.message.value, previewEditable: true };
+    const choice = (key: string, label: string, property: 'start' | 'stop' | 'change', options: readonly string[]) =>
+      makeEnumField('rhythm-' + key, label, policy[property], fieldOptions(options),
+        value => changeRhythmPolicy(policyId, inPreview(), { [property]: value }), policyOptions);
+    const toggle = (key: string, label: string, property: 'introRec' | 'introPlay' | 'ending' | 'fill') =>
+      makeBooleanField('rhythm-' + key, label, policy[property],
+        value => changeRhythmPolicy(policyId, inPreview(), { [property]: value }), policyOptions);
     const genre = makeEnumField('genre', 'GENRE', selectedPattern ? genres.indexOf(selectedPattern.genre) : -1, fieldOptions(genres), (value) => {
       const firstPattern = RHYTHM_PATTERN_CATALOG.find(pattern => pattern.genre === genres[value]);
       if (firstPattern) void rhythm.updateSelection({ patternIndex: firstPattern.globalIndex });
     }, availability);
-    const unsupported = (key: string, label: string, value = '--') =>
-      makeEnumField(key, label, 0, [{ label: value, value: 0 }], () => {}, {
-        disabled: true, reason: 'This rhythm parameter is unavailable in the current engine.',
+    const runtime = engine.rhythmEngine;
+    const meter = runtime?.patternMetadata?.meter;
+    const beat = inPreview() ? Transport.getInstance().timeSignature.join('/')
+      : engine.getMode() === 'native' ? (runtime && 'meterLabel' in runtime ? runtime.meterLabel : null)
+      : meter ? meter.numerator + '/' + meter.denominator : null;
+    const readOnlyRhythm = (key: string, label: string, value?: string | null) =>
+      makeEnumField(key, label, 0, [{ label: value ?? '--', value: 0 }], () => false, {
+        disabled: true, reason: value ? 'The rhythm meter is read-only.' : 'This rhythm parameter is unavailable in the current engine.',
       });
     const runtimeRhythm = engine.rhythmEngine;
     const beat = engine.getMode() === 'native'
@@ -1035,11 +1072,11 @@ export function useDeviceScreenEditor(options: DeviceScreenEditorOptions = {}) {
     })];
     return [
       firstPage,
-      [unsupported('rhythm-beat', 'BEAT', beat ?? '--'),
-        unsupported('rhythm-start-trigger', 'START TRIG'), unsupported('rhythm-stop-trigger', 'STOP TRIG'),
-        unsupported('rhythm-intro-rec', 'INTRO REC')],
-      [unsupported('rhythm-intro-play', 'INTRO PLAY'), unsupported('rhythm-ending', 'ENDING'),
-        unsupported('rhythm-fill', 'FILL'), unsupported('rhythm-variation-change', 'VARI CHANGE')],
+      [readOnlyRhythm('rhythm-beat', 'BEAT', beat),
+        choice('start-trigger', 'START TRIG', 'start', startTriggers), choice('stop-trigger', 'STOP TRIG', 'stop', stopTriggers),
+        toggle('intro-rec', 'INTRO REC', 'introRec')],
+      [toggle('intro-play', 'INTRO PLAY', 'introPlay'), toggle('ending', 'ENDING', 'ending'),
+        toggle('fill', 'FILL', 'fill'), choice('variation-change', 'VARI CHANGE', 'change', variationChanges)],
     ];
   }
 
@@ -1152,6 +1189,10 @@ export function useDeviceScreenEditor(options: DeviceScreenEditorOptions = {}) {
             if (dubModeBusy()) throw new Error('Finish recording before changing DUB MODE.');
             await engine.setNativeDubMode(bounceTarget, dubModes[target]!);
           });
+          if ('setWasmTrackMode' in audioTrack) return submitDial(dubKey, value, async target => {
+            if (dubModeBusy()) throw new Error('Finish recording before changing DUB MODE.');
+            await audioTrack.setWasmTrackMode({ dubMode: dubModes[target]! });
+          });
           audioTrack.track.dubMode = mode;
         }, { encoderValue: dubWrite?.target, disabled: dubModeBusy() || (engine.getMode() === 'native' && (!nativeDubMode || nativeDubPending)),
           reason: engine.getMode() === 'native'
@@ -1171,33 +1212,38 @@ export function useDeviceScreenEditor(options: DeviceScreenEditorOptions = {}) {
       reason: !bounce ? 'Bounce is unavailable in this audio mode.' : bounceBusy ? 'Finish recording or overdubbing before changing Bounce.' : engine.getMode() === 'native' ? 'Native Bounce reads the pre-insert track playback tap; hardware FX placement is unverified.' : 'Browser source audio is taken before Track FX.' }));
     const loopSyncBusy = !!(audioTrack as { historyBusy?: boolean } | undefined)?.historyBusy
       || audioTrack?.state === 'RECORDING' || audioTrack?.state === 'OVERDUBBING';
-    const nativeLoopSyncAvailable = engine.getMode() === 'native' && engine.getRecordPlaySettings?.().quantizeAvailable === true;
-    const nativeLoopSyncQuantizeReady = engine.getMode() !== 'native' || engine.getRecordPlaySettings?.().quantize === 'MEASURE';
-    const loopSyncValue = engine.getMode() === 'native' ? engine.getTrackLoopSync?.(bounceTarget) === true : audioTrack?.track.loopSyncSw === 'ON';
-    const nativeLoopSyncHasIncumbent = engine.getMode() === 'native' && !loopSyncValue && audioTrack?.state !== 'EMPTY';
-    fields.push(makeBooleanField('track-loop-sync', 'LOOP SYNC SW', loopSyncValue, (enabled) => {
-      if (currentTrackId.value !== bounceTarget) throw new Error('Track selection changed; select the track again.');
-      if (engine.getMode() === 'native') {
-        if (!audioTrack || (enabled && (!nativeLoopSyncAvailable || !nativeLoopSyncQuantizeReady))) throw new Error('Native LOOP SYNC requires the Native Rhythm measure source and REC QUANTIZE MEASURE.');
-        return engine.setTrackLoopSync(bounceTarget, enabled);
-      }
-      if (!audioTrack) throw new Error('Loop sync is unavailable in this audio mode.');
-      if ((audioTrack as { historyBusy?: boolean }).historyBusy || audioTrack.state === 'RECORDING' || audioTrack.state === 'OVERDUBBING') {
-        throw new Error('Finish recording or overdubbing before changing loop sync.');
-      }
-      audioTrack.track.loopSyncSw = enabled ? 'ON' : 'OFF';
-      audioTrack.updateSettings();
-    }, { disabled: !audioTrack || loopSyncBusy || (engine.getMode() === 'native' && !loopSyncValue && (!nativeLoopSyncAvailable || nativeLoopSyncHasIncumbent || !nativeLoopSyncQuantizeReady)),
-      reason: loopSyncBusy ? 'Finish recording or overdubbing before changing loop sync.' : engine.getMode() === 'native' && nativeLoopSyncHasIncumbent
-        ? 'This Native Rhythm slice can enable LOOP SYNC only on an empty track to preserve the existing phrase.' : engine.getMode() === 'native'
-        ? loopSyncValue && !nativeLoopSyncAvailable
-          ? 'Native Rhythm phase is unavailable. LOOP SYNC can be disabled here; synchronized transport remains unavailable.'
-          : !nativeLoopSyncQuantizeReady
-            ? 'Set REC QUANTIZE to MEASURE before enabling Native LOOP SYNC; OFF stop-length behavior is unavailable.'
-            : nativeLoopSyncAvailable
-              ? 'Native Rhythm-only slice: MEASURE starts recording and measure STOP finalizes it. LOOP SYNC PLAY remains unavailable until each track retains phase provenance; REC QUANTIZE OFF and manual LOOP LENGTH are also unavailable.'
-              : 'Native LOOP SYNC requires a running Native Rhythm measure source.'
-        : '' }));
+    const bindings = rc505Bindings();
+    const { transport, loop, tempo, inputs } = bindings.trackPages();
+    if (bindings.available) fields.push(loop[2]!);
+    else {
+      const nativeLoopSyncAvailable = engine.getMode() === 'native' && engine.getRecordPlaySettings?.().quantizeAvailable === true;
+      const nativeLoopSyncQuantizeReady = engine.getMode() !== 'native' || engine.getRecordPlaySettings?.().quantize === 'MEASURE';
+      const loopSyncValue = engine.getMode() === 'native' ? engine.getTrackLoopSync?.(bounceTarget) === true : audioTrack?.track.loopSyncSw === 'ON';
+      const nativeLoopSyncHasIncumbent = engine.getMode() === 'native' && !loopSyncValue && audioTrack?.state !== 'EMPTY';
+      fields.push(makeBooleanField('track-loop-sync', 'LOOP SYNC SW', loopSyncValue, (enabled) => {
+        if (currentTrackId.value !== bounceTarget) throw new Error('Track selection changed; select the track again.');
+        if (engine.getMode() === 'native') {
+          if (!audioTrack || (enabled && (!nativeLoopSyncAvailable || !nativeLoopSyncQuantizeReady))) throw new Error('Native LOOP SYNC requires the Native Rhythm measure source and REC QUANTIZE MEASURE.');
+          return engine.setTrackLoopSync(bounceTarget, enabled);
+        }
+        if (!audioTrack) throw new Error('Loop sync is unavailable in this audio mode.');
+        if ((audioTrack as { historyBusy?: boolean }).historyBusy || audioTrack.state === 'RECORDING' || audioTrack.state === 'OVERDUBBING') {
+          throw new Error('Finish recording or overdubbing before changing loop sync.');
+        }
+        audioTrack.track.loopSyncSw = enabled ? 'ON' : 'OFF';
+        audioTrack.updateSettings();
+      }, { disabled: !audioTrack || loopSyncBusy || (engine.getMode() === 'native' && !loopSyncValue && (!nativeLoopSyncAvailable || nativeLoopSyncHasIncumbent || !nativeLoopSyncQuantizeReady)),
+        reason: loopSyncBusy ? 'Finish recording or overdubbing before changing loop sync.' : engine.getMode() === 'native' && nativeLoopSyncHasIncumbent
+          ? 'This Native Rhythm slice can enable LOOP SYNC only on an empty track to preserve the existing phrase.' : engine.getMode() === 'native'
+          ? loopSyncValue && !nativeLoopSyncAvailable
+            ? 'Native Rhythm phase is unavailable. LOOP SYNC can be disabled here; synchronized transport remains unavailable.'
+            : !nativeLoopSyncQuantizeReady
+              ? 'Set REC QUANTIZE to MEASURE before enabling Native LOOP SYNC; OFF stop-length behavior is unavailable.'
+              : nativeLoopSyncAvailable
+                ? 'Native Rhythm-only slice: MEASURE starts recording and measure STOP finalizes it. LOOP SYNC PLAY remains unavailable until each track retains phase provenance; REC QUANTIZE OFF and manual LOOP LENGTH are also unavailable.'
+                : 'Native LOOP SYNC requires a running Native Rhythm measure source.'
+          : '' }));
+    }
     const oneShotBusy = loopSyncBusy || (audioTrack?.state !== undefined && audioTrack.state !== 'EMPTY' && audioTrack.state !== 'STOPPED');
     const nativeOneShot = engine.getMode() === 'native' ? engine.getNativeOneShot?.(bounceTarget) ?? null : null;
     const nativeTrackState = engine.getMode() === 'native' ? engine.getNativeTrackState?.(bounceTarget) ?? null : null;
@@ -1223,6 +1269,7 @@ export function useDeviceScreenEditor(options: DeviceScreenEditorOptions = {}) {
       if ((audioTrack as { historyBusy?: boolean }).historyBusy || (audioTrack.state !== 'EMPTY' && audioTrack.state !== 'STOPPED')) {
         throw new Error('Stop the track before changing 1SHOT.');
       }
+      if ('setWasmTrackMode' in audioTrack) return audioTrack.setWasmTrackMode({ oneShot: enabled ? 'ON' : 'OFF' });
       audioTrack.track.oneShot = enabled ? 'ON' : 'OFF';
       audioTrack.updateSettings();
     }, { disabled: oneShotDisabled,
@@ -1231,35 +1278,23 @@ export function useDeviceScreenEditor(options: DeviceScreenEditorOptions = {}) {
           : nativeOneShotBusy ? 'Stop the track before changing 1SHOT.' : ''
         : oneShotBusy ? 'Stop the track before changing 1SHOT.' : '' }));
     if (!classic) return chunks(fields);
-    const setting = (id: string, label: string, readback?: string): DeviceScreenField => {
+    const setting = (id: string, label: string): DeviceScreenField => {
       const key = 'track-' + id;
       const field = fields.find(item => item.key === key)
-        ?? makeEnumField(key, label, 0, [{ value: 0, label: readback ?? '--' }], () => {}, {
+        ?? makeEnumField(key, label, 0, [{ value: 0, label: '--' }], () => {}, {
           disabled: true, reason: 'The current audio runtime does not expose this RC-505 track control.',
         });
       switch (id) {
         case 'level': return { ...field, shortLabel: 'PLAY\nLEVEL' };
-        case 'start-mode':
-        case 'stop-mode':
-          return readback === 'IMMEDIATE' ? { ...field, shortValue: 'IMME-\nDIATE' } : field;
-        case 'tempo-sync': return { ...field, shortLabel: 'TEMPO\nSYNC SW' };
         case 'loop-sync': return { ...field, shortLabel: 'LOOP\nSYNC SW' };
-        case 'loop-sync-mode': return { ...field, shortLabel: 'SYNC\nMODE' };
         default: return field;
       }
     };
-    const browserSettings = engine.getMode() === 'browser' ? audioTrack?.track : undefined;
-    const measure = browserSettings?.measure;
+    if (!bindings.available) loop[2] = setting('loop-sync', 'LOOP SYNC SW');
     return [
       [setting('reverse', 'REVERSE'), setting('one-shot', '1SHOT'), setting('pan', 'PAN'), setting('level', 'PLAY LEVEL')],
-      [setting('start-mode', 'START MODE', browserSettings?.startMode), setting('stop-mode', 'STOP MODE', browserSettings?.stopMode),
-        setting('dub-mode', 'DUB MODE'), setting('fx-apply', 'FX')],
-      [setting('play-mode', 'PLAY MODE'), setting('measure', 'MEASURE', measure?.type === 'NOTE' ? String(measure.value) : measure?.type),
-        setting('loop-sync', 'LOOP SYNC SW'), setting('loop-sync-mode', 'LOOP SYNC MODE')],
-      [setting('tempo-sync', 'TEMPO SYNC SW', browserSettings?.tempoSyncSw), setting('tempo-sync-mode', 'MODE'),
-        setting('tempo-sync-speed', 'SPEED'), setting('bounce-in', 'BOUNCE IN')],
-      [setting('input-mic1', 'MIC 1'), setting('input-mic2', 'MIC 2'), setting('input-inst1-l', 'INST1 L'),
-        setting('input-inst1-r', 'INST1 R'), setting('input-inst2', 'INST2'), setting('input-rhythm', 'RHYTHM')],
+      [...transport, setting('dub-mode', 'DUB MODE'), setting('fx-apply', 'FX')],
+      loop, [...tempo, setting('bounce-in', 'BOUNCE IN')], inputs,
     ];
   }
 
@@ -1723,33 +1758,137 @@ export function useDeviceScreenEditor(options: DeviceScreenEditorOptions = {}) {
       disabled: true, shortLabel: label, shortValue: '--', reason: 'No physical device provider. This setting is unavailable.',
     });
     if (classicView?.kind === 'editor' && classicView.target === 'menu') {
+      const openProcessor = (category: string, label: string) => makeActionField(category, label, () => {
+        useDevicePanel().classicDispatch({ type: 'OPEN_EDITOR', target: 'menu', category });
+      }, { previewEditable: true });
+      // A missing provider leaves each caption on its own encoder. No writes in preview.
+      const panel = inPreview() ? null : engine.getPanelValues?.();
+      const parameter = (index: number, label: string, min: number, max: number,
+        format?: (n: number) => string, step = 1) => {
+        const key = 'panel-dsp-' + index;
+        const id = dialKey(key);
+        const value = dialWrites.get(id)?.target ?? panel?.[index];
+        if (value === undefined) return readOnlySetting(key, label);
+        const write = (next: number) => submitDial(id, next, async target => {
+          await engine.setPanelValue(index, target);
+          statusRevision.value++;
+        });
+        if (index === 0) return makeBooleanField(key, label, value === 1, enabled => write(Number(enabled)));
+        if (index === 16) return makeEnumField(key, label, value, fieldOptions(['OFF', 'MAIN']), write);
+        if (index === 10 || index === 11) {
+          // FLAT is below the LO CUT range and above the HI CUT range.
+          const flat = index === 10 ? min - step : max + step;
+          return makeNumberField(key, label, value || flat, next => write(next === flat ? 0 : next), {
+            min: Math.min(min, flat), max: Math.max(max, flat), step, format: n => n === flat ? 'FLAT' : String(n),
+          });
+        }
+        return makeNumberField(key, label, value, write, { min, max, step, format: format ?? String });
+      };
+      const q = (n: number) => (n / 10).toFixed(1);
       switch (classicView.category) {
+        case 'input-eq': return [
+          [parameter(0, 'SW', 0, 1), parameter(1, 'LO GAIN', -20, 20), parameter(2, 'HI GAIN', -20, 20),
+            parameter(3, 'LO MID\nFREQ', 20, 10000, String, 10)],
+          [parameter(4, 'LO MID\nQ', 5, 160, q), parameter(5, 'LO MID\nGAIN', -20, 20),
+            parameter(6, 'HI MID\nFREQ', 20, 10000, String, 10), parameter(7, 'HI MID\nQ', 5, 160, q)],
+          [parameter(8, 'HI MID\nGAIN', -20, 20), parameter(9, 'LEVEL', -20, 20),
+            parameter(10, 'LO CUT', 20, 800, String, 10), parameter(11, 'HI CUT', 630, 12500, String, 10)],
+        ];
+        case 'input-dynamics': return [[parameter(12, 'COMP', 0, 100), parameter(13, 'NS', 0, 100)]];
+        case 'master-fx': return [[parameter(14, 'COMP', 0, 40, n => n ? String(n) : 'OFF'),
+          parameter(15, 'REVERB', 0, 40), parameter(16, 'INSERT', 0, 1)]];
+        case 'midi': return [[makeActionField('midi-settings', 'MIDI SYNC', () => {
+          window.dispatchEvent(new CustomEvent('rc505-open-midi-settings'));
+        }, { previewEditable: true })]];
         case 'input': return [[
           makeActionField('input-tools', 'SETUP', () => {
             useDevicePanel().classicDispatch({ type: 'OPEN_EDITOR', target: 'menu', category: 'input-setup' });
           }, { previewEditable: true }),
-          readOnlySetting('input-eq', 'EQ'), readOnlySetting('input-dynamics', 'DYNA-\nMICS'),
+          openProcessor('input-eq', 'EQ'), openProcessor('input-dynamics', 'DYNA-\nMICS'),
         ]];
         case 'input-setup': return [[readOnlySetting('phantom-1', 'MIC1'), readOnlySetting('phantom-2', 'MIC2'),
           readOnlySetting('gain-inst1', 'GAIN\nINST1'), readOnlySetting('gain-inst2', 'GAIN\nINST2')]];
         case 'usb': return [[readOnlySetting('usb-storage', 'STORAGE'), readOnlySetting('usb-mode', 'MODE'),
           readOnlySetting('usb-routing', 'ROUTING'), readOnlySetting('usb-input', 'INPUT\nLEVEL')]];
-        case 'factory-reset': return [[readOnlySetting('reset-unavailable', 'MEMORY+SYSTEM')]];
+        // Owner's Manual p.24. The app only owns its local SETUP preferences.
+        // MEMORY and MEMORY+SYSTEM are deliberately not offered.
+        case 'factory-reset': return [[makeActionField('reset-app-setup', 'APP SETUP', async () => {
+          if (inPreview() || semanticMemory.state.busy) return false;
+          const accepted = await confirmAction('RESET APP SETUP?\nDISPLAY, RECALL LIMITS,\nAUTO OFF, LEDS, FX KNOB.\nKEEP LOOPS AND MEMORIES.');
+          const view = useDevicePanel().classicState.value.view;
+          if (!accepted || inPreview() || semanticMemory.state.busy
+            || view.kind !== 'editor' || view.category !== 'factory-reset') return false;
+          resetLocalSetup();
+          setFxKnobMode('IMMEDIATE');
+          loopIndicator.setMode('STATUS');
+          for (const key of Object.keys(DEFAULT_RC505_LOOP_STATUS_COLORS) as (keyof typeof DEFAULT_RC505_LOOP_STATUS_COLORS)[]) {
+            loopStatusColors.setColor(key, DEFAULT_RC505_LOOP_STATUS_COLORS[key]);
+          }
+          useDevicePanel().returnToPlay();
+          return true;
+        }, { disabled: inPreview() || semanticMemory.state.busy,
+          reason: 'Reset local SETUP only. Loops, memories, FX, and devices are preserved.' })]];
       }
     }
-    if (classicView?.kind === 'editor' && classicView.target === 'menu' && classicView.category.startsWith('ctl-func')) {
-      const unavailable = (key: string, label: string) => makeActionField(key, label, () => false, {
-        disabled: true, reason: 'The current runtime does not support this setting.', shortValue: '--',
-      });
-      if (classicView.category === 'ctl-func') return [[
-        unavailable('ctl-panel-play', 'PANEL PLAY'), unavailable('ctl-panel-undo', 'PANEL UNDO'),
-        unavailable('ctl-exp', 'CTL/EXP'),
-        makeActionField('ctl-preference', 'PREFERENCE',
-          () => { useDevicePanel().classicDispatch({ type: 'OPEN_EDITOR', target: 'menu', category: 'ctl-func-preference' }); },
-          { previewEditable: true }),
-      ]];
+    if (classicView?.kind === 'editor' && classicView.target === 'menu' && classicView.category === 'assign') {
+      const runtime = inPreview() ? 'preview' : engine.getMode();
+      const index = assignIndex.value;
+      const entry = panelMemory(runtime).assignments[index]!;
+      const editable = { previewEditable: true };
+      const bound = (key: 'min' | 'max') => {
+        const label = 'TARGET ' + key.toUpperCase();
+        const change = (value: number) => editAssignment(runtime, index, { [key]: value });
+        return entry.target === 'PANEL MODE'
+          ? makeEnumField('assign-' + key, label, entry[key], fieldOptions(['PLAY', 'UNDO']), change, editable)
+          : makeNumberField('assign-' + key, label, entry[key], change, { ...editable, ...targetRange(entry.target) });
+      };
       return [[
-        unavailable('ctl-mode-play', 'MODE PLAY'), unavailable('ctl-mode-undo', 'MODE UNDO'),
+        makeNumberField('assign-index', 'ASSIGN', index + 1, value => { assignIndex.value = value - 1; },
+          { ...editable, min: 1, max: 16 }),
+        makeBooleanField('assign-sw', 'SW', entry.enabled, enabled => editAssignment(runtime, index, { enabled }), editable),
+        makeEnumField('assign-source', 'SOURCE', entry.source, fieldOptions(assignmentSources),
+          source => editAssignment(runtime, index, { source }), editable),
+        makeEnumField('assign-mode', 'SOURCE MODE', sourceModes.indexOf(entry.mode), fieldOptions(sourceModes),
+          value => editAssignment(runtime, index, { mode: sourceModes[value] }), editable),
+      ], [
+        makeEnumField('assign-target', 'TARGET', assignmentTargets.indexOf(entry.target), fieldOptions(assignmentTargets),
+          value => {
+            const target = assignmentTargets[value];
+            if (target && target !== entry.target) editAssignment(runtime, index, { target, ...targetRange(target) });
+          }, editable),
+        bound('min'), bound('max'),
+      ]];
+    }
+    if (classicView?.kind === 'editor' && classicView.target === 'menu' && classicView.category.startsWith('ctl-func')) {
+      const runtime = inPreview() ? 'preview' : engine.getMode();
+      const editable = { previewEditable: true };
+      const unavailable = (key: string, label: string) => makeActionField(key, label, () => false, {
+        disabled: true, reason: key === 'ctl-exp' ? 'No CTL/EXP input provider.' : 'Atomic clearing of all tracks is unavailable.',
+        shortValue: '',
+      });
+      const open = (key: string, label: string) => makeActionField('ctl-' + key, label,
+        () => { useDevicePanel().classicDispatch({ type: 'OPEN_EDITOR', target: 'menu', category: 'ctl-func-' + key.replace('panel-', '') }); }, editable);
+      if (classicView.category === 'ctl-func') return [[
+        open('panel-play', 'PANEL PLAY'), open('panel-undo', 'PANEL UNDO'),
+        unavailable('ctl-exp', 'CTL/EXP'), open('preference', 'PREFERENCE'),
+      ]];
+      if (classicView.category === 'ctl-func-play' || classicView.category === 'ctl-func-undo') {
+        const layer = classicView.category === 'ctl-func-play' ? 'play' : 'undo';
+        const index = panelKey.value;
+        const mapping = panelMapping(runtime, layer, index);
+        return [[
+          makeEnumField('ctl-key', 'BUTTON', index, fieldOptions(panelSources), value => { panelKey.value = value; }, editable),
+          makeEnumField('ctl-action', 'PUSH', panelActions.indexOf(mapping.action), fieldOptions(panelActions),
+            value => editMapping(runtime, layer, index, { action: panelActions[value] }), editable),
+          makeNumberField('ctl-track', 'TRACK', mapping.track, track => editMapping(runtime, layer, index, { track }),
+            { ...editable, min: 1, max: 5, disabled: mapping.action === 'OFF' }),
+        ]];
+      }
+      const scope = (layer: 'play' | 'undo') => makeEnumField('ctl-mode-' + layer, 'MODE ' + layer.toUpperCase(),
+        panelScopes.indexOf(panelScope(runtime, layer)), fieldOptions(panelScopes),
+        value => setPanelScope(runtime, layer, panelScopes[value]!), editable);
+      return [[
+        scope('play'), scope('undo'),
         makeBooleanField('ctl-quick-clear', 'QUICK CLEAR', controls.state.quickClear, controls.setQuickClear,
           { previewEditable: true, activate: () => controls.setQuickClear(!controls.state.quickClear) }),
         unavailable('ctl-all-clear', 'ALL CLEAR'),
@@ -1759,13 +1898,28 @@ export function useDeviceScreenEditor(options: DeviceScreenEditorOptions = {}) {
     // Only the existing global software monitoring route is expressible here.
     if (classicView?.kind === 'editor' && classicView.target === 'menu' && classicView.category.startsWith('output')) {
       const openOutput = (category: string) => { useDevicePanel().classicDispatch({ type: 'OPEN_EDITOR', target: 'menu', category }); };
-      if (classicView.category === 'output') return [[makeActionField('output-routing', 'ROUTING', () => openOutput('output-routing'))]];
-      if (classicView.category === 'output-routing') return [[makeActionField('output-input-rhythm', 'INPUT/RHYTHM', () => openOutput('output-input-rhythm')),
-        makeActionField('output-track-route', 'TRACK', () => {}, { disabled: true, reason: 'Physical output routing has no provider.' }),
-        makeActionField('output-phones-route', 'PHONES OUT', () => {}, { disabled: true, reason: 'Physical headphone routing has no provider.' })]];
-      return [[makeBooleanField('output-input-thru', 'INPUT THRU', engine.monitoringEnabled, (enabled) => setMonitoring(enabled),
-        { disabled: !engine.getUiStatus().ready || editPending.value, reason: 'PARTIAL SOFTWARE ROUTE: global input monitoring only; no physical jack routing.' }),
-        makeActionField('output-physical-route', 'OUTPUT JACKS', () => {}, { disabled: true, reason: 'MAIN/SUB/PHONES input and rhythm routing has no provider.' })]];
+      // Roland's Rhythm Guide procedure uses K2 at each level. Keep unsupported columns in place.
+      if (classicView.category === 'output') return [[
+        readOnlySetting('output-setup', 'SETUP'),
+        makeActionField('output-routing', 'ROUTING', () => openOutput('output-routing'), { previewEditable: true }),
+        readOnlySetting('output-eq', 'EQ'),
+        makeActionField('master-fx', 'MASTER FX', () => openOutput('master-fx'), { previewEditable: true }),
+      ]];
+      if (classicView.category === 'output-routing') return [[
+        readOnlySetting('output-track-route', 'TRACK'),
+        makeActionField('output-input-rhythm', 'INPUT/RHYTHM', () => openOutput('output-input-rhythm'), { previewEditable: true }),
+        readOnlySetting('output-phones-route', 'PHONES OUT'),
+      ]];
+      // Parameter Guide p.12, stereo-linked destinations. The Roland rhythm
+      // routing tutorial confirms PAGE right, then K2 for RHYTHM OUT.
+      return [
+        [readOnlySetting('output-main-jack', 'MAIN'), readOnlySetting('output-sub1-jack', 'SUB1'),
+          readOnlySetting('output-sub2-jack', 'SUB2')],
+        [readOnlySetting('output-phones-rhythm', 'PHONES\nRHYTHM'), readOnlySetting('output-rhythm-out', 'RHYTHM\nOUT'),
+          makeBooleanField('output-input-thru', 'INPUT THRU', engine.monitoringEnabled, (enabled) => setMonitoring(enabled),
+            { disabled: !engine.getUiStatus().ready || editPending.value,
+              reason: 'PARTIAL SOFTWARE ROUTE: global input monitoring only; no physical jack routing.' })],
+      ];
     }
     if (classicView?.kind === 'editor' && classicView.target === 'menu' && classicView.category === 'setup') {
       const modes: readonly Rc505LoopIndicatorMode[] = ['STATUS', 'LOOP_POSITION', 'LEVEL'];
@@ -1780,13 +1934,20 @@ export function useDeviceScreenEditor(options: DeviceScreenEditorOptions = {}) {
         }, { previewEditable: options.loopStatusColors !== undefined },
       );
       const firstColorPage = ['rec', 'play', 'dub', 'stop'] as const;
-      const fixed = { disabled: true, reason: 'Read-only software setting.' };
-      const extent = (key: string, label: string, value: number) => makeNumberField(key, label, value, () => false, {
-        ...fixed, min: RC505_MEMORY_MIN, max: RC505_MEMORY_MAX, shortValue: String(value).padStart(2, '0'),
-      });
-      return [[readOnlySetting('contrast', 'CON-\nTRAST'),
-        makeEnumField('display-mode', 'DISPLAY\nMODE', RC505_STARTUP_PAGE,
-          fieldOptions(RC505_PLAY_SCREENS.map(screen => screen.label)), () => false, fixed),
+      const setup = rc505Setup.value;
+      const extent = (bound: 'memoryMin' | 'memoryMax') => {
+        const lower = bound === 'memoryMin';
+        return makeNumberField(lower ? 'memory-min' : 'memory-max', lower ? 'MIN' : 'MAX', setup[bound],
+          value => updateRc505Setup(bound, value, inPreview()), {
+            min: lower ? 1 : setup.memoryMin, max: lower ? setup.memoryMax : 99,
+            format: value => String(value).padStart(2, '0'), previewEditable: true,
+          });
+      };
+      return [[
+        makeNumberField('contrast', 'CON-\nTRAST', setup.contrast,
+          value => updateRc505Setup('contrast', value, inPreview()), { min: 1, max: 10, previewEditable: true }),
+        makeEnumField('display-mode', 'DISPLAY\nMODE', setup.displayMode, fieldOptions(RC505_PLAY_SCREENS.map(s => s.label)),
+          value => updateRc505Setup('displayMode', value, inPreview()), { previewEditable: true }),
         makeEnumField('loop-indicator-mode', 'LOOP INDICATOR', modes.indexOf(loopIndicator.mode.value),
         fieldOptions(modes), (index) => loopIndicator.setMode(modes[index] ?? 'STATUS'), {
           shortLabel: 'INDI-\nCATOR', previewEditable: options.loopIndicator !== undefined,
@@ -1794,12 +1955,13 @@ export function useDeviceScreenEditor(options: DeviceScreenEditorOptions = {}) {
           format: () => loopIndicator.mode.value,
           reason: 'APPROX · NOT HARDWARE-VERIFIED. LEVEL uses the current runtime track meter; unavailable providers stay unavailable. LOOP POSITION/LEVEL ring drawings are engineering approximations, not hardware-verified LED mappings.',
          }),
-        // FxBankControls.updateKnobValue sends the first movement without pickup.
-        makeBooleanField('fx-knob-mode', 'FX KNOB\nMODE', false, () => false, {
-          disabled: true, shortValue: 'IMME-\nDIATE', format: () => 'IMMEDIATE',
-          reason: 'The software FX knob sends movements immediately. Pickup is unavailable.',
-        })],
-        [readOnlySetting('auto-off', 'AUTO\nOFF'), extent('memory-min', 'MIN', RC505_MEMORY_MIN), extent('memory-max', 'MAX', RC505_MEMORY_MAX)],
+        makeEnumField('fx-knob-mode', 'FX KNOB\nMODE', fxKnobMode.value === 'HOOK' ? 1 : 0,
+          fieldOptions(['IMMEDIATE', 'HOOK']), index => setFxKnobMode(index ? 'HOOK' : 'IMMEDIATE', inPreview()),
+          { previewEditable: true, shortValue: fxKnobMode.value === 'HOOK' ? 'HOOK' : 'IMME-\nDIATE' })],
+        [makeBooleanField('auto-off', 'AUTO\nOFF', setup.autoOff,
+          value => updateRc505Setup('autoOff', value, inPreview()), {
+            previewEditable: true, fullText: 'AUTO OFF: Screen standby after 10 idle hours. Audio and loops stay active.',
+          }), extent('memoryMin'), extent('memoryMax')],
         firstColorPage.map(colorField), [colorField('blank')]];
     }
     if (classicView?.kind === 'editor' && classicView.target === 'memory') {
@@ -1835,24 +1997,16 @@ export function useDeviceScreenEditor(options: DeviceScreenEditorOptions = {}) {
         ]];
       }
       if (classicView.category === 'play') {
-        const unavailable = (key: string, label: string) => makeActionField(key, label, () => false, {
-          disabled: true, shortValue: '--', reason: 'The current runtime has no confirmed binding for this PLAY setting.',
-        });
-        const bindings = usePanelFocus();
+        // Changes on another channel can lock the global loop length.
+        for (let id = 1; id <= 5; id++) getDeviceTrackController(id)?.runtimeRevision.value;
         const tracks = fieldOptions(Array.from({ length: 5 }, (_, index) => `TRACK${index + 1}`));
-        return [
-          [unavailable('play-track-change', 'S.TRK CHANGE'),
-            makeEnumField('play-current-track', 'CURRENT TRACK', bindings.state.currentTrackId - 1, tracks,
-              index => { if (tracks[index]) bindings.setCurrentTrack(index + 1); }, { previewEditable: true }),
-            unavailable('play-fade-in', 'FADE TIME IN'), unavailable('play-fade-out', 'FADE TIME OUT')],
-          [],
-          [unavailable('play-loop-length', 'LOOP LENGTH'), unavailable('play-speed-change', 'SPEED CHANGE'),
-            unavailable('play-sync-adjust', 'SYNC ADJUST')],
-        ];
+        return rc505Bindings().playPages(makeEnumField('play-current-track', 'CURRENT TRACK', currentTrackId.value - 1, tracks,
+          index => { if (tracks[index]) focus.setCurrentTrack(index + 1); }, { previewEditable: true }));
       }
       const settings = engine.getRecordPlaySettings?.();
       const quantizeAvailable = settings?.quantizeAvailable ?? (engine.getMode?.() === 'browser' && settings?.available === true);
-      const nativeLoopSyncActive = engine.getMode?.() === 'native' && [1, 2, 3, 4, 5].some(trackId => engine.getTrackLoopSync?.(trackId) === true);
+      const nativeLoopSyncActive = engine.getMode?.() === 'native' && !engine.getRc505Settings?.()
+        && [1, 2, 3, 4, 5].some(trackId => engine.getTrackLoopSync?.(trackId) === true);
       const bounce = engine.getBrowserBounceSettings() ?? engine.getNativeBounceSettings();
       const bounceBusy = bounceSettingsBusy();
       return chunks([
@@ -1985,7 +2139,26 @@ export function useDeviceScreenEditor(options: DeviceScreenEditorOptions = {}) {
     if (device.state.page === 'input-fx') return input.fxUnavailableReason.value || '';
     if (device.state.page === 'track-fx') return trackFx.fxUnavailableReason.value || '';
     if (device.state.page === 'rhythm') return rhythm.message.value;
-    if (device.state.page === 'track' && classic) return '';
+    if (device.state.page === 'track' && classic) {
+      const audio = engine.tracks[currentTrackId.value - 1];
+      if (audio && !inPreview()) {
+        currentTrackController.value?.runtimeRevision.value;
+        const operation = 'wasmOperation' in audio ? audio.wasmOperation : null;
+        const scheduled = 'pendingFrame' in audio ? audio.pendingFrame :
+          operation?.operationStatus === 'scheduled' ? operation.pendingFrame : 0;
+        if (audio.pendingStopMode) return audio.pendingStopMode === 'LOOP' ? 'STOP AT LOOP END' : 'FADING OUT';
+        if (scheduled) return `TRACK ${currentTrackId.value} SCHEDULED · FRAME ${scheduled}`;
+        if (operation?.tempoPending) return 'SPEED CHANGE AT LOOP END';
+        if (pageIndex.value === 3 && 'originalRecordingBpm' in audio && audio.originalRecordingBpm == null
+          && engine.getTrackHasPhrase?.(currentTrackId.value) && engine.getRc505Settings?.()?.tracks[currentTrackId.value - 1]?.tempoSync) {
+          return 'Original tempo unknown. The loop cannot follow BPM.';
+        }
+      }
+      const selected = fields.value[selectedFieldIndex.value];
+      if (selected?.disabled && selected.reason) return selected.reason;
+      if (pageIndex.value === 4 && !inPreview()) return 'INPUT MIX combines MIC and INST. K1 selects the source. Press K1 to toggle.';
+      return '';
+    }
     if (device.state.page === 'track') return currentTrackController.value?.hqExportError.value || currentTrackController.value?.livePitchError.value || currentTrackController.value?.livePitchStatus.value || '';
     if (device.state.page === 'memory' && !classic) return memoryNotice.value;
     if (device.actionStatus.error || device.actionStatus.pending) return '';

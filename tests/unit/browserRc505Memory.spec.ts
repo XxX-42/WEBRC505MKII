@@ -3,6 +3,9 @@ import { BrowserAudioEngine } from '../../src/audio/BrowserAudioEngine';
 import { TrackAudio } from '../../src/audio/TrackAudio';
 import { Transport } from '../../src/core/Transport';
 import { createMockAudioContext } from '../helpers/audioTestUtils';
+import { browserMemoryMeasure, browserMemoryRc505Settings, type BrowserMemoryConfiguration } from '../../src/audio/BrowserRc505Memory';
+import { defaultRc505Settings, packRc505Settings } from '../../src/audio/rc505Settings';
+import { decodeRc505Memory, encodeRc505Memory } from '../../src/audio/Rc505Memory';
 
 function harness() {
   const context = createMockAudioContext();
@@ -23,6 +26,52 @@ beforeEach(() => { Transport.getInstance().stop(); Transport.getInstance().reset
 afterEach(() => vi.unstubAllGlobals());
 
 describe('Browser semantic Memory', () => {
+  it('migrates only the legacy Browser settings and leaves the input unchanged', async () => {
+    const { engine } = harness();
+    const saved = engine.captureMemoryConfiguration();
+    delete saved.rc505Settings;
+    saved.tracks[1] = { ...saved.tracks[1]!, settings: { ...saved.tracks[1]!.settings, startMode: 'FADE', stopMode: 'LOOP',
+      measure: { type: 'NOTE', value: '1/8' }, loopSyncSw: 'ON', tempoSyncSw: 'OFF' } };
+    const before = structuredClone(saved);
+    const result = browserMemoryRc505Settings(saved);
+    expect(result.tracks[1]).toMatchObject({ startMode: 1, stopMode: 2, measure: -4, loopSync: 1, loopMode: 1, tempoSync: 0 });
+    expect(browserMemoryMeasure(result.tracks[1]!.measure)).toEqual(saved.tracks[1]!.settings.measure);
+    expect(saved).toEqual(before);
+    saved.tracks[1] = { ...saved.tracks[1]!, settings: { ...saved.tracks[1]!.settings, measure: { type: 'NOTE', value: '99999' } } };
+    expect(() => browserMemoryRc505Settings(saved)).toThrow(/invalid RC-505/);
+  });
+
+  it('binds Browser scheduler settings to supported fields and rejects contradictions before preparing audio', async () => {
+    const { runtime, engine, seed } = harness(); seed(1);
+    const state = engine.captureMemoryConfiguration();
+    const playback = defaultRc505Settings();
+    playback.fadeIn = -5; playback.allStop = 17;
+    Object.assign(playback.tracks[1]!, { stopMode: 2, measure: 32, playMode: 1, speed: 2, inputMask: 65 });
+    state.tracks.forEach((track, i) => {
+      const setting = playback.tracks[i]!;
+      state.tracks[i] = { ...track, settings: { ...track.settings, measure: browserMemoryMeasure(setting.measure), tempoSyncSw: 'OFF',
+        loopSyncSw: 'OFF', startMode: 'IMMEDIATE', stopMode: i === 1 ? 'LOOP' : 'IMMEDIATE' } };
+    });
+    state.rc505Settings = packRc505Settings(playback);
+    vi.spyOn(engine, 'captureMemoryConfiguration').mockReturnValue(state);
+    const doc = await decodeRc505Memory(await encodeRc505Memory(await runtime.capture()));
+    expect(doc.semantics.fields['track.2.stopMode']?.value).toBe('LOOP');
+    expect(doc.semantics.fields['track.2.inputMask']?.value).toBe(65);
+    expect(doc.semantics.fields['play.fadeIn']?.value).toBe(-5);
+    const saved = doc.extensions.WEBRC.browserMemory as unknown as BrowserMemoryConfiguration;
+    expect(browserMemoryRc505Settings(saved)).toEqual(playback);
+    await expect(runtime.prepare(doc, runtime.revision())).rejects.toThrow(/needs the Browser WASM/);
+    const prepare = vi.spyOn(engine, 'prepareMemoryConfiguration');
+    saved.rc505Settings![11] = 1;
+    await expect(runtime.prepare(doc, runtime.revision())).rejects.toThrow(/disagree/);
+    saved.rc505Settings![11] = 2;
+    saved.rc505Settings![19] = 128;
+    await expect(runtime.prepare(doc, runtime.revision())).rejects.toThrow(/invalid RC-505/);
+    saved.rc505Settings![19] = 65;
+    delete doc.semantics.fields['play.allStop'];
+    await expect(runtime.prepare(doc, runtime.revision())).rejects.toThrow(/play.allStop/);
+    expect(prepare).not.toHaveBeenCalled();
+  });
   it('keeps Rhythm epoch edges on the candidate Memory capture node through rollback and disposal', async () => {
     const { engine, context } = harness();
     (engine as any).trackFxApplyApplied.fill(false);
@@ -133,6 +182,15 @@ describe('Browser semantic Memory', () => {
     const prepare = vi.spyOn(engine, 'prepareMemoryConfiguration');
     await expect(runtime.prepare(document, runtime.revision())).rejects.toThrow(/disagrees/);
     expect(prepare).not.toHaveBeenCalled();
+  });
+
+  it('holds Browser Memory writes while a scheduler request is pending', async () => {
+    const { runtime, engine } = harness();
+    const pending = vi.spyOn(engine, 'hasPendingRc505Settings').mockReturnValue(true);
+    expect(runtime.canSwitch().allowed).toBe(false);
+    await expect(runtime.capture()).rejects.toThrow(/scheduled track actions/);
+    pending.mockReturnValue(false);
+    expect(runtime.canSwitch().allowed).toBe(true);
   });
 
   it('rejects unknown supported claims but preserves unavailable fields and foreign WEBRC metadata', async () => {

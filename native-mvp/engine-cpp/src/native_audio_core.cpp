@@ -272,8 +272,10 @@ bool NativeAudioCore::setMixerLevel(unsigned int channel, unsigned int percent, 
     if (projectImportState_.load(std::memory_order_acquire) != NativeProjectImportState::Idle) {
         error = "Wait for pending Memory/project transaction before mixer changes."; return false;
     }
-    if (channel >= mixerLevels_.size() || percent > 200U) { error = "Mixer channel must be 0..6 and level 0..200."; return false; }
-    mixerLevels_[channel].store(percent, std::memory_order_release);
+    if (channel > 8U || percent > 200U) { error = "Mixer channel must be 0..8 and level 0..200."; return false; }
+    if (channel == 7U) mixerLoopLevel_.store(percent, std::memory_order_release);
+    else if (channel == 8U) mixerInputLevel_.store(percent, std::memory_order_release);
+    else mixerLevels_[channel].store(percent, std::memory_order_release);
     advanceProjectRevision(projectContentRevision_);
     return true;
 }
@@ -350,6 +352,9 @@ EngineStatus NativeAudioCore::getStatus() const {
 
     const auto projectRevisionAtSnapshotStart = projectContentRevision_.load(std::memory_order_acquire);
     EngineStatus status;
+    status.rc505SettingsRequestedRevision = rc505Requested_.load(std::memory_order_acquire);
+    status.rc505SettingsAppliedRevision = rc505Applied_.load(std::memory_order_acquire);
+    status.rc505Settings = rc505SettingsRing_[status.rc505SettingsAppliedRevision % rc505SettingsRing_.size()];
     status.nativeAutoRecEnabled = nativeAutoRecEnabledApplied_.load(std::memory_order_acquire);
     status.nativeAutoRecSensitivity = nativeAutoRecSensitivityApplied_.load(std::memory_order_acquire);
     status.nativeAutoRecRequestedRevision = nativeAutoRecRequestedRevision_.load(std::memory_order_acquire);
@@ -373,10 +378,13 @@ EngineStatus NativeAudioCore::getStatus() const {
         status.nativeAutoRecStopAppliedRevisions[i] = nativeAutoRecStopAppliedRevisions_[i].load(std::memory_order_acquire);
         status.nativeAutoRecStopRejectedRevisions[i] = nativeAutoRecStopRejectedRevisions_[i].load(std::memory_order_acquire);
         status.nativeAutoRecStopAppliedContentRevisions[i] = nativeAutoRecStopAppliedContentRevisions_[i].load(std::memory_order_acquire);
-        status.nativeLoopSync[i] = nativeLoopSync_[i].load(std::memory_order_acquire);
+        status.nativeLoopSync[i] = status.rc505Settings.tracks[i].loopSync != 0;
         status.nativeRecordFinishRequested[i] = recordFinishRequested_[i];
         status.nativeRecordFinishApplied[i] = recordFinishApplied_[i].load(std::memory_order_acquire);
-        status.nativeRecordFinishCancelled[i] = recordFinishCancelled_[i];
+        status.nativeRecordFinishCancelled[i] = recordFinishCancelled_[i].load(std::memory_order_acquire);
+        status.rc505PendingStopMode[i] = rc505PendingStopMode_[i].load(std::memory_order_acquire);
+        status.rc505PendingFrame[i] = rc505PendingFrame_[i].load(std::memory_order_acquire);
+        status.rc505NextStartFrame[i] = rc505NextStartFrame_[i].load(std::memory_order_acquire);
         status.nativeRecordStopRequested[i] = recordStopRequested_[i];
         status.nativeRecordStopApplied[i] = recordStopApplied_[i].load(std::memory_order_acquire);
         status.nativeRecordStopCommittedRevision[i] = recordStopCommittedRevision_[i].load(std::memory_order_acquire);
@@ -387,6 +395,8 @@ EngineStatus NativeAudioCore::getStatus() const {
         status.nativeRecordingTempoTokenRevision[i] = nativeRecordingTempoTokenRevision_[i].load(std::memory_order_acquire);
         status.nativeScheduledLoop[i] = nativeLoopFrameScheduler_.status(i);
     }
+    status.mixerLoopLevel = mixerLoopLevel_.load(std::memory_order_acquire);
+    status.mixerInputLevel = mixerInputLevel_.load(std::memory_order_acquire);
     for (std::size_t i = 0U; i < mixerLevels_.size(); ++i) status.mixerLevels[i] = mixerLevels_[i].load(std::memory_order_acquire);
     status.engineRunning = engineRunning_.load(std::memory_order_acquire);
     if (currentConfig_) {
@@ -501,7 +511,8 @@ EngineStatus NativeAudioCore::getStatus() const {
     }
     status.fullFxGraphImplemented = false;
     status.nativeRhythmAvailable = true;
-    status.nativeRhythmEnabled = nativeRhythmConfig_.enabled;
+    const auto midiRhythm = midiRhythmOverride_.load(std::memory_order_acquire);
+    status.nativeRhythmEnabled = midiRhythm < 0 ? nativeRhythmConfig_.enabled : midiRhythm != 0;
     status.nativeRhythmPatternCatalogAvailable = true;
     status.nativeRhythmPatternIndex = nativeRhythmConfig_.patternIndex;
     if (const auto* pattern = nativeRhythmPatternByIndex(nativeRhythmConfig_.patternIndex)) {
@@ -530,6 +541,8 @@ EngineStatus NativeAudioCore::getStatus() const {
         ? nativePolyPitchProcessor_->latencySamples()
         : nativePitchProcessor_->latencySamples();
     status.nativePitchFallbackReason = nativePitchFallbackReason_.load(std::memory_order_acquire);
+    status.nativeTempoAppliedRevision = nativeTempoAppliedRevision_.load(std::memory_order_acquire);
+    mutableCore.finalizeFirstTempoLocked();
     status.nativeRhythmBpm = nativeRhythmConfig_.bpm;
     status.nativeTempoRequestedRevision = nativeTempoRequestedRevision_;
     status.nativeTempoIntentHigh = nativeTempoIntentHigh_;
@@ -537,7 +550,6 @@ EngineStatus NativeAudioCore::getStatus() const {
     status.nativeRhythmConfigIntentHigh = nativeRhythmConfigIntentHigh_;
     status.nativeRhythmConfigIntentLow = nativeRhythmConfigIntentLow_;
     status.nativeRhythmConfigRevision = nativeRhythmConfigRevision_;
-    status.nativeTempoAppliedRevision = nativeTempoAppliedRevision_.load(std::memory_order_acquire);
     status.nativeTempoAppliedValid = nativeTempoAppliedValid_.load(std::memory_order_acquire);
     status.nativeRhythmKitIndex = nativeRhythmConfig_.kitIndex;
     status.nativeRhythmVariation = nativeRhythmConfig_.variation;
@@ -612,6 +624,9 @@ EngineStatus NativeAudioCore::getStatus() const {
     for (std::size_t i = 0; i < mixerPeaks_.size(); ++i)
         for (std::size_t side = 0; side < 2U; ++side)
             status.mixerPeaks[i][side] = mixerPeaks_[i][side].load(std::memory_order_relaxed);
+    status.panelRequested = panelRequested_.load(std::memory_order_acquire);
+    status.panelRevision = panelApplied_.load(std::memory_order_acquire);
+    status.panelValues = status.panelRevision == status.panelRequested ? panelNext_ : panelPrevious_;
     status.mixerInputMuted = mixerInputMuted_.load(std::memory_order_acquire);
     status.mixerInputMuteRequested = mixerInputMuteRequested_.load(std::memory_order_acquire);
     status.inputPeak = inputPeak_.load(std::memory_order_acquire);
@@ -657,6 +672,7 @@ EngineStatus NativeAudioCore::getStatus() const {
     telemetry.p999UpperBoundNs=quantileUpperBound(1000U);
     status.callbackTicks = callbackTicks_.load(std::memory_order_acquire);
     status.nativeSampleFrame = publishedCallbackFrameCursor_.load(std::memory_order_acquire);
+    status.midiTempoBpm = midiTempo_.load(std::memory_order_acquire);
     status.nativeRhythmPhase = readNativeRhythmPhase(status.nativeRhythmPhaseSnapshotStable,
         status.nativeRhythmPhaseSnapshotRevision);
     status.nativeRhythmPhase.available = status.nativeRhythmPhase.available &&
@@ -1335,14 +1351,6 @@ bool NativeAudioCore::setRecordAction(bool overdub, std::string& error) {
             error = "Cancel or resolve every AUTO REC arm before changing REC ACTION."; return false;
         }
     }
-    if (overdub) {
-        for (std::size_t i = 0U; i < kNativeTrackCount; ++i) {
-            if (nativeLoopSync_[i].load(std::memory_order_acquire)) {
-                error = "REC->DUB with Native LOOP SYNC is unsupported; set REC->PLAY or disable LOOP SYNC first.";
-                return false;
-            }
-        }
-    }
     for (std::size_t i = 0U; i < kNativeTrackCount; ++i) {
         const auto state = static_cast<LooperState>(trackStates_[i].load(std::memory_order_acquire));
         if (state == LooperState::Recording || state == LooperState::Overdubbing || recordStartPending_[i].load(std::memory_order_acquire) || recordingMirrorReserved_[i].load(std::memory_order_acquire) || nativeScheduledLoopPending_[i].load(std::memory_order_acquire)) {
@@ -1384,17 +1392,59 @@ bool NativeAudioCore::setRecordQuantizeMeasure(bool enabled, std::string& error)
             error = "Finish recording/overdubbing before changing REC QUANTIZE."; return false;
         }
     }
-    if (!enabled) {
-        for (std::size_t i = 0U; i < kNativeTrackCount; ++i) {
-            if (nativeLoopSync_[i].load(std::memory_order_acquire)) {
-                error = "REC QUANTIZE OFF with Native LOOP SYNC is unsupported; disable LOOP SYNC first."; return false;
-            }
-        }
-    }
     if (recordQuantizeMeasure_.load(std::memory_order_acquire) != enabled) {
         recordQuantizeMeasure_.store(enabled, std::memory_order_release);
         advanceProjectRevision(projectContentRevision_);
     }
+    error.clear(); return true;
+}
+
+bool NativeAudioCore::setRc505Settings(const Rc505Settings& settings, std::string& error, std::uint64_t* acceptedRevision) {
+    std::lock_guard<std::mutex> producerLock(commandProducerMutex_);
+    std::lock_guard<std::mutex> controlLock(controlMutex_);
+    return publishRc505SettingsLocked(settings, error, acceptedRevision);
+}
+
+bool NativeAudioCore::publishRc505SettingsLocked(const Rc505Settings& settings, std::string& error,
+                                                  std::uint64_t* acceptedRevision) {
+    if (acceptedRevision) *acceptedRevision = 0U;
+    if (!rc505Valid(settings)) { error = "Invalid RC-505 playback or track settings."; return false; }
+    if (projectImportState_.load(std::memory_order_acquire) != NativeProjectImportState::Idle) {
+        error = "Wait for Memory import before editing RC-505 settings."; return false;
+    }
+    const auto revision = rc505Requested_.load(std::memory_order_acquire);
+    const auto& previous = rc505SettingsRing_[revision % rc505SettingsRing_.size()];
+    if (rc505Pack(previous) == rc505Pack(settings)) {
+        if (acceptedRevision) *acceptedRevision = revision;
+        error.clear(); return true;
+    }
+    for (std::size_t i = 0; i < kNativeTrackCount; ++i) {
+        const auto& old = previous.tracks[i];
+        const auto& next = settings.tracks[i];
+        const auto state = static_cast<LooperState>(trackStates_[i].load(std::memory_order_acquire));
+        if ((old.loopSync != next.loopSync || old.loopMode != next.loopMode ||
+             old.measure != next.measure || old.playMode != next.playMode ||
+             previous.loopLength != settings.loopLength) &&
+            (state == LooperState::Recording || state == LooperState::Overdubbing ||
+             nativeScheduledLoopPending_[i].load(std::memory_order_acquire) ||
+             pendingTrackStateCommands_[i].load(std::memory_order_acquire) != 0U ||
+             nativeAutoRecArmGeneration_[i].load(std::memory_order_acquire) != 0U)) {
+            error = "Finish the affected recording or scheduled transition before changing loop timing."; return false;
+        }
+    }
+    if (revision >= kMaximumSafeProjectContentRevision ||
+        revision - rc505Applied_.load(std::memory_order_acquire) >= rc505SettingsRing_.size() - 1U) {
+        telemetryControlQueueReject_.fetch_add(1U, std::memory_order_relaxed);
+        error = "RC-505 settings revision or queue capacity exhausted."; return false;
+    }
+    const auto next = revision + 1U;
+    rc505SettingsRing_[next % rc505SettingsRing_.size()] = settings;
+    for (std::size_t i = 0; i < kNativeTrackCount; ++i)
+        nativeLoopSync_[i].store(settings.tracks[i].loopSync != 0, std::memory_order_release);
+    rc505Requested_.store(next, std::memory_order_release);
+    if (!engineRunning_.load(std::memory_order_acquire)) rc505Applied_.store(next, std::memory_order_release);
+    if (acceptedRevision) *acceptedRevision = next;
+    advanceProjectRevision(projectContentRevision_);
     error.clear(); return true;
 }
 
@@ -1415,24 +1465,15 @@ bool NativeAudioCore::setTrackLoopSync(std::size_t trackIndex, bool enabled, std
     if (state == LooperState::Recording || state == LooperState::Overdubbing || nativeScheduledLoopPending_[trackIndex].load(std::memory_order_acquire)) {
         error = "Finish recording/overdubbing before changing LOOP SYNC."; return false;
     }
-    if (enabled && state != LooperState::Empty) {
-        error = "This Rhythm-only slice supports LOOP SYNC only before the first take; existing phrase lengths are not represented."; return false;
-    }
-    if (enabled && !recordQuantizeMeasure_.load(std::memory_order_acquire)) {
-        error = "Native LOOP SYNC requires REC QUANTIZE MEASURE; OFF stop-length behavior is not implemented."; return false;
-    }
-    if (enabled && recordActionDubRequested_) {
-        error = "Native LOOP SYNC requires REC->PLAY; REC->DUB is unsupported."; return false;
-    }
-    if (nativeLoopSync_[trackIndex].load(std::memory_order_acquire) != enabled) {
-        nativeLoopSync_[trackIndex].store(enabled, std::memory_order_release);
-        advanceProjectRevision(projectContentRevision_);
-    }
-    error.clear(); return true;
+    auto settings = rc505SettingsRing_[rc505Requested_.load(std::memory_order_acquire) % rc505SettingsRing_.size()];
+    settings.tracks[trackIndex].loopSync = enabled ? 1 : 0;
+    return publishRc505SettingsLocked(settings, error, nullptr);
 }
 
 bool NativeAudioCore::finishRecordingTrack(std::size_t trackIndex, std::string& error,
-                                           std::optional<double> provenanceBpm, std::uint64_t provenanceRevision) {
+                                           std::optional<double> provenanceBpm, std::uint64_t provenanceRevision,
+                                           std::uint64_t* acceptedRevision) {
+    if (acceptedRevision) *acceptedRevision = 0U;
     std::lock_guard<std::mutex> producerLock(commandProducerMutex_);
     std::lock_guard<std::mutex> controlLock(controlMutex_);
     if (trackIndex >= kNativeTrackCount || !engineRunning_.load(std::memory_order_acquire) ||
@@ -1441,12 +1482,11 @@ bool NativeAudioCore::finishRecordingTrack(std::size_t trackIndex, std::string& 
         static_cast<LooperState>(trackStates_[trackIndex].load(std::memory_order_acquire)) != LooperState::Recording) {
         error = "REC completion requires a recording track and no pending track/Memory command."; return false;
     }
-    if (nativeLoopSync_[trackIndex].load(std::memory_order_acquire)) {
-        error = "Native LOOP SYNC recording completion must use the Rhythm callback-frame scheduler; direct completion is disabled.";
-        return false;
-    }
     if (nativeLoopTransportPendingCommands_[trackIndex].load(std::memory_order_acquire) != 0U) {
         error = "Wait for Native loop transport callback acknowledgement before completing REC."; return false;
+    }
+    if (pendingTrackStateCommands_[trackIndex].load(std::memory_order_acquire) != 0U) {
+        error = "Wait for pending track commands before completing REC."; return false;
     }
     if (recordFinishRequested_[trackIndex] != recordFinishApplied_[trackIndex].load(std::memory_order_acquire) &&
         recordFinishCancelled_[trackIndex] != recordFinishRequested_[trackIndex]) {
@@ -1472,6 +1512,7 @@ bool NativeAudioCore::finishRecordingTrack(std::size_t trackIndex, std::string& 
         telemetryControlQueueReject_.fetch_add(1U, std::memory_order_relaxed); error = "Command queue is full."; return false;
     }
     recordFinishRequested_[trackIndex] = revision;
+    if (acceptedRevision) *acceptedRevision = revision;
     advanceProjectRevision(projectContentRevision_); error.clear(); return true;
 }
 
@@ -1749,19 +1790,18 @@ bool NativeAudioCore::scheduleNativeTrackTransportBatch(
             : state == LooperState::Recording || state == LooperState::Playing || state == LooperState::Overdubbing;
         if (selected) derivedMask = static_cast<std::uint8_t>(derivedMask | (1U << track));
     }
+    const auto& settings = rc505SettingsRing_[rc505Requested_.load(std::memory_order_acquire) % rc505SettingsRing_.size()];
+    derivedMask = static_cast<std::uint8_t>(Rc505Transport::allMask(settings,
+        action == NativeScheduledLoopAction::Play, derivedMask));
     if (derivedMask != trackMask) {
         error = "Native transport batch selection does not match the current state of all five tracks; no track was scheduled.";
         return false;
     }
-    unsigned int selectedCount = 0U;
-    for (std::size_t track = 0U; track < kNativeTrackCount; ++track)
-        selectedCount += (trackMask & static_cast<std::uint8_t>(1U << track)) != 0U ? 1U : 0U;
-    if (selectedCount < 2U) {
-        error = "Native transport batch requires at least two eligible tracks.";
-        return false;
+    if (trackMask == 0U) {
+        error = "Native transport batch has no eligible tracks."; return false;
     }
 
-    const auto phaseEpoch = nativeRhythmEngine_.phaseEpoch();
+    const auto phaseEpoch = nativeRhythmPhaseEpoch_.load(std::memory_order_acquire);
     const auto settingsRevision = nativeTempoAppliedRevision_.load(std::memory_order_acquire);
     const auto newBatchId = nativeScheduledBatchNextId_.fetch_add(1U, std::memory_order_acq_rel);
     if (newBatchId == 0U || newBatchId >= kMaximumSafeProjectContentRevision) {
@@ -1774,10 +1814,6 @@ bool NativeAudioCore::scheduleNativeTrackTransportBatch(
     std::size_t requestCount = 0U;
     for (std::size_t track = 0U; track < kNativeTrackCount; ++track) {
         if ((trackMask & static_cast<std::uint8_t>(1U << track)) == 0U) continue;
-        if (nativeLoopSync_[track].load(std::memory_order_acquire)) {
-            error = "Native batch transport does not support LOOP SYNC tracks; the batch was not scheduled.";
-            return false;
-        }
         const auto current = nativeLoopFrameScheduler_.status(track);
         if (current.requestedRevision != expectedScheduleRevisions[track] ||
             current.requestedRevision >= kMaximumSafeProjectContentRevision) {
@@ -1898,7 +1934,7 @@ bool NativeAudioCore::confirmTrackTempoProvenance(std::size_t trackIndex, std::u
         error = "Wait for the scheduled Native REC/STOP callback acknowledgement before changing this track.";
         return false;
     }
-    if ((state != LooperState::Stopped && state != LooperState::Playing) ||
+    if ((state != LooperState::Stopped && state != LooperState::Playing && state != LooperState::Overdubbing) ||
         trackContentRevision_[trackIndex].load(std::memory_order_acquire) != expectedContentRevision) {
         error = "Native REC tempo confirmation track revision changed; provenance remains unknown."; return false;
     }
@@ -1907,11 +1943,18 @@ bool NativeAudioCore::confirmTrackTempoProvenance(std::size_t trackIndex, std::u
     }
     const auto revision = recordTempoConfirmRequested_[trackIndex] + 1U;
     pendingTrackStateCommands_[trackIndex].fetch_add(1U, std::memory_order_acq_rel);
-    const Command command{CommandType::ConfirmRecordTempoProvenance, false,
+    finalizeFirstTempoLocked();
+    const bool estimate = firstTakeEstimate_[trackIndex].load(std::memory_order_acquire) > 0.0 &&
+        nativeTempoRequestedRevision_ < kMaximumSafeProjectContentRevision &&
+        nativeRhythmConfigRevision_ < kMaximumSafeProjectContentRevision &&
+        nativeTempoRequestedRevision_ == nativeTempoAppliedRevision_.load(std::memory_order_acquire) &&
+        nativeRhythmCommandQueue_.size() == 0U && !firstTempoConfirmationPending_.exchange(true, std::memory_order_acq_rel);
+    const Command command{CommandType::ConfirmRecordTempoProvenance, estimate,
         static_cast<std::uint8_t>(trackIndex), revision, bpm, tempoRevision, true, expectedContentRevision, expectedStopRevision};
     if (!commandQueue_.push(command)) {
         pendingTrackStateCommands_[trackIndex].fetch_sub(1U, std::memory_order_acq_rel);
         telemetryControlQueueReject_.fetch_add(1U, std::memory_order_relaxed);
+        if (estimate) firstTempoConfirmationPending_.store(false, std::memory_order_release);
         error = "Native command queue is full; REC tempo remains unknown."; return false;
     }
     recordTempoConfirmRequested_[trackIndex] = revision;
@@ -1932,9 +1975,8 @@ bool NativeAudioCore::toggleTrackOverdub(std::size_t trackIndex, std::string& er
     if (trackIndex >= kNativeTrackCount) { error = "Native track index must be between 0 and 4."; return false; }
     if (!engineRunning_.load(std::memory_order_acquire)) { error = "Engine is not running."; return false; }
     const auto state = static_cast<LooperState>(trackStates_[trackIndex].load(std::memory_order_acquire));
-    if (nativeLoopSync_[trackIndex].load(std::memory_order_acquire)) {
-        error = "Native LOOP SYNC overdub is unsupported in this slice.";
-        return false;
+    if (rc505PendingStopMode_[trackIndex].load(std::memory_order_acquire) != 0) {
+        error = "Wait for the pending fade or loop end before overdubbing."; return false;
     }
     if (nativeLoopTransportPendingCommands_[trackIndex].load(std::memory_order_acquire) != 0U) {
         error = "Wait for Native loop transport callback acknowledgement before changing overdub state.";
@@ -2286,19 +2328,31 @@ bool NativeAudioCore::queueTrackCommand(CommandType type, std::size_t trackIndex
             return false;
         }
     }
-    if ((type == CommandType::Record || type == CommandType::Play) && nativeLoopSync_[trackIndex].load(std::memory_order_acquire)) {
-        error = "Native LOOP SYNC REC/PLAY must use the Rhythm callback-frame scheduler; direct transport is disabled.";
-        return false;
-    }
     if (nativeScheduledLoopPending_[trackIndex].load(std::memory_order_acquire)) {
-        error = "Wait for the scheduled Native REC/STOP callback acknowledgement before changing this track.";
-        return false;
+        bool cancelled = false;
+        if (type == CommandType::Clear) {
+            // Do not leave an older ALL or legacy rhythm request armed after
+            // clearing a phrase. A batch is cancelled as one fenced request.
+            const auto request = nativeLoopFrameScheduler_.status(trackIndex);
+            if (request.batchId != 0U) {
+                std::array<std::uint64_t, kNativeTrackCount> revisions{};
+                for (std::size_t i = 0; i < kNativeTrackCount; ++i)
+                    if (request.batchMask & (1U << i))
+                        revisions[i] = nativeScheduledLoopRevision_[i].load(std::memory_order_acquire);
+                cancelled = nativeLoopFrameScheduler_.cancelBatch(request.batchId, request.batchMask,
+                    request.intentIdHigh, request.intentIdLow, revisions);
+            } else {
+                cancelled = nativeLoopFrameScheduler_.cancel(trackIndex, request.requestedRevision);
+            }
+        }
+        if (!cancelled) {
+            error = "Wait for the scheduled Native REC/STOP callback acknowledgement before changing this track.";
+            return false;
+        }
     }
-    if (!emergencySynchronizedStop && type == CommandType::StopRecordOrPlayback && nativeLoopSync_[trackIndex].load(std::memory_order_acquire) &&
-        (state == LooperState::Recording || recordStartPending_[trackIndex].load(std::memory_order_acquire) ||
-         pendingTrackStateCommands_[trackIndex].load(std::memory_order_acquire) != 0U)) {
-        error = "Native LOOP SYNC recording must stop at a verified Rhythm measure; direct immediate STOP is disabled.";
-        return false;
+    if ((type == CommandType::Play || type == CommandType::Record) &&
+        rc505PendingFrame_[trackIndex].load(std::memory_order_acquire) != 0U) {
+        error = "An RC-505 transition is already scheduled for this track."; return false;
     }
     if (type != CommandType::StopRecordOrPlayback && type != CommandType::Clear &&
         nativeLoopTransportPendingCommands_[trackIndex].load(std::memory_order_acquire) != 0U) {
@@ -2399,6 +2453,28 @@ bool NativeAudioCore::clear(std::string& error) {
     return clearTrack(0U, error);
 }
 
+bool NativeAudioCore::setPanelValue(unsigned int index, int value, std::uint64_t expected, std::string& error) {
+    std::lock_guard<std::mutex> lock(controlMutex_);
+    if (!engineRunning_.load(std::memory_order_acquire) || outputChannels_ != 2U ||
+        projectImportState_.load(std::memory_order_acquire) != NativeProjectImportState::Idle) {
+        error = "Panel DSP requires active stereo audio and no project transfer.";
+        return false;
+    }
+    if (expected != panelRequested_.load(std::memory_order_acquire) ||
+        expected != panelApplied_.load(std::memory_order_acquire)) {
+        error = "Panel DSP update pending or stale.";
+        return false;
+    }
+    if (index >= panelNext_.size()) { error = "Unknown panel DSP control."; return false; }
+    auto next = panelNext_;
+    next[index] = value;
+    if (!rc505panel::valid(next)) { error = "Panel DSP value out of range."; return false; }
+    panelPrevious_ = panelNext_;
+    panelNext_ = next;
+    panelRequested_.store(expected + 1U, std::memory_order_release);
+    return true;
+}
+
 bool NativeAudioCore::setMixerInputMute(bool muted, std::string& error) {
     std::lock_guard<std::mutex> lock(controlMutex_);
     if (!engineRunning_.load(std::memory_order_acquire) ||
@@ -2433,6 +2509,273 @@ bool NativeAudioCore::setMonitoring(bool enabled, std::string& error) {
     return true;
 }
 
+NativeAudioCore::MidiSnapshot NativeAudioCore::midiSnapshot() const noexcept {
+    return {engineRunning_.load(std::memory_order_acquire), midiRunning_.load(std::memory_order_acquire),
+            midiBpm_.load(std::memory_order_acquire), midiBeats_.load(std::memory_order_acquire)};
+}
+
+bool NativeAudioCore::setMidiTempo(double bpm) noexcept {
+    if (!std::isfinite(bpm) || (bpm != 0.0 && (bpm < 40.0 || bpm > 300.0))) return false;
+    midiTempo_.store(bpm, std::memory_order_release);
+    return true;
+}
+
+bool NativeAudioCore::applyMidiTransport(bool start, bool withTracks) noexcept {
+    if (!engineRunning_.load(std::memory_order_acquire) ||
+        projectImportState_.load(std::memory_order_acquire) != NativeProjectImportState::Idle) return false;
+    return midiCommands_.push(static_cast<unsigned>((start ? 1U : 0U) | (withTracks ? 2U : 0U)));
+}
+
+void NativeAudioCore::applyMidiAtCallback() noexcept {
+    if (nativeRhythmEngine_.config().bpm != rc505Bpm_)
+        (void)nativeRhythmEngine_.setTempoPreservingPhase(rc505Bpm_, rc505Frame_);
+    unsigned command = 0U;
+    for (unsigned n = 0; n < 16 && midiCommands_.pop(command); ++n) {
+        const bool start = (command & 1U) != 0;
+        if (start && !rc505RhythmEnabled_) rc505Clock_.anchor(rc505Frame_);
+        auto config = nativeRhythmEngine_.config();
+        config.enabled = start;
+        if (!nativeRhythmEngine_.setConfig(config, rc505Frame_)) continue;
+        rc505RhythmEnabled_ = start;
+        midiRhythmOverride_.store(start ? 1 : 0, std::memory_order_release);
+        if (!(command & 2U)) continue;
+        unsigned eligible = 0U;
+        for (std::size_t i = 0; i < kNativeTrackCount; ++i) {
+            const auto state = looperForTrack(i).state();
+            if (start ? state == LooperState::Stopped : state == LooperState::Playing ||
+                state == LooperState::Overdubbing || state == LooperState::Recording || rc505Clock_.pending(i))
+                eligible |= 1U << i;
+        }
+        const auto mask = Rc505Transport::allMask(rc505Runtime_, start, eligible);
+        for (std::size_t i = 0; i < kNativeTrackCount; ++i) {
+            if (!(mask & (1U << i))) continue;
+            auto& loop = looperForTrack(i);
+            if (!start && loop.stopPending()) continue; // repeated FC is not a panel double-tap
+            cancelRc505Command(i);
+            applyTrackCommandAtCallback({start ? CommandType::Play : CommandType::StopRecordOrPlayback,
+                                         false, static_cast<std::uint8_t>(i)});
+        }
+    }
+}
+
+void NativeAudioCore::configureRc505Track(std::size_t i) noexcept {
+    const double original = originalTempoFromBits(originalTempoBpmBits_[i].load(std::memory_order_acquire)).value_or(0.0);
+    const double referenceBeat = hasRc505Reference(i) ? rc505Clock_.referenceBeat(rc505Frame_) : -1.0;
+    (void)configureRc505Playback(looperForTrack(i), rc505Runtime_, i, rc505Rate_, rc505Bpm_,
+                                rc505BeatsPerBar_, original, referenceBeat);
+}
+
+bool NativeAudioCore::hasRc505Reference(std::size_t track) const noexcept {
+    // F8 carries rate, not a bar position. Only a running rhythm (including
+    // an explicit MIDI Start) or an existing synced phrase supplies a grid.
+    if (rc505RhythmEnabled_) return true;
+    for (std::size_t i = 0; i < kNativeTrackCount; ++i) {
+        if (i == track || historyPinSuppressesPlayback(i)) continue;
+        if (looperForTrack(i).loopLengthSamples() && rc505Runtime_.tracks[i].loopSync) return true;
+    }
+    return false;
+}
+
+bool NativeAudioCore::isUnreferencedFirstTake(std::size_t track) const noexcept {
+    if (rc505RhythmEnabled_ || midiTempo_.load(std::memory_order_acquire) > 0.0 ||
+        rc505Clock_.autoFinishFrame(track)) return false;
+    for (std::size_t i = 0; i < kNativeTrackCount; ++i) {
+        if (i != track && (historyPinSuppressesPlayback(i) || looperForTrack(i).state() != LooperState::Empty ||
+                          rc505Clock_.pending(i))) return false;
+    }
+    return true;
+}
+
+// Only the first free phrase may establish a tempo. Its original speed and
+// the live clock must switch together, after the exact JS token was verified.
+void NativeAudioCore::adoptConfirmedFirstTempo(std::size_t i, double bpm) noexcept {
+    rc505Clock_.adoptFirstBpm(i, looperForTrack(i).loopLengthSamples(), bpm, firstTakeEnd_[i]);
+    rc505Bpm_ = bpm;
+    (void)nativeRhythmEngine_.setTempoPreservingPhase(bpm, rc505Frame_);
+    const auto sync = [bpm](NativeEffectBank& bank) noexcept {
+        for (std::size_t n = 0; n < NativeEffectBank::kSlotCount; ++n) {
+            auto* processor = bank.processor(static_cast<NativeEffectSlot>(n));
+            if (!processor) continue;
+            const auto id = processor->stableId();
+            std::size_t count = 0;
+            (void)nativeEffectOfficialParameters(id, count);
+            if (count) (void)processor->setParameter("official_bpm", static_cast<float>(bpm));
+            if (id == "beat_repeat" || id == "reverse_reverb" || id == "auto_riff")
+                (void)processor->setParameter("bpm", static_cast<float>(bpm));
+        }
+    };
+    sync(nativeInputFxBank_);
+    sync(outputStage_->trackFxBank());
+    for (auto& bank : nativePerTrackFxBanks_) sync(bank);
+    nativeTempoAppliedBpmBits_.store(originalTempoBits(bpm), std::memory_order_release);
+    nativeTempoAppliedRevision_.fetch_add(1U, std::memory_order_release);
+}
+
+// All other tempo changes are requested by the control owner first. Only a
+// callback-confirmed first take can advance the applied generation ahead of it.
+void NativeAudioCore::finalizeFirstTempoLocked() noexcept {
+    const auto revision = nativeTempoAppliedRevision_.load(std::memory_order_acquire);
+    if (revision <= nativeTempoRequestedRevision_) return;
+    nativeRhythmConfig_.bpm = originalTempoFromBits(nativeTempoAppliedBpmBits_.load(std::memory_order_acquire))
+        .value_or(nativeRhythmConfig_.bpm);
+    nativeTempoRequestedRevision_ = revision;
+    ++nativeRhythmConfigRevision_;
+    nativeTempoIntentHigh_ = nativeTempoIntentLow_ = 0U;
+    nativeRhythmConfigIntentHigh_ = nativeRhythmConfigIntentLow_ = 0U;
+}
+
+void NativeAudioCore::prepareRc505Callback() noexcept {
+    rc505Frame_ = callbackFrameCursor_;
+    const auto revision = rc505Requested_.load(std::memory_order_acquire);
+    if (revision != rc505RuntimeRevision_) {
+        rc505Runtime_ = rc505SettingsRing_[revision % rc505SettingsRing_.size()];
+        rc505RuntimeRevision_ = revision;
+    }
+    const double external = midiTempo_.load(std::memory_order_acquire);
+    const double internal = originalTempoFromBits(nativeTempoAppliedBpmBits_.load(std::memory_order_acquire)).value_or(120.0);
+    rc505Bpm_ = external > 0.0 ? external : internal;
+    rc505BeatsPerBar_ = 4.0 * nativeRhythmEngine_.meterNumerator() / std::max(1U, nativeRhythmEngine_.meterDenominator());
+    const bool reset = rc505Rate_ != currentConfig_->sampleRate;
+    if (reset) {
+        rc505Rate_ = currentConfig_->sampleRate;
+        rc505Clock_.reset(rc505Rate_, rc505Bpm_, rc505BeatsPerBar_, rc505Frame_);
+        rc505CapacityFrame_.fill(0U);
+    } else {
+        rc505Clock_.setTempo(rc505Bpm_, rc505BeatsPerBar_, rc505Frame_);
+    }
+    if (!rc505RhythmEnabled_ && nativeRhythmEngine_.enabled()) rc505Clock_.anchor(rc505Frame_);
+    rc505RhythmEnabled_ = nativeRhythmEngine_.enabled();
+    for (std::size_t i = 0; i < kNativeTrackCount; ++i) {
+        auto& loop = looperForTrack(i);
+        const bool restored = rc505HistoryRestored_[i].exchange(false, std::memory_order_acq_rel);
+        if (reset || restored) {
+            const double original = originalTempoFromBits(originalTempoBpmBits_[i].load(std::memory_order_acquire)).value_or(0.0);
+            (void)rc505Clock_.restore(i, loop.loopLengthSamples(), original, rc505Runtime_.tracks[i].measure == 0);
+        }
+        configureRc505Track(i);
+    }
+    applyMidiAtCallback();
+    for (std::size_t i = 0; i < kNativeTrackCount; ++i)
+        if (firstTakeEligible_[i] && !isUnreferencedFirstTake(i)) firstTakeEligible_[i] = false;
+}
+
+void NativeAudioCore::cancelRc505Command(std::size_t track) noexcept {
+    if (!rc505Clock_.pending(track)) return;
+    const auto& command = rc505Commands_[track];
+    if (command.type == CommandType::Record) {
+        recordStartPending_[track].store(false, std::memory_order_release);
+        recordingMirrorReserved_[track].store(false, std::memory_order_release);
+    } else if (command.type == CommandType::FinishRecording) {
+        recordFinishCancelled_[track].store(command.revision, std::memory_order_release);
+    } else if (command.type == CommandType::StopRecordOrPlayback) {
+        recordStopCancelledRevision_[track].store(command.revision, std::memory_order_release);
+    }
+    rc505Clock_.cancel(1U << track);
+    pendingTrackStateCommands_[track].fetch_sub(1U, std::memory_order_acq_rel);
+}
+
+std::uint64_t NativeAudioCore::rc505StartFrame(std::size_t i, std::uint64_t now, bool record) const noexcept {
+    std::uint64_t singleEnd = 0U;
+    const auto others = Rc505Transport::singleStopMask(rc505Runtime_, i, 31U);
+    for (std::size_t j = 0; j < kNativeTrackCount; ++j) {
+        if (!(others & (1U << j)) || historyPinSuppressesPlayback(j)) continue;
+        const auto& current = looperForTrack(j);
+        const auto meta = current.metadata();
+        if (meta.state == LooperState::Playing || meta.state == LooperState::Overdubbing) {
+            const auto remaining = meta.finalizedFrames - meta.playhead;
+            singleEnd = now + static_cast<std::uint64_t>(std::ceil(remaining / current.tempoRatio()));
+            break;
+        }
+        if (meta.state == LooperState::Recording) {
+            singleEnd = std::max(now, rc505Clock_.autoFinishFrame(j));
+            break;
+        }
+    }
+    const bool reference = hasRc505Reference(i);
+    return record ? rc505Clock_.recordStartFrame(rc505Runtime_, i, now,
+                        recordQuantizeMeasure_.load(std::memory_order_acquire), reference, singleEnd)
+                  : rc505Clock_.startFrame(rc505Runtime_, i, now, reference, singleEnd);
+}
+
+void NativeAudioCore::dispatchRc505Command(const Command& command) noexcept {
+    const auto i = command.trackIndex;
+    if (i >= kNativeTrackCount) return;
+    const auto state = looperForTrack(i).state();
+    const bool record = command.type == CommandType::Record && state == LooperState::Empty;
+    const bool play = command.type == CommandType::Play && state == LooperState::Stopped;
+    const bool stop = command.type == CommandType::StopRecordOrPlayback;
+    const bool finish = command.type == CommandType::FinishRecording;
+    const bool quantize = recordQuantizeMeasure_.load(std::memory_order_acquire);
+    const auto now = rc505Frame_;
+    auto target = now;
+    const bool repeatStop = stop && rc505Clock_.pending(i) &&
+        rc505Commands_[i].type == CommandType::StopRecordOrPlayback;
+    if (stop || command.type == CommandType::Clear) cancelRc505Command(i);
+    if (record || play) {
+        target = rc505StartFrame(i, now, record);
+    } else if ((finish || stop) && state == LooperState::Recording && !repeatStop &&
+               !command.autoRecStopGuard && !command.emergencyPhaseAvailabilityGeneration) {
+        target = rc505Clock_.finishFrame(rc505Runtime_, i, now, quantize, hasRc505Reference(i));
+    }
+    if ((record || play || finish) && rc505Clock_.pending(i)) {
+        if (finish) recordFinishCancelled_[i].store(command.revision, std::memory_order_release);
+        return;
+    }
+    if (target > now && rc505Clock_.schedule(1U << i, static_cast<std::uint32_t>(command.type), target, command.revision)) {
+        rc505Commands_[i] = command;
+        // Transfer one producer fence to the scheduled event. The ordinary
+        // queue-pop fence is released at the end of the enclosing callback.
+        pendingTrackStateCommands_[i].fetch_add(1U, std::memory_order_acq_rel);
+        return;
+    }
+    applyTrackCommandAtCallback(command);
+}
+
+void NativeAudioCore::executeRc505Boundary(std::uint64_t frame) noexcept {
+    rc505Frame_ = frame;
+    Rc505TransportEvent event;
+    while (rc505Clock_.popDue(frame, event)) {
+        for (std::size_t i = 0; i < kNativeTrackCount; ++i) {
+            if (!(event.mask & (1U << i))) continue;
+            const auto& command = rc505Commands_[i];
+            const auto state = looperForTrack(i).state();
+            const bool valid = command.type == CommandType::Record ? state == LooperState::Empty :
+                command.type == CommandType::Play ? state == LooperState::Stopped : state == LooperState::Recording;
+            if (valid) applyTrackCommandAtCallback(command);
+            else if (command.type == CommandType::FinishRecording)
+                recordFinishCancelled_[i].store(command.revision, std::memory_order_release);
+            else if (command.type == CommandType::StopRecordOrPlayback)
+                recordStopCancelledRevision_[i].store(command.revision, std::memory_order_release);
+            rc505Clock_.acknowledge(event, frame, valid);
+            pendingTrackStateCommands_[i].fetch_sub(1U, std::memory_order_acq_rel);
+        }
+    }
+    for (std::size_t i = 0; i < kNativeTrackCount; ++i) {
+        const auto end = rc505Clock_.autoFinishFrame(i);
+        if ((!end || end > frame) && (!rc505CapacityFrame_[i] || rc505CapacityFrame_[i] > frame)) continue;
+        rc505CapacityFrame_[i] = 0U;
+        if (looperForTrack(i).state() != LooperState::Recording) {
+            rc505Clock_.clear(i);
+            continue;
+        }
+        // Capacity limits and fixed MEASURE are real recording completions.
+        // Preserve any earlier user action and its receipt, including STOP.
+        if (rc505Clock_.pending(i)) {
+            const auto command = rc505Commands_[i];
+            rc505Clock_.cancel(1U << i);
+            applyTrackCommandAtCallback(command);
+            pendingTrackStateCommands_[i].fetch_sub(1U, std::memory_order_acq_rel);
+        } else {
+            const bool dub = recordActionDubApplied_.load(std::memory_order_acquire) &&
+                recordingMirrorReserved_[i].load(std::memory_order_acquire);
+            const auto bpm = originalTempoFromBits(recordingTempoStartBpmBits_[i]);
+            Command finish{CommandType::FinishRecording, dub, static_cast<std::uint8_t>(i), 0U,
+                           bpm.value_or(0.0), recordingTempoStartRevision_[i], recordingTempoStartValid_[i]};
+            applyTrackCommandAtCallback(finish);
+        }
+    }
+}
+
 void NativeAudioCore::applyScheduledTrackCommand(void* context) noexcept {
     auto* const scheduled = static_cast<ScheduledTrackCommandContext*>(context);
     if (scheduled != nullptr && scheduled->core != nullptr) {
@@ -2440,7 +2783,8 @@ void NativeAudioCore::applyScheduledTrackCommand(void* context) noexcept {
         const auto state = scheduled->core->looperForTrack(scheduled->command.trackIndex).state();
         scheduled->applied = scheduled->command.type == CommandType::Record ? state == LooperState::Recording :
             scheduled->command.type == CommandType::StopRecordOrPlayback ?
-                (state == LooperState::Stopped || state == LooperState::Empty) : state == LooperState::Playing;
+                (state == LooperState::Stopped || state == LooperState::Empty ||
+                 scheduled->core->looperForTrack(scheduled->command.trackIndex).stopPending()) : state == LooperState::Playing;
     }
 }
 
@@ -2486,10 +2830,37 @@ void NativeAudioCore::applyTrackCommandAtCallback(const Command& command) noexce
     }
     auto& track = looperForTrack(index);
     const LoopMetadata before = track.metadata();
+    const bool starting = (command.type == CommandType::Record && before.state == LooperState::Empty) ||
+        (command.type == CommandType::Play && before.state == LooperState::Stopped && before.finalizedFrames != 0U);
+    if (starting) {
+        if (!hasRc505Reference(index)) rc505Clock_.anchor(rc505Frame_);
+        configureRc505Track(index);
+        const auto others = Rc505Transport::singleStopMask(rc505Runtime_, index, 31U);
+        for (std::size_t j = 0; j < kNativeTrackCount; ++j) {
+            if (!(others & (1U << j)) || historyPinSuppressesPlayback(j)) continue;
+            auto& previous = looperForTrack(j);
+            if (previous.state() == LooperState::Empty || previous.state() == LooperState::Stopped) continue;
+            // SINGLE exchanges the two tracks at the same sample.
+            cancelRc505Command(j);
+            previous.setPlaybackModes(false, 0, 0U, 0U);
+            applyTrackCommandAtCallback({CommandType::StopRecordOrPlayback, false, static_cast<std::uint8_t>(j)});
+            configureRc505Track(j);
+        }
+    }
     const auto phaseBeforeCommand = readTrackPhaseProvenance(index);
     const std::uint64_t originalTempoBefore = originalTempoBpmBits_[index].load(std::memory_order_acquire);
     track.applyCommand(command);
     const LoopMetadata after = track.metadata();
+    if (command.type == CommandType::Record && starting && after.state == LooperState::Recording) {
+        (void)rc505Clock_.recordStarted(rc505Runtime_, index, rc505Frame_, track.capacityFrames());
+        rc505CapacityFrame_[index] = rc505Frame_ + track.capacityFrames();
+    } else if (command.type == CommandType::Clear || (before.state == LooperState::Recording && after.state == LooperState::Empty)) {
+        rc505Clock_.clear(index);
+        rc505CapacityFrame_[index] = 0U;
+    } else if (before.state == LooperState::Recording && after.state != LooperState::Recording) {
+        rc505Clock_.recordFinished(rc505Runtime_, index, rc505Frame_);
+        rc505CapacityFrame_[index] = 0U;
+    }
     const auto contributesPitchPlayback = [this](std::size_t trackIndex, LooperState state) noexcept {
         return !historyPinSuppressesPlayback(trackIndex) &&
             (state == LooperState::Playing || state == LooperState::Overdubbing);
@@ -2543,7 +2914,7 @@ void NativeAudioCore::applyTrackCommandAtCallback(const Command& command) noexce
             ? std::optional<double>(command.provenanceBpm) : std::nullopt);
         const auto nativeBpmBits = nativeTempoAppliedBpmBits_.load(std::memory_order_acquire);
         tempoProvenanceConfirmed = command.provenanceValid && recordingTempoCandidateValid_[index] &&
-            (after.state == LooperState::Stopped || after.state == LooperState::Playing) &&
+            (after.state == LooperState::Stopped || after.state == LooperState::Playing || after.state == LooperState::Overdubbing) &&
             trackContentRevision_[index].load(std::memory_order_acquire) == command.expectedContentRevision &&
             command.provenanceRevision == recordingTempoCandidateRevision_[index] &&
             requestedBpmBits == recordingTempoCandidateBpmBits_[index] &&
@@ -2552,12 +2923,26 @@ void NativeAudioCore::applyTrackCommandAtCallback(const Command& command) noexce
             nativeBpmBits == recordingTempoCandidateBpmBits_[index] &&
             command.expectedStopRevision == recordingTempoCandidateStopRevision_[index];
         if (tempoProvenanceConfirmed) {
+            const auto estimate = firstTakeEstimate_[index].exchange(0.0, std::memory_order_acq_rel);
+            if (command.boolValue && estimate > 0.0 && firstTakeEligible_[index] &&
+                isUnreferencedFirstTake(index) && estimate != rc505Bpm_) {
+                adoptConfirmedFirstTempo(index, estimate);
+                recordingTempoCandidateBpmBits_[index] = originalTempoBits(estimate);
+            }
+            // The client token authenticates the Memory tempo, not the MIDI clock.
+            if (capturedMidiTempo_[index] > 0)
+                recordingTempoCandidateBpmBits_[index] = originalTempoBits(capturedMidiTempo_[index]);
+            firstTakeEligible_[index] = false;
             originalTempoBpmBits_[index].store(recordingTempoCandidateBpmBits_[index], std::memory_order_release);
             recordingTempoCandidateValid_[index] = false;
         }
     }
     if (command.type == CommandType::Record && before.state == LooperState::Empty && after.state == LooperState::Recording) {
         originalTempoBpmBits_[index].store(0U, std::memory_order_release);
+        firstTakeEligible_[index] = isUnreferencedFirstTake(index);
+        recordingMidiClock_[index] = midiTempo_.load(std::memory_order_acquire) > 0;
+        capturedMidiTempo_[index] = 0;
+        firstTakeEstimate_[index].store(0.0, std::memory_order_release);
         recordingTempoStartRevision_[index] = command.provenanceRevision;
         recordingTempoStartBpmBits_[index] = originalTempoBits(command.provenanceValid
             ? std::optional<double>(command.provenanceBpm) : std::nullopt);
@@ -2568,6 +2953,8 @@ void NativeAudioCore::applyTrackCommandAtCallback(const Command& command) noexce
             nativeTempoAppliedValid_.load(std::memory_order_acquire) &&
             appliedBpmBits == recordingTempoStartBpmBits_[index];
     } else if (command.type == CommandType::Clear && after.state == LooperState::Empty) {
+        firstTakeEligible_[index] = false;
+        firstTakeEstimate_[index].store(0.0, std::memory_order_release);
         originalTempoBpmBits_[index].store(0U, std::memory_order_release);
         recordingTempoCandidateValid_[index] = false;
     }
@@ -2580,6 +2967,8 @@ void NativeAudioCore::applyTrackCommandAtCallback(const Command& command) noexce
             committedTake && after.state == LooperState::Stopped ? command.revision : 0U;
     }
     if (committedTake) {
+        capturedMidiTempo_[index] = recordingMidiClock_[index]
+            ? rc505Clock_.capturedBpm(index, after.finalizedFrames, rc505Frame_) : 0.0;
         const auto appliedBpmBits = nativeTempoAppliedBpmBits_.load(std::memory_order_acquire);
         const bool tempoUnchanged = recordingTempoStartValid_[index] && command.provenanceValid &&
             command.provenanceRevision == recordingTempoStartRevision_[index] &&
@@ -2589,6 +2978,12 @@ void NativeAudioCore::applyTrackCommandAtCallback(const Command& command) noexce
             recordingTempoStartBpmBits_[index] == appliedBpmBits;
         // A valid candidate is staged privately. Metadata remains null until
         // the JS Transport revision is rechecked after callback ACK.
+        firstTakeEnd_[index] = rc505Frame_;
+        const bool freeTake = tempoUnchanged && firstTakeEligible_[index] && isUnreferencedFirstTake(index) &&
+            after.finalizedFrames > 0U && after.finalizedFrames < track.capacityFrames();
+        const auto estimate = freeTake ? rc505EstimateFirstBpm(after.finalizedFrames, rc505Rate_, rc505BeatsPerBar_) : 0.0;
+        firstTakeEstimate_[index].store(estimate, std::memory_order_release);
+        firstTakeEligible_[index] = estimate > 0.0;
         recordingTempoCandidateValid_[index] = tempoUnchanged;
         recordingTempoCandidateBpmBits_[index] = tempoUnchanged
             ? originalTempoBits(std::optional<double>(command.provenanceBpm)) : 0U;
@@ -2598,6 +2993,15 @@ void NativeAudioCore::applyTrackCommandAtCallback(const Command& command) noexce
             ? command.revision : 0U;
         originalTempoBpmBits_[index].store(0U, std::memory_order_release);
     }
+    if (command.type == CommandType::FinishRecording && !command.revision && committedTake &&
+        (recordingTempoCandidateValid_[index] || capturedMidiTempo_[index] > 0)) {
+        // A fixed-length take has no later client acknowledgement.
+        if (capturedMidiTempo_[index] > 0)
+            recordingTempoCandidateBpmBits_[index] = originalTempoBits(capturedMidiTempo_[index]);
+        originalTempoBpmBits_[index].store(recordingTempoCandidateBpmBits_[index], std::memory_order_release);
+        recordingTempoCandidateValid_[index] = false;
+    }
+    if (tempoProvenanceConfirmed || committedTake || command.type == CommandType::Clear) configureRc505Track(index);
     const std::uint64_t originalTempoAfter = originalTempoBpmBits_[index].load(std::memory_order_acquire);
     if (command.type == CommandType::Record && before.state == LooperState::Empty && after.state == LooperState::Recording &&
         recordingMirrorReserved_[index].load(std::memory_order_acquire)) {
@@ -2612,7 +3016,7 @@ void NativeAudioCore::applyTrackCommandAtCallback(const Command& command) noexce
             recordingShadowCompactFrames_[index].store(after.finalizedFrames, std::memory_order_release);
         }
         recordingMirrorReserved_[index].store(false, std::memory_order_release);
-        recordFinishRuntimeGeneration_[index] = command.revision;
+        if (command.revision) recordFinishRuntimeGeneration_[index] = command.revision;
     } else if ((command.type == CommandType::StopRecordOrPlayback || command.type == CommandType::Clear) && before.state == LooperState::Recording) {
         recordingMirrorReserved_[index].store(false, std::memory_order_release);
     }
@@ -2621,7 +3025,7 @@ void NativeAudioCore::applyTrackCommandAtCallback(const Command& command) noexce
         (command.type == CommandType::Record && before.state == LooperState::Empty && after.state == LooperState::Recording) ||
         (command.type == CommandType::StopRecordOrPlayback &&
             ((before.state == LooperState::Recording && after.state != LooperState::Recording) ||
-             (before.state == LooperState::Overdubbing && after.state == LooperState::Stopped))) ||
+             (before.state == LooperState::Overdubbing && after.state != LooperState::Overdubbing))) ||
         (command.type == CommandType::ToggleOverdub &&
             ((before.state == LooperState::Playing && after.state == LooperState::Overdubbing) ||
              (before.state == LooperState::Overdubbing && after.state == LooperState::Playing))) ||
@@ -2634,7 +3038,7 @@ void NativeAudioCore::applyTrackCommandAtCallback(const Command& command) noexce
     const bool changesImportableTrackState =
         (command.type == CommandType::Play && before.state != after.state) ||
         (command.type == CommandType::StopRecordOrPlayback && before.state == LooperState::Playing &&
-         after.state != LooperState::Playing);
+         (after.state != LooperState::Playing || track.stopPending()));
     if (changesContent) {
         if (!tempoProvenanceConfirmed) writeTrackPhaseProvenance(index, {});
         advanceProjectRevision(trackContentRevision_[index]);
@@ -2688,7 +3092,7 @@ void NativeAudioCore::applyTrackCommandAtCallback(const Command& command) noexce
         publish(HistoryKind::Metadata, LoopMetadata{LooperState::Empty, 0U, 0U, 0U}, after, 0U,
                 originalTempoBefore, originalTempoAfter);
     } else if (command.type == CommandType::StopRecordOrPlayback && before.state == LooperState::Overdubbing &&
-               after.state == LooperState::Stopped && overdubSnapshotReady_[index].load(std::memory_order_acquire)) {
+               after.state != LooperState::Overdubbing && overdubSnapshotReady_[index].load(std::memory_order_acquire)) {
         const auto frames = overdubSnapshotFrames_[index].load(std::memory_order_acquire);
         publish(HistoryKind::Pcm, pendingOverdubBefore_[index], after, frames,
                 originalTempoBefore, originalTempoAfter);
@@ -2729,6 +3133,7 @@ void NativeAudioCore::applyTrackCommandAtCallback(const Command& command) noexce
     if (command.type == CommandType::ConfirmRecordTempoProvenance) {
         recordTempoConfirmAccepted_[index].store(tempoProvenanceConfirmed ? command.revision : 0U, std::memory_order_release);
         recordTempoConfirmApplied_[index].store(command.revision, std::memory_order_release);
+        if (command.boolValue) firstTempoConfirmationPending_.store(false, std::memory_order_release);
     }
     if (command.autoRecStopGuard && command.type == CommandType::StopRecordOrPlayback &&
         committedTake && after.state == LooperState::Stopped) {
@@ -2847,6 +3252,9 @@ bool NativeAudioCore::restoreTrackHistory(std::size_t trackIndex, bool redo, std
     safeDestination.state = destination.finalizedFrames == 0U ? LooperState::Empty : LooperState::Stopped;
     safeDestination.playhead = 0U;
     track.restoreMetadata(safeDestination);
+    nativeTrackLoopLengthSamples_[trackIndex].store(track.loopLengthSamples(), std::memory_order_release);
+    trackProgress_[trackIndex].store(0.0f, std::memory_order_release);
+    rc505HistoryRestored_[trackIndex].store(true, std::memory_order_release);
     originalTempoBpmBits_[trackIndex].store(destinationOriginalTempo, std::memory_order_release);
     history.applied = redo;
     historyCanUndo_[trackIndex].store(redo, std::memory_order_release);
@@ -4161,6 +4569,10 @@ bool NativeAudioCore::setNativeRhythmConfig(const NativeRhythmConfig& config, st
     std::lock_guard<std::mutex> producerLock(commandProducerMutex_);
     std::lock_guard<std::mutex> lock(controlMutex_);
     if (acceptedTempoRevision) *acceptedTempoRevision = 0U;
+    if (firstTempoConfirmationPending_.load(std::memory_order_acquire)) {
+        error = "Wait for first-take tempo confirmation before editing rhythm."; return false;
+    }
+    finalizeFirstTempoLocked();
     if (nativeRhythmConfigRevision_ >= kMaximumSafeProjectContentRevision ||
         (expectedTempoRevision && (!expectedConfigRevision || *expectedConfigRevision != nativeRhythmConfigRevision_ ||
           *expectedTempoRevision != nativeTempoRequestedRevision_ || (intentHigh == 0U && intentLow == 0U)))) {
@@ -4630,6 +5042,7 @@ bool NativeAudioCore::beginProjectArchiveImport(
         error = "AUTO REC settings revision exhausted; Memory import cannot publish a safe revision.";
         return false;
     }
+    finalizeFirstTempoLocked();
     const auto currentProjectRevision = projectContentRevision_.load(std::memory_order_acquire);
     if (currentProjectRevision >= kMaximumSafeProjectContentRevision) {
         error = "Native project load was refused because the host project revision reached the safe JSON integer limit; restart the Native host before importing a project.";
@@ -4639,24 +5052,9 @@ bool NativeAudioCore::beginProjectArchiveImport(
         error = "Native project load was canceled because loop PCM or history changed while the archive was being read; all current tracks were preserved. Retry the load.";
         return false;
     }
-    if (memory) {
-        const bool quantizeMeasure = memory->recordQuantizeIncluded
-            ? memory->recordQuantizeMeasure : recordQuantizeMeasure_.load(std::memory_order_acquire);
-        const bool recordActionDub = memory->recordActionIncluded
-            ? memory->recordActionDub : recordActionDubRequested_;
-        bool hasLoopSync = false;
-        for (std::size_t track = 0U; track < kNativeTrackCount; ++track) {
-            hasLoopSync = hasLoopSync || (memory->loopSyncIncluded
-                ? memory->loopSync[track] : nativeLoopSync_[track].load(std::memory_order_acquire));
-        }
-        if (hasLoopSync && !quantizeMeasure) {
-            error = "Native Memory import cannot combine REC QUANTIZE OFF with LOOP SYNC; OFF stop-length behavior is unsupported.";
-            return false;
-        }
-        if (hasLoopSync && recordActionDub) {
-            error = "Native Memory import cannot combine REC->DUB with LOOP SYNC; use REC->PLAY or disable LOOP SYNC.";
-            return false;
-        }
+    if (memory && ((memory->rc505SettingsIncluded && !rc505Valid(memory->rc505Settings)) ||
+                   rc505Requested_.load(std::memory_order_acquire) >= kMaximumSafeProjectContentRevision)) {
+        error = "Invalid or exhausted RC-505 settings revision in Memory import."; return false;
     }
     if ((archive.version != 1U && archive.version != 2U) || encodedBytes < kProjectArchiveHeaderBytes || encodedBytes > kProjectArchiveMaxBytes) {
         error = "Native project import archive version or encoded size is unsupported.";
@@ -4667,7 +5065,8 @@ bool NativeAudioCore::beginProjectArchiveImport(
         return false;
     }
     for (std::size_t track = 0U; track < kNativeTrackCount; ++track) {
-        if (nativeScheduledLoopPending_[track].load(std::memory_order_acquire)) {
+        if (nativeScheduledLoopPending_[track].load(std::memory_order_acquire) ||
+            pendingTrackStateCommands_[track].load(std::memory_order_acquire) != 0U) {
             error = "Wait for scheduled Native REC/STOP callback acknowledgement before importing a project.";
             return false;
         }
@@ -5026,11 +5425,18 @@ void NativeAudioCore::finalizeProjectImportLocked() {
                 recordActionRequestedRevision_ = recordActionAppliedRevision_.load(std::memory_order_acquire);
             }
             if (memory.recordQuantizeIncluded) recordQuantizeMeasure_.store(memory.recordQuantizeMeasure, std::memory_order_release);
-            if (memory.loopSyncIncluded) {
-                for (std::size_t track = 0U; track < kNativeTrackCount; ++track) {
-                    nativeLoopSync_[track].store(memory.loopSync[track], std::memory_order_release);
+            const auto revision = rc505Requested_.load(std::memory_order_acquire) + 1U;
+            auto& settings = rc505SettingsRing_[revision % rc505SettingsRing_.size()];
+            settings = memory.rc505SettingsIncluded ? memory.rc505Settings : Rc505Settings{};
+            for (std::size_t i = 0U; i < kNativeTrackCount; ++i) {
+                if (!memory.rc505SettingsIncluded && memory.loopSyncIncluded && memory.loopSync[i]) {
+                    settings.tracks[i].loopSync = 1;
+                    settings.tracks[i].loopMode = 1;
                 }
+                nativeLoopSync_[i].store(settings.tracks[i].loopSync != 0, std::memory_order_release);
             }
+            rc505Requested_.store(revision, std::memory_order_release);
+            rc505Applied_.store(revision, std::memory_order_release);
             if (memory.rhythm.bpm != nativeRhythmConfig_.bpm &&
                 nativeTempoRequestedRevision_ < kMaximumSafeProjectContentRevision) ++nativeTempoRequestedRevision_;
             if (memory.rhythm.bpm != nativeRhythmConfig_.bpm) {
@@ -5343,6 +5749,10 @@ bool NativeAudioCore::openStreamLocked(std::string& error) {
 
     if (!prepareLoopStorageLocked(currentConfig_->sampleRate, currentConfig_->nativeLooperStorageBudgetBytes, error)) return false;
     looper_.applyCommand({CommandType::SetMonitoring, currentConfig_->monitoringEnabled});
+    if (!panelProcessor_.prepare(currentConfig_->sampleRate)) {
+        error = "Panel DSP preparation failed.";
+        return false;
+    }
     if (!outputStage_->prepare(currentConfig_->sampleRate)) {
         error = "Unable to prepare the native output DSP stage for the configured sample rate.";
         return false;
@@ -5585,6 +5995,17 @@ void NativeAudioCore::closeStreamLocked() noexcept {
     hardwareStreamOpened_.store(false,std::memory_order_release);
     engineRunning_.store(false, std::memory_order_release);
     nativeLoopFrameScheduler_.cancelAllStopped();
+    firstTempoConfirmationPending_.store(false, std::memory_order_release);
+    finalizeFirstTempoLocked();
+    midiCommands_.clear();
+    midiRunning_.store(false, std::memory_order_release);
+    midiRhythmOverride_.store(-1, std::memory_order_release);
+    rc505Rate_ = 0U;
+    for (std::size_t track = 0U; track < kNativeTrackCount; ++track) {
+        cancelRc505Command(track);
+        rc505PendingFrame_[track].store(0U, std::memory_order_release);
+        rc505NextStartFrame_[track].store(0U, std::memory_order_release);
+    }
     for (std::size_t track = 0U; track < kNativeTrackCount; ++track) {
         nativeScheduledLoopPending_[track].store(false, std::memory_order_release);
         nativeScheduledLoopRevision_[track].store(0U, std::memory_order_release);
@@ -5664,6 +6085,7 @@ void NativeAudioCore::resetRuntimeStateLocked() noexcept {
     nativePitchFrequencyHz_.store(0.0f, std::memory_order_release);
     nativePitchConfidence_.store(0.0f, std::memory_order_release);
     nativePitchFallbackReason_.store(NativePitchFallbackReason::NotRequested, std::memory_order_release);
+    rc505Rate_ = 0U;
     callbackFrameCursor_ = 0;
     publishedCallbackFrameCursor_.store(0U, std::memory_order_release);
     publishNativeRhythmPhase(0U, false);
@@ -5888,7 +6310,18 @@ const float* NativeAudioCore::processInputFxForCallback(
 void NativeAudioCore::applyNativeRhythmCommands() noexcept {
     NativeRhythmCommand command;
     while (nativeRhythmCommandQueue_.pop(command)) {
-        if (nativeRhythmEngine_.setConfig(command.config, callbackFrameCursor_)) {
+        auto live = command.config;
+        const double external = midiTempo_.load(std::memory_order_acquire);
+        if (external > 0.0) live.bpm = external;
+        // Explicit Memory tempo edits establish a fresh integer-frame epoch
+        // for legacy /rhythm-schedule. Incoming clock updates use the separate
+        // phase-preserving path in applyMidiAtCallback.
+        if (external > 0.0 && nativeRhythmEngine_.config().bpm != live.bpm)
+            (void)nativeRhythmEngine_.setTempoPreservingPhase(live.bpm, callbackFrameCursor_);
+        const auto epoch = nativeRhythmEngine_.phaseEpoch();
+        if (nativeRhythmEngine_.setConfig(live, callbackFrameCursor_)) {
+            if (live.enabled && epoch != nativeRhythmEngine_.phaseEpoch()) rc505RhythmEnabled_ = false;
+            midiRhythmOverride_.store(-1, std::memory_order_release);
             nativeTempoAppliedBpmBits_.store(originalTempoBits(command.config.bpm), std::memory_order_release);
             nativeTempoAppliedRevision_.store(command.tempoRevision, std::memory_order_release);
             nativeTempoAppliedValid_.store(true, std::memory_order_release);
@@ -6100,8 +6533,34 @@ ProcessStats NativeAudioCore::processNativeTracksForCallback(
         auto& peak = peaks[bus][sample & 1U];
         if (std::isfinite(value)) peak = std::max(peak, std::fabs(value));
     };
+    const float loopGain = mixerLoopLevel_.load(std::memory_order_acquire) / 100.0f;
+    const float inputGain = mixerInputLevel_.load(std::memory_order_acquire) / 100.0f;
+    const auto panelRevision = panelRequested_.load(std::memory_order_acquire);
+    const bool panelUpdated = frames > 0U && panelRevision != panelApplied_.load(std::memory_order_relaxed)
+        && panelProcessor_.set(panelNext_);
     const bool inputMuted = mixerInputMuteRequested_.load(std::memory_order_acquire);
     if (rawInputInterleaved != nullptr && rawInputChannels > 0U && rawInputChannels <= 2U) {
+        // One selected capture feed before input FX and the per-track bypass split.
+        // Never modify driver-owned samples. Keep unity on the zero-copy path.
+        if (inputGain != 1.0f) {
+            auto& trimmed = nativeSegmentBuffers_->trimmedInput;
+            for (std::size_t i = 0; i < static_cast<std::size_t>(frames) * rawInputChannels; ++i)
+                trimmed[i] = rawInputInterleaved[i] * inputGain;
+            rawInputInterleaved = trimmed.data();
+        }
+        if (panelProcessor_.inputActive()) {
+            // Expand mono only inside the scratch block; downstream channel
+            // count and recording layout remain those selected by the user.
+            auto& scratch = nativeSegmentBuffers_->panelInput;
+            for (std::size_t i = 0; i < frames; ++i) {
+                scratch[i * 2U] = rawInputInterleaved[i * rawInputChannels];
+                scratch[i * 2U + 1U] = rawInputInterleaved[i * rawInputChannels + rawInputChannels - 1U];
+            }
+            panelProcessor_.processInput(scratch.data(), frames);
+            if (rawInputChannels == 1U)
+                for (std::size_t i = 0; i < frames; ++i) scratch[i] = scratch[i * 2U];
+            rawInputInterleaved = scratch.data();
+        }
         for (std::size_t i = 0; i < static_cast<std::size_t>(frames) * rawInputChannels; ++i)
             observe(0, i, rawInputInterleaved[i]);
         if (inputMuted) {
@@ -6177,6 +6636,15 @@ ProcessStats NativeAudioCore::processNativeTracksForCallback(
     bool skipAutoRecAtBoundaryFrame = false;
     while (segmentStart < frames) {
         unsigned int boundary = frames;
+        if (!loopSnapshotPinned_ && historyPinnedTrackIndex_ == kNativeTrackCount) {
+            auto next = rc505Clock_.nextFrame(callbackFrameCursor_ + frames);
+            for (std::size_t i = 0; i < kNativeTrackCount; ++i) {
+                const auto end = rc505Clock_.autoFinishFrame(i);
+                if (end) next = std::min(next, end);
+                if (rc505CapacityFrame_[i]) next = std::min(next, rc505CapacityFrame_[i]);
+            }
+            boundary = static_cast<unsigned int>(std::max(next, callbackFrameCursor_ + segmentStart) - callbackFrameCursor_);
+        }
         unsigned int autoRecTriggerOffset = frames;
         std::uint8_t autoRecTriggerMask = 0U;
         std::array<std::uint64_t, kNativeTrackCount> autoRecTriggerGenerations{};
@@ -6189,7 +6657,7 @@ ProcessStats NativeAudioCore::processNativeTracksForCallback(
                 std::uint8_t hitMask = 0U;
                 for (std::size_t track = 0U; track < kNativeTrackCount; ++track) {
                     const auto generation = nativeAutoRecArmGeneration_[track].load(std::memory_order_acquire);
-                    if (generation == 0U || nativeAutoRecArmApplied_[track].load(std::memory_order_acquire) != generation) continue;
+                    if (!(rc505Runtime_.tracks[track].inputMask & 63) || generation == 0U || nativeAutoRecArmApplied_[track].load(std::memory_order_acquire) != generation) continue;
                     const auto offset = static_cast<std::size_t>(frame) * rawInputChannels;
                     float peak = 0.0f;
                     for (unsigned int channel = 0U; channel < rawInputChannels; ++channel) {
@@ -6239,6 +6707,11 @@ ProcessStats NativeAudioCore::processNativeTracksForCallback(
             if (route.useProcessor && !playbackBufferAvailable)
                 route = {false, NativePitchFallbackReason::PlaybackBufferUnavailable};
             pitchRoute = route;
+            // Generate one rhythm tap per interval. MONITOR and AUTO REC
+            // retain their original hardware input; the tape feed is per track.
+            std::fill_n(nativeTrackMixScratch_.data(), static_cast<std::size_t>(segmentFrames) * outputChannels_, 0.0f);
+            nativeRhythmEngine_.processAdditive(nativeTrackMixScratch_.data(), segmentFrames, outputChannels_,
+                callbackFrameCursor_ + segmentStart);
             if (bouncePrepared) for (std::size_t source = 0U; source < kNativeTrackCount; ++source) {
                 auto* scratch = nativeBounceSourceScratch_[source].data() + static_cast<std::size_t>(segmentStart) * outputChannels_;
                 std::fill_n(scratch, static_cast<std::size_t>(segmentFrames) * outputChannels_, 0.0f);
@@ -6258,12 +6731,21 @@ ProcessStats NativeAudioCore::processNativeTracksForCallback(
                         if (source != track && nativeBounceRuntime_.bounceTrack[source])
                             bounceMask |= static_cast<std::uint8_t>(1U << source);
                 }
-                if (bounceMask != 0U && input != nullptr && outputChannels_ == 2U) {
+                const int inputMask = rc505Runtime_.tracks[track].inputMask;
+                const bool capture = (inputMask & 63) != 0;
+                const bool recordRhythm = (inputMask & 64) != 0;
+                if ((state == LooperState::Recording || state == LooperState::Overdubbing) &&
+                    (bounceMask || !capture || recordRhythm) && outputChannels_ == 2U) {
                     for (unsigned int frame = 0U; frame < segmentFrames; ++frame) {
                         const auto inputOffset = static_cast<std::size_t>(frame) * channels;
                         const auto outputOffset = static_cast<std::size_t>(frame) * 2U;
-                        nativeBounceRecordScratch_[outputOffset] = input[inputOffset];
-                        nativeBounceRecordScratch_[outputOffset + 1U] = channels == 1U ? input[inputOffset] : input[inputOffset + 1U];
+                        const bool live = capture && input != nullptr && channels != 0U;
+                        const float left = live ? input[inputOffset] : 0.0f;
+                        const float right = live && channels > 1U ? input[inputOffset + 1U] : left;
+                        nativeBounceRecordScratch_[outputOffset] = left +
+                            (recordRhythm ? nativeTrackMixScratch_[outputOffset] : 0.0f);
+                        nativeBounceRecordScratch_[outputOffset + 1U] = right +
+                            (recordRhythm ? nativeTrackMixScratch_[outputOffset + 1U] : 0.0f);
                     }
                     for (std::size_t source = 0U; source < kNativeTrackCount; ++source) {
                         if ((bounceMask & (1U << source)) == 0U) continue;
@@ -6350,14 +6832,11 @@ ProcessStats NativeAudioCore::processNativeTracksForCallback(
             if (playbackBufferAvailable) {
                 if (trackFxActive) trackFx->processInPlaceNoPeak(playbackBus, segmentFrames, outputChannels_);
                 for (std::size_t sample = 0U; sample < segmentSamples; ++sample)
-                    playbackBus[sample] += nativeTrackDryPlaybackScratch_[sample];
+                    playbackBus[sample] = (playbackBus[sample] + nativeTrackDryPlaybackScratch_[sample]) * loopGain;
                 if (nativePitchRuntimeTrackId_ == 0U) processPitch(playbackBus);
                 for (std::size_t sample = 0U; sample < segmentSamples; ++sample)
                     segmentOutput[sample] += playbackBus[sample] * mixerGain[0U];
             }
-            std::fill_n(nativeTrackMixScratch_.data(), segmentSamples, 0.0f);
-            nativeRhythmEngine_.processAdditive(nativeTrackMixScratch_.data(), segmentFrames, outputChannels_,
-                callbackFrameCursor_ + segmentStart);
             for (std::size_t sample = 0U; sample < segmentSamples; ++sample) {
                 const float loop = playbackBufferAvailable ? playbackBus[sample] : 0.0f;
                 const float rhythm = nativeTrackMixScratch_[sample];
@@ -6367,6 +6846,7 @@ ProcessStats NativeAudioCore::processNativeTracksForCallback(
                 segmentOutput[sample] = std::max(-1.0f, std::min(1.0f,
                     segmentOutput[sample] + rhythm * mixerGain[0U]));
             }
+            if (outputChannels_ == 2U) panelProcessor_.processMaster(segmentOutput, segmentFrames);
             (void)outputStage_->processInPlace(segmentOutput, segmentFrames, outputChannels_);
             for (std::size_t sample = 0U; sample < segmentSamples; ++sample) {
                 segmentOutput[sample] *= mixerGain[1U];
@@ -6375,6 +6855,9 @@ ProcessStats NativeAudioCore::processNativeTracksForCallback(
             }
         }
         if (boundary == frames) break;
+        rc505Frame_ = callbackFrameCursor_ + boundary;
+        if (!loopSnapshotPinned_ && historyPinnedTrackIndex_ == kNativeTrackCount)
+            executeRc505Boundary(rc505Frame_);
         std::array<bool, kNativeTrackCount> rejected{};
         for (std::size_t i = 0U; i < scheduledEventCount; ++i) {
             const auto& event = scheduledEvents[i];
@@ -6392,7 +6875,8 @@ ProcessStats NativeAudioCore::processNativeTracksForCallback(
                     : state == LooperState::Recording || state == LooperState::Playing || state == LooperState::Overdubbing;
                 if (eligible) eligibleMask |= static_cast<std::uint8_t>(1U << track);
             }
-            valid = valid && eligibleMask == event.request.batchMask;
+            valid = valid && rc505Clock_.allMask(rc505Runtime_,
+                event.request.action == NativeScheduledLoopAction::Play, eligibleMask) == event.request.batchMask;
             if (!valid) for (std::size_t j = 0U; j < scheduledEventCount; ++j)
                 if (scheduledEvents[j].request.batchId == event.request.batchId) rejected[j] = true;
         }
@@ -6531,6 +7015,15 @@ ProcessStats NativeAudioCore::processNativeTracksForCallback(
         auto& track = looperForTrack(trackIndex);
         const auto& trackStats = segmentedStats[trackIndex];
         nativeTrackLoopLengthSamples_[trackIndex].store(track.loopLengthSamples(), std::memory_order_release);
+        rc505PendingStopMode_[trackIndex].store(track.pendingStopMode(), std::memory_order_release);
+        const auto* event = rc505Clock_.pending(trackIndex);
+        rc505PendingFrame_[trackIndex].store(event ? event->frame : 0U, std::memory_order_release);
+        // ALL uses its existing absolute-frame transaction. Expose a future
+        // boundary from this same clock so the client need not reconstruct it.
+        const auto endFrame = callbackFrameCursor_ + frames;
+        auto start = track.state() == LooperState::Stopped ? rc505StartFrame(trackIndex, endFrame, false) : 0U;
+        if (start == endFrame) start = rc505StartFrame(trackIndex, endFrame + 1U, false);
+        rc505NextStartFrame_[trackIndex].store(start > endFrame + 1U ? start : 0U, std::memory_order_release);
         bool dispatchedThisBlock = false;
         for (std::size_t i = 0U; i < scheduledEventCount; ++i)
             dispatchedThisBlock = dispatchedThisBlock || (eventDone[i] && scheduledEvents[i].request.trackIndex == trackIndex);
@@ -6555,7 +7048,7 @@ ProcessStats NativeAudioCore::processNativeTracksForCallback(
             ? recordingTempoStartBpmBits_[trackIndex] : 0U, std::memory_order_release);
         nativeRecordingTempoTokenRevision_[trackIndex].store(recordingTempoTokenValid
             ? recordingTempoStartRevision_[trackIndex] : 0U, std::memory_order_release);
-        if (!nativeScheduledLoopPending_[trackIndex].load(std::memory_order_acquire)) {
+        if (!event && !nativeScheduledLoopPending_[trackIndex].load(std::memory_order_acquire)) {
             recordStartPending_[trackIndex].store(false, std::memory_order_release);
         }
         trackProgress_[trackIndex].store(trackStats.loopProgress, std::memory_order_release);
@@ -6586,6 +7079,7 @@ ProcessStats NativeAudioCore::processNativeTracksForCallback(
                 std::memory_order_relaxed);
         }
     }
+    if (panelUpdated) panelApplied_.store(panelRevision, std::memory_order_release);
     mixerInputMuted_.store(inputMuted, std::memory_order_release);
     stats.loopProgress = trackProgress_[0U].load(std::memory_order_relaxed);
     publishSharedCatalogProcessingFaults(1U, playbackBufferAvailable);
@@ -6606,6 +7100,18 @@ ProcessStats NativeAudioCore::processNativeTracksForCallback(
             nativeTrackFxApplyAppliedRevision_[track].store(nativeTrackFxApplyRuntimeRevision_[track], std::memory_order_release);
         }
     }
+
+    bool playing = rc505RhythmEnabled_;
+    for (const auto& published : trackStates_) {
+        const auto state = static_cast<LooperState>(published.load(std::memory_order_relaxed));
+        playing = playing || state == LooperState::Playing || state == LooperState::Overdubbing ||
+            state == LooperState::Recording;
+    }
+    midiBeats_.store(rc505Clock_.beatAt(callbackFrameCursor_ + frames), std::memory_order_release);
+    midiBpm_.store(rc505Bpm_, std::memory_order_release);
+    midiRunning_.store(playing, std::memory_order_release);
+    if (frames && rc505RuntimeRevision_ > rc505Applied_.load(std::memory_order_acquire))
+        rc505Applied_.store(rc505RuntimeRevision_, std::memory_order_release);
 
     // ACK is visible only after all track and recording commit snapshots.
     // Retain every fence until the complete group has been acknowledged.
@@ -6800,6 +7306,14 @@ bool NativeAudioCore::applyProjectImportAtCallback() noexcept {
 
     if (transaction->memory) {
         const auto& memory = *transaction->memory;
+        rc505Runtime_ = memory.rc505SettingsIncluded ? memory.rc505Settings : Rc505Settings{};
+        if (!memory.rc505SettingsIncluded && memory.loopSyncIncluded) {
+            for (std::size_t i = 0U; i < kNativeTrackCount; ++i) {
+                if (!memory.loopSync[i]) continue;
+                rc505Runtime_.tracks[i].loopSync = 1;
+                rc505Runtime_.tracks[i].loopMode = 1;
+            }
+        }
         if (memory.recordActionIncluded) {
             recordActionDubApplied_.store(memory.recordActionDub, std::memory_order_release);
             recordActionAppliedRevision_.fetch_add(1U, std::memory_order_acq_rel);
@@ -6856,6 +7370,7 @@ bool NativeAudioCore::applyProjectImportAtCallback() noexcept {
         }
         // Fully validated before publication; these fixed-storage operations
         // neither allocate nor destroy DSP objects at the callback boundary.
+        midiRhythmOverride_.store(-1, std::memory_order_release);
         (void)nativeRhythmEngine_.setConfig(memory.rhythm, callbackFrameCursor_);
         nativeTempoAppliedBpmBits_.store(originalTempoBits(memory.rhythm.bpm), std::memory_order_release);
         nativeTempoAppliedRevision_.store(nativeTempoRequestedRevision_, std::memory_order_release);
@@ -6863,10 +7378,13 @@ bool NativeAudioCore::applyProjectImportAtCallback() noexcept {
         applyOfficialSourceTransports();
     }
 
+    rc505Rate_ = 0U;
     // PCM and its archive metadata publish in this same callback generation.
     // The callback reads preallocated integer bits only; conversion and JSON
     // work remain on control threads.
     for (std::size_t index = 0U; index < kNativeTrackCount; ++index) {
+        recordingTempoCandidateValid_[index] = firstTakeEligible_[index] = false;
+        firstTakeEstimate_[index].store(0.0, std::memory_order_release);
         originalTempoBpmBits_[index].store(transaction->candidateOriginalTempoBits[index], std::memory_order_release);
     }
 
@@ -7024,11 +7542,14 @@ int NativeAudioCore::handleAudioCallback(
     (void)processHistoryPinAtCallback();
     const bool loopSnapshotPinned = processLoopSnapshotRequestAtCallback();
     if (!loopSnapshotPinned && historyPinnedTrackIndex_ == kNativeTrackCount) { applyNativeDubModeCommands(); applyNativeTrackPans(); }
-    if (!loopSnapshotPinned && historyPinnedTrackIndex_ == kNativeTrackCount) applyNativeRhythmCommands();
     if (!loopSnapshotPinned && historyPinnedTrackIndex_ == kNativeTrackCount) {
+        // Commands accepted after this boundary use the next block's settings.
+        const auto count = commandQueue_.size();
+        applyNativeRhythmCommands();
+        prepareRc505Callback();
         Command command{};
-        while (commandQueue_.pop(command)) {
-            applyTrackCommandAtCallback(command);
+        for (std::size_t n = 0U; n < count && commandQueue_.pop(command); ++n) {
+            dispatchRc505Command(command);
             if (command.type != CommandType::SetRecordAction && command.type != CommandType::SetMonitoring &&
                 command.trackIndex < kNativeTrackCount) {
                 ++poppedTrackCommands[command.trackIndex];
@@ -7111,11 +7632,14 @@ int NativeAudioCore::handleInputAudioCallback(
     (void)processHistoryPinAtCallback();
     const bool loopSnapshotPinned = processLoopSnapshotRequestAtCallback();
     if (!loopSnapshotPinned && historyPinnedTrackIndex_ == kNativeTrackCount) { applyNativeDubModeCommands(); applyNativeTrackPans(); }
-    if (!loopSnapshotPinned && historyPinnedTrackIndex_ == kNativeTrackCount) applyNativeRhythmCommands();
     if (!loopSnapshotPinned && historyPinnedTrackIndex_ == kNativeTrackCount) {
+        // Commands accepted after this boundary use the next block's settings.
+        const auto count = commandQueue_.size();
+        applyNativeRhythmCommands();
+        prepareRc505Callback();
         Command command{};
-        while (commandQueue_.pop(command)) {
-            applyTrackCommandAtCallback(command);
+        for (std::size_t n = 0U; n < count && commandQueue_.pop(command); ++n) {
+            dispatchRc505Command(command);
             if (command.type != CommandType::SetRecordAction && command.type != CommandType::SetMonitoring &&
                 command.trackIndex < kNativeTrackCount) {
                 ++poppedTrackCommands[command.trackIndex];

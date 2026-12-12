@@ -1,3 +1,4 @@
+import { rc505Setup } from './useRc505Setup';
 import { computed, reactive, readonly, shallowRef } from 'vue';
 import { usePanelFocus } from './usePanelFocus';
 import { createRc505DisplayState, reduceRc505DisplayState } from '../ui/rc505/Rc505DisplayStateMachine';
@@ -26,7 +27,7 @@ const devicePanelState = reactive<DevicePanelState>({
   editorPageCount: 1,
 });
 const pageActionStatus = reactive<PageActionStatus>({ trackId: null, pending: '', error: '' });
-const classicDisplayState = shallowRef(createRc505DisplayState());
+const classicDisplayState = shallowRef(createRc505DisplayState(rc505Setup.value.displayMode));
 
 const drawerPages = new Set<DevicePanelPage>(['menu', 'memory', 'input-fx', 'track-fx', 'rhythm', 'settings', 'track']);
 

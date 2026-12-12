@@ -754,6 +754,34 @@ void testQuantizeGridAndVolumeAreAppliedWithoutRealtimeAllocation() {
     assert(liveVolume.activeVoiceCount() == voicesBeforeVolumeChange);
 }
 
+void testTempoSlewPreservesPulseAndActiveVoices() {
+    NativeRhythmEngine rhythm;
+    assert(rhythm.prepare(48000U));
+    NativeRhythmConfig config;
+    config.enabled = true;
+    config.patternIndex = 210U;
+    assert(rhythm.setConfig(config, 0U));
+    std::array<float, 1000> samples{};
+    rhythm.processAdditive(samples.data(), 1000U, 1U, 0U);
+    const auto epoch = rhythm.phaseEpoch();
+    assert(!rhythm.setTempoPreservingPhase(39.0, 1000U));
+    assert(rhythm.setTempoPreservingPhase(60.0, 1000U));
+    assert(rhythm.config().bpm == 60.0);
+    assert(rhythm.activeVoiceCount() == 1U);
+    assert(rhythm.scheduledStepOrdinal() == 1U);
+    assert(rhythm.nextScheduledStepFrame() == 11000U);
+    assert(rhythm.phaseSnapshotAt(1000U).nextMeasureFrame == 191000U);
+    for (std::uint64_t frame = 1000U; frame < 47000U; frame += 1000U) {
+        rhythm.processAdditive(samples.data(), 1000U, 1U, frame);
+    }
+    assert(rhythm.activeVoiceCount() == 0U);
+    assert(rhythm.setTempoPreservingPhase(120.0, 47000U));
+    rhythm.processAdditive(samples.data(), 1U, 1U, 47000U);
+    assert(rhythm.activeVoiceCount() == 1U);
+    assert(rhythm.phaseSnapshotAt(47000U).nextMeasureFrame == 119000U);
+    assert(rhythm.phaseEpoch() == epoch);
+}
+
 void testGuide210CatalogIndexUsesCleanRoomKickSnareClicksAtQuarterNoteFrames() {
     NativeRhythmEngine metronome;
     NativeRhythmEngine ordinaryGuide;
@@ -820,5 +848,6 @@ int main() {
     testSwingUsesAbsoluteSampleFramesAndDelaysOffbeatOnsets();
     testQuantizeGridAndVolumeAreAppliedWithoutRealtimeAllocation();
     testGuide210CatalogIndexUsesCleanRoomKickSnareClicksAtQuarterNoteFrames();
+    testTempoSlewPreservesPulseAndActiveVoices();
     return 0;
 }

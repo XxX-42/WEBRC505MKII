@@ -1,5 +1,7 @@
 import { spawn, type ChildProcess } from 'node:child_process';
 import { expect, test } from '@playwright/test';
+import { expectPhaserApplied, holdPhaserWrite, slotStatus } from './nativeFxHelpers';
+import { findLcdField, openClassicFxEditor, selectLcdEnum, setLcdRange } from './uiHelpers';
 
 const simulationHost = process.env.NATIVE_BRIDGE_SIMULATION_EXECUTABLE;
 test.skip(!simulationHost, 'Set NATIVE_BRIDGE_SIMULATION_EXECUTABLE to the explicit no-audio Native simulation host.');
@@ -29,96 +31,49 @@ test('Native Input and shared Track banks expose schema-backed controls and pers
     expect(ready, 'Native simulation host did not start on 127.0.0.1:18755').toBe(true);
     page.on('pageerror', (error) => browserErrors.push(error.message));
     page.on('console', (message) => { if (message.type() === 'error') browserErrors.push(`console: ${message.text()}`); });
-    // The parameter banks live in the Tech FX panels; the default app shell is
-    // the Classic LCD faceplate, which intentionally does not mount these
-    // controls. Exercise the supported Tech shell explicitly.
-    await page.goto('/?audio=native&ui=tech');
+    await page.goto('/?audio=native&ui=classic');
     await expect(page.locator('.top-status-strip')).toContainText('NATIVE AUDIO READY', { timeout: 20_000 });
-
-    const inputPanel = page.locator('.top-panel .fx-section.input-fx');
-    const inputType = inputPanel.locator('.fx-slot-shell').nth(0).locator('select.fx-select');
-    await inputType.selectOption('PHASER');
-    const inputEditor = inputPanel.locator('[data-native-catalog-parameters]');
-    await expect(inputEditor).toBeVisible();
-
-    const trackPanel = page.locator('.top-panel .fx-section.track-fx');
-    const trackType = trackPanel.locator('.fx-slot-shell').nth(0).locator('select.fx-select');
-    await trackType.selectOption('PHASER');
-    const trackEditor = trackPanel.locator('[data-native-catalog-parameters]');
-    await expect(trackEditor).toBeVisible();
-
-    // Native keeps type changes pending until the explicit restart action;
-    // named controls must then apply to the now-acknowledged processors.
-    await page.locator('.app-menu summary').click();
-    await page.getByRole('button', { name: 'RESTART NATIVE / APPLY FX' }).click();
-    await expect(page.locator('.top-status-strip')).toContainText('NATIVE AUDIO READY', { timeout: 20_000 });
-    const readRuntime = (path: 'input' | 'track') => page.evaluate(async (target) => {
-      const { AudioEngine } = await import('/src/audio/AudioEngine.ts');
-      return AudioEngine.getInstance().getNativeCatalogFxSlotStatus(target, 0);
+    const stored = (path: 'input' | 'track') => page.evaluate(target => {
+      const state = JSON.parse(localStorage.getItem('webrc505_native_fx_catalog') ?? '{}');
+      return state[target + 'Slots']?.[0]?.namedParametersByType?.PHASER ?? null;
     }, path);
-    // The top-level engine-ready signal precedes per-slot processor ACKs.
-    // Wait for both configured banks before allowing named edits.
-    await expect.poll(async () => {
-      const input = await readRuntime('input');
-      const track = await readRuntime('track');
-      return Boolean(input?.acknowledged && input.acknowledgedEffectId === 'phaser' && !input.pendingApply &&
-        track?.acknowledged && track.acknowledgedEffectId === 'phaser' && !track.pendingApply);
-    }, { timeout: 20_000 }).toBe(true);
-    expect(host?.exitCode, `Native host exited after restart: ${hostStderr.join('')}`).toBeNull();
-    expect((await fetch('http://127.0.0.1:18755/health').then((response) => response.ok).catch(() => false)),
-      `Native health failed after restart; stderr=${hostStderr.join('')}`).toBe(true);
-    await inputEditor.locator('summary').click();
-    await page.waitForTimeout(500);
-    const healthBeforeFill = await fetch('http://127.0.0.1:18755/health').then((response) => response.ok).catch(() => false);
-    expect(healthBeforeFill, `Native host unavailable before fill; stderr=${hostStderr.join('')}`).toBe(true);
-    const inputRate = inputEditor.getByLabel('INPUT A · PHASER rate_hz');
-    await inputRate.fill('1.75');
-    // The Native host polls status continuously. A few poll cycles must not
-    // reset an unsubmitted draft or persist it before an exact parameter ACK.
-    await page.waitForTimeout(450);
-    expect(await inputRate.inputValue()).toBe('1.75');
-    expect(await page.evaluate(() => JSON.parse(localStorage.getItem('webrc505_native_fx_catalog') ?? '{}')
-      .inputSlots?.[0]?.namedParametersByType?.PHASER ?? null)).toBeNull();
-    await inputRate.fill('2.5');
-    expect(await inputRate.inputValue()).toBe('2.5');
-    await inputEditor.getByRole('button', { name: 'Apply named controls' }).click();
-    await expect.poll(async () => (await readRuntime('input'))?.requestedParameters.rate_hz, { timeout: 10_000 }).toBe(2.5);
-    await expect.poll(async () => {
-      const runtime = await readRuntime('input');
-      return Boolean(runtime?.acknowledged && runtime.acknowledgedEffectId === 'phaser' && runtime.acknowledgedParameters?.rate_hz === 2.5);
-    }, { timeout: 10_000 }).toBe(true);
-    await expect(inputPanel.getByRole('alert')).toHaveCount(0);
-    await expect(inputEditor.locator('.native-catalog-status')).toHaveText(/^NATIVE ACK/);
-    await expect.poll(async () => await page.evaluate(() => {
-      const saved = JSON.parse(localStorage.getItem('webrc505_native_fx_catalog') ?? '{}');
-      return saved.inputSlots?.[0]?.namedParametersByType?.PHASER ?? null;
-    }), { timeout: 10_000 }).toEqual({ rate_hz: 2.5 });
 
-    const inputRuntime = await readRuntime('input');
-    expect(inputRuntime).toMatchObject({ acknowledged: true, error: '', acknowledgedParameters: { rate_hz: 2.5 } });
-    const persistedInput = await page.evaluate(() => {
-      const saved = JSON.parse(localStorage.getItem('webrc505_native_fx_catalog') ?? '{}');
-      return saved.inputSlots?.[0]?.namedParametersByType?.PHASER;
-    });
-    expect(persistedInput).toEqual({ rate_hz: 2.5 });
+    for (const [path, rate] of [['input', 2.5], ['track', 3]] as const) {
+      await openClassicFxEditor(page, path);
+      await selectLcdEnum(page, 'type', 'PHASER');
+      await expectPhaserApplied(page, path);
+      const key = `native-${path}-0-rate_hz`;
+      const editor = await findLcdField(page, key);
+      await expect(editor).toBeVisible();
+      expect(await stored(path)).toBeNull();
 
-    await trackEditor.locator('summary').click();
-    await trackEditor.getByLabel('SHARED TRACK A · PHASER rate_hz').fill('3');
-    expect(await trackEditor.getByLabel('SHARED TRACK A · PHASER rate_hz').inputValue()).toBe('3');
-    await trackEditor.getByRole('button', { name: 'Apply named controls' }).click();
-    await expect.poll(async () => (await readRuntime('track'))?.requestedParameters.rate_hz, { timeout: 10_000 }).toBe(3);
-    await expect.poll(async () => {
-      const runtime = await readRuntime('track');
-      return Boolean(runtime?.acknowledged && runtime.acknowledgedEffectId === 'phaser' && runtime.acknowledgedParameters?.rate_hz === 3);
-    }, { timeout: 10_000 }).toBe(true);
-    await expect(trackEditor.locator('.native-catalog-status')).toHaveText(/^NATIVE ACK/);
-    await expect.poll(async () => await page.evaluate(() => {
-      const saved = JSON.parse(localStorage.getItem('webrc505_native_fx_catalog') ?? '{}');
-      return saved.trackSlots?.[0]?.namedParametersByType?.PHASER ?? null;
-    }), { timeout: 10_000 }).toEqual({ rate_hz: 3 });
-
-    const trackRuntime = await readRuntime('track');
-    expect(trackRuntime).toMatchObject({ acknowledged: true, error: '', acknowledgedParameters: { rate_hz: 3 } });
+      // Classic submits each dial edit immediately. Hold the first one across
+      // live status polls to prove it stays pending without entering storage.
+      const first = path === 'input' ? 1.75 : rate;
+      const pending = await holdPhaserWrite(page, path);
+      try {
+        await setLcdRange(page, key, first);
+        expect((await pending.request).postDataJSON()).toMatchObject({ parameters: { rate_hz: first } });
+        for (let i = 0; i < 2; i++) await page.waitForResponse('**/v1/status');
+        await expect.poll(() => slotStatus(page, path)).toMatchObject({
+          editInFlight: true, acknowledged: false, requestedParameters: { rate_hz: first },
+        });
+        expect(await stored(path)).toBeNull();
+      } finally {
+        pending.release();
+      }
+      await expect.poll(() => stored(path), { timeout: 10_000 }).toEqual({ rate_hz: first });
+      if (rate !== first) await setLcdRange(page, key, rate);
+      await expect.poll(() => slotStatus(page, path), { timeout: 10_000 }).toMatchObject({
+        acknowledged: true, acknowledgedEffectId: 'phaser', error: '', pendingApply: false,
+        requestedParameters: { rate_hz: rate }, acknowledgedParameters: { rate_hz: rate },
+      });
+      await expect.poll(() => stored(path), { timeout: 10_000 }).toEqual({ rate_hz: rate });
+      await expect(page.locator('.panel-feedback')).toContainText('ACKNOWLEDGED');
+      await expect(page.locator('.panel-feedback')).not.toContainText('FX BANK ERROR');
+      await page.locator('[data-panel-control="exit"]').click();
+    }
+    expect((await fetch('http://127.0.0.1:18755/health')).ok).toBe(true);
     const persistedBanks = await page.evaluate(() => {
       const saved = JSON.parse(localStorage.getItem('webrc505_native_fx_catalog') ?? '{}');
       return {

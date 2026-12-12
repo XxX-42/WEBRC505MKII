@@ -154,6 +154,58 @@ test('TAP keeps flashing after the framed tempo popup returns to the original pa
   await expect(tap).toHaveAttribute('data-led-color', 'green');
 });
 
+test('Empty REC immediately pulses TAP red, without re-triggering on finish or overdub', async ({ page }) => {
+  await page.clock.install();
+  await page.goto('/?audio=browser&ui=classic');
+  const rec = control(page, 'record-play').first();
+  const tap = control(page, 'tap-tempo');
+  await expect(rec).toBeVisible();
+  await page.clock.pauseAt(new Date(await page.evaluate(() => Date.now()) + 2500));
+  await page.clock.runFor(150);
+  await rec.evaluate(el => el.click());
+  await expect(tap).toHaveAttribute('data-led-color', 'red');
+  await page.clock.runFor(101);
+  await expect(tap).toHaveAttribute('data-led-color', 'off');
+  await rec.evaluate(el => el.click());
+  await expect(tap).toHaveAttribute('data-led-color', 'off');
+  await page.clock.runFor(407);
+  await expect(tap).toHaveAttribute('data-led-color', 'green');
+  await rec.evaluate(el => el.click());
+  await expect(tap).toHaveAttribute('data-led-color', 'green');
+});
+
+test('TRACK retains rotary settings across pages with sync initially bypassed', async ({ page }) => {
+  await page.goto('/?audio=browser&ui=classic&transport=wasm&dsp=wasm');
+  await startBrowserAudio(page);
+  await page.locator('[data-track-id="1"] [data-track-control="select"]').click();
+  const next = control(page, 'page-next');
+  const prev = control(page, 'page-prev');
+  await next.click(); await next.click();
+  const knob = (i: number) => control(page, 'screen-encoder-' + i);
+  const drag = async (i: number) => {
+    await expect(knob(i)).toHaveAttribute('aria-disabled', 'false');
+    const box = (await knob(i).boundingBox())!;
+    const x = box.x + box.width / 2, y = box.y + box.height / 2;
+    await page.mouse.move(x, y); await page.mouse.down();
+    await page.mouse.move(x, y - 40, { steps: 10 }); await page.mouse.up();
+  };
+  await drag(1); await drag(2); await drag(4);
+  await expect(knob(1)).toHaveAttribute('aria-valuenow', '1');
+  await expect(knob(3)).toHaveAttribute('aria-valuenow', '0');
+  await expect(knob(4)).toHaveAttribute('aria-valuenow', '2');
+  const bars = Number(await knob(2).getAttribute('aria-valuenow'));
+  expect(bars).toBeGreaterThan(1);
+  await drag(3);
+  await next.click();
+  await drag(2);
+  await expect(knob(1)).toHaveAttribute('aria-valuenow', '0');
+  await expect(knob(2)).toHaveAttribute('aria-valuenow', '1');
+  await prev.click();
+  for (const [index, value] of [1, bars, 100, 2].entries()) {
+    await expect(knob(index + 1)).toHaveAttribute('aria-valuenow', String(value));
+  }
+});
+
 test('Classic rhythm advances from off to beat-flashing standby, steady playback and off', async ({ page }) => {
   await page.goto('/?audio=browser&ui=classic');
   await startBrowserAudio(page);

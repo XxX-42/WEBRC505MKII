@@ -214,6 +214,14 @@ export function readProjectArchiveVersion(input: ArrayBuffer | ArrayBufferView):
   return manifest.version;
 }
 
+/** Bind a Memory to the exact five PCM digests and their tempo provenance.
+ * Never copy the full PCM payload here. The archive decoder validates it. */
+export async function projectArchiveManifestSha256(bytes: Uint8Array): Promise<string> {
+  readProjectArchiveVersion(bytes);
+  const length = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength).getUint32(MAGIC.byteLength, true);
+  return sha256Hex(bytes.subarray(HEADER_BYTES, HEADER_BYTES + length));
+}
+
 /** Encode a project as a bounded, versioned binary archive. */
 export async function encodeProjectArchive(project: ProjectArchiveInput, options: ProjectArchiveEncodeOptions = {}): Promise<Uint8Array> {
   const version = options.version ?? LEGACY_VERSION;

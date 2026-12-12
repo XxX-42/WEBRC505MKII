@@ -13,7 +13,10 @@ import { cppFxParameters, cppFxWorkletEffectId, loadCppFxWorklet, usesBrowserWas
 import { BrowserWasmRack, wasmProjectFrames, wasmSourceSettings } from './wasm/BrowserWasmRack';
 import { createBrowserWasmMixers, disposeBrowserWasmMixer } from './wasm/BrowserWasmMixer';
 import { BrowserPerformanceRecorder, unavailablePerformanceRecorderStatus } from './export/BrowserPerformanceRecorder';
-import { createBrowserRc505MemoryRuntime, type BrowserMemoryConfiguration } from './BrowserRc505Memory';
+import { browserMemoryMeasure, browserMemoryRc505Settings, createBrowserRc505MemoryRuntime, type BrowserMemoryConfiguration } from './BrowserRc505Memory';
+import { configureBrowserRc505, type BrowserRc505Clock } from './BrowserRc505Transport';
+import { defaultRc505Settings, packRc505Settings, unpackRc505Settings, type Rc505Settings } from './rc505Settings';
+import { BrowserRc505Midi } from './BrowserRc505Midi';
 import { rc505MemoryContentKey, type Rc505MemoryRuntime } from './Rc505Memory';
 import { Track, TrackState, TransportState } from '../core/types';
 import { Transport } from '../core/Transport';
@@ -158,6 +161,19 @@ const CLOSED_AUDIO_CONTEXT_ERROR = 'Browser AudioContext is permanently closed. 
 const MINIMUM_EXACT_CAPTURE_PREROLL_FRAMES = 8_192;
 const BROWSER_WASM_LOOP_CAPACITY_SECONDS = 300;
 
+// Wire order and domains in native-mvp/engine-cpp/include/rc505_panel_dsp.hpp.
+export const BROWSER_PANEL_DEFAULTS: readonly number[] = Object.freeze([
+    0, 0, 0, 250, 10, 0, 800, 10, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+]);
+const PANEL_MIN = [0, -20, -20, 20, 5, -20, 20, 5, -20, -20, 0, 0, 0, 0, 0, 0, 0];
+const PANEL_MAX = [1, 20, 20, 10000, 160, 20, 10000, 160, 20, 20, 800, 12500, 100, 100, 40, 40, 1];
+const PANEL_MODULE = '/worklets/browser-panel.js?v=1';
+interface PanelRoute {
+    node: AudioWorkletNode;
+    trim: GainNode | null;
+    release(restore: boolean): void;
+}
+
 export type BrowserStepSlicerControl = 'step_count' | 'rate_beats' | 'pan_depth_percent' | 'filter_hz';
 export interface BrowserMidiInputTarget {
     readonly path: 'input' | 'track';
@@ -215,14 +231,22 @@ export class BrowserAudioEngine implements IAudioEngine {
     // AUDIO I/O MANAGEMENT (CRITICAL SAFETY)
     // ========================================
 
-    private currentInputStream: MediaStreamAudioSourceNode | null = null;
+    private currentMediaSource: MediaStreamAudioSourceNode | null = null;
+    private inputGainValue = 1;
+    // Both raw capture and the Input FX branch originate after this trim.
+    private currentInputStream: GainNode | null = null;
+    private panelValues = [...BROWSER_PANEL_DEFAULTS];
+    private panelModuleReady = false;
+    private panelLoading: Promise<void> | null = null;
+    private panelInput: PanelRoute | null = null;
+    private panelMaster: PanelRoute | null = null;
     private currentMediaStream: MediaStream | null = null;
     private inputDeviceRequestGeneration = 0;
     private currentInputRequestGeneration = 0;
     private inputTrackEndedHandlers: Array<{ track: MediaStreamTrack; listener: EventListener }> = [];
     private monitorGainNode: GainNode | null = null;
     private inputCaptureNode: AudioWorkletNode | null = null;
-    private inputCaptureRawSource: MediaStreamAudioSourceNode | null = null;
+    private inputCaptureRawSource: GainNode | null = null;
     private inputCaptureBounceSources: Array<GainNode | null> = [null, null, null, null, null];
     private trackFxRouterNode: AudioWorkletNode | null = null;
     private trackFxRouterUnavailableReason = '';
@@ -316,7 +340,124 @@ export class BrowserAudioEngine implements IAudioEngine {
         }
         this.browserBounceSettings = normalizeBrowserBounceSettings(settings);
     }
-    private recordPlaySettings = { recAction: 'REC->PLAY' as const as 'REC->PLAY' | 'REC->DUB', quantize: 'MEASURE' as const as 'MEASURE' | 'OFF' };
+    private recordPlaySettings: BrowserMemoryConfiguration['recordPlay'] = { recAction: 'REC->PLAY', quantize: 'MEASURE' };
+    public readonly rc505Midi: BrowserRc505Midi;
+    private rc505Settings = defaultRc505Settings();
+    private rc505Pending: Promise<void> | null = null;
+    private rc505ClockQueued = false;
+    private publishingWasmProject = false;
+    private rc505ExternalClock = false;
+    private rc505ExternalOrigin = -1;
+
+    public getRc505Settings(): Rc505Settings | null {
+        return this.wasmRack ? { ...this.rc505Settings, tracks: this.rc505Settings.tracks.map(track => ({ ...track })) } : null;
+    }
+
+    public getRc505MaxRecordSeconds(): number | null {
+        return this.wasmRack ? BROWSER_WASM_LOOP_CAPACITY_SECONDS : null;
+    }
+
+    public hasPendingRc505Settings(): boolean {
+        return !!this.rc505Pending || this.tracks.some(track => {
+            const operation = track.wasmOperation;
+            return operation?.operationStatus === 'scheduled' || track.pendingStopMode || operation?.tempoPending;
+        });
+    }
+
+    public async setRc505Settings(settings: Rc505Settings): Promise<boolean> {
+        if (!this.wasmRack) return false;
+        const snapshot = unpackRc505Settings(packRc505Settings(settings));
+        if (!snapshot) return false;
+        await this.updateRc505Transport(snapshot);
+        return true;
+    }
+
+    private adoptRc505Settings(settings: Rc505Settings): void {
+        this.rc505Settings = settings;
+        this.tracks.forEach((controller, index) => {
+            const t = settings.tracks[index]!;
+            const track = controller.track;
+            track.startMode = t.startMode ? 'FADE' : 'IMMEDIATE';
+            track.stopMode = t.stopMode === 2 ? 'LOOP' : t.stopMode ? 'FADE' : 'IMMEDIATE';
+            const changed = (track.loopSyncSw === 'ON') !== Boolean(t.loopSync);
+            track.loopSyncSw = t.loopSync ? 'ON' : 'OFF';
+            track.tempoSyncSw = t.tempoSync ? 'ON' : 'OFF';
+            const measure = browserMemoryMeasure(t.measure);
+            if (track.measure.type !== measure.type || track.measure.value !== measure.value) track.measure = measure;
+            if (changed) controller.updateSettings();
+        });
+    }
+
+    public setRc505ExternalClock(active: boolean, originFrame?: number): void {
+        const origin = !active ? -1 : originFrame ?? this.rc505ExternalOrigin;
+        if (active === this.rc505ExternalClock && origin === this.rc505ExternalOrigin) return;
+        this.rc505ExternalClock = active;
+        this.rc505ExternalOrigin = origin;
+        this.refreshRc505Clock();
+    }
+
+    public getExternalTempo(): number | null {
+        return this.rc505ExternalClock ? Transport.getInstance().bpm : null;
+    }
+
+    public getRc505MidiClock(): { bpm: number; beat: number; frame: number; running: boolean } {
+        const clock = this.wasmRack?.getClock();
+        const frame = Math.round(this.context.currentTime * this.context.sampleRate);
+        const bpm = clock?.bpm ?? Transport.getInstance().bpm;
+        const beat = (clock?.beat ?? 0) + (frame - (clock?.frame ?? 0)) * bpm / (60 * this.context.sampleRate);
+        const running = this.rhythmEngine.isRunning || this.tracks.some(({ state, track }) =>
+            track.oneShot !== 'ON' && track.loopSyncSw === 'ON' &&
+            (state === TrackState.PLAYING || state === TrackState.RECORDING ||
+             state === TrackState.REC_FINISHING || state === TrackState.OVERDUBBING));
+        return { bpm, beat, frame, running };
+    }
+
+    private rc505Clock(): BrowserRc505Clock {
+        const transport = Transport.getInstance();
+        const phase = this.rhythmEngine.measurePhaseSnapshot;
+        const rhythm = this.rhythmEngine.isRunning && phase && this.isBrowserRhythmPhaseEpochCurrent(phase.epoch) ? phase : null;
+        return {
+            bpm: transport.bpm, beatsPerBar: rhythm ? rhythm.stepsPerBar / 4 : transport.quarterNotesPerMeasure,
+            rhythmOrigin: this.rc505ExternalOrigin >= 0 ? this.rc505ExternalOrigin : rhythm?.originFrame ?? -1,
+            externalClock: this.rc505ExternalClock,
+        };
+    }
+
+    // Serialize read-modify-write commands so MIDI tempo updates cannot restore
+    // the previous panel settings while a knob or REC edit awaits its receipt.
+    private updateRc505Transport(settings?: Rc505Settings, patch?: RecordPlaySettingsPatch): Promise<void> {
+        const rack = this.wasmRack;
+        const send = async () => {
+            if (!rack || this.wasmRack !== rack) throw new Error('The WASM rack changed.');
+            const recordPlay = { recAction: patch?.recAction ?? this.recordPlaySettings.recAction,
+                quantize: patch?.quantize ?? this.recordPlaySettings.quantize };
+            const applied = await configureBrowserRc505(rack, settings ?? this.rc505Settings, recordPlay, this.rc505Clock());
+            if (this.wasmRack !== rack) throw new Error('The WASM rack changed before settings were confirmed.');
+            if (settings) this.adoptRc505Settings(applied);
+            if (patch) this.recordPlaySettings = recordPlay;
+        };
+        const operation = this.rc505Pending ? this.rc505Pending.then(send, send) : send();
+        this.rc505Pending = operation;
+        const complete = () => {
+            if (this.rc505Pending !== operation) return;
+            this.rc505Pending = null;
+            if (this.rc505ClockQueued) this.refreshRc505Clock();
+        };
+        void operation.then(complete, complete);
+        return operation;
+    }
+
+    private refreshRc505Clock(): void {
+        if (!this.wasmRack || this.context.state === 'closed' || this.publishingWasmProject) return;
+        this.rc505ClockQueued = !!this.rc505Pending;
+        if (this.rc505ClockQueued) return;
+        const rack = this.wasmRack;
+        void this.updateRc505Transport().catch(error => {
+            if (this.wasmRack !== rack) return;
+            this.lastError = error instanceof Error ? error.message : String(error);
+            this.emitStatus();
+        });
+    }
     private midiClockSyncMode: BrowserMidiSyncMode = 'off';
     public getMidiClockSyncMode(): BrowserMidiSyncMode { return this.midiClockSyncMode; }
     public setMidiClockSyncMode(mode: BrowserMidiSyncMode): void { this.midiClockSyncMode = mode; }
@@ -345,9 +486,10 @@ export class BrowserAudioEngine implements IAudioEngine {
         const track = this.tracks.find((candidate) => candidate.track.id === trackId);
         return track ? track.track.loopSyncSw === 'ON' : null;
     }
-    public setRecordPlaySettings(patch: RecordPlaySettingsPatch): void {
+    public setRecordPlaySettings(patch: RecordPlaySettingsPatch): void | Promise<void> {
         assertRecordPlaySettings(patch);
         if (this.tracks.some(track => track.state === 'RECORDING' || track.state === 'REC_FINISHING' || track.state === 'REC_STANDBY')) throw new Error('Finish or cancel recording before changing record/play settings');
+        if (this.wasmRack) return this.updateRc505Transport(undefined, { ...patch });
         this.recordPlaySettings = { recAction: patch.recAction ?? this.recordPlaySettings.recAction, quantize: patch.quantize ?? this.recordPlaySettings.quantize };
     }
     // Lazily tap the actual buses. These analysers have no destination and are
@@ -417,20 +559,139 @@ export class BrowserAudioEngine implements IAudioEngine {
         if (!tracks?.length || tracks.some(t => t.readyState !== 'live' || t.muted))
             throw new Error('Selected audio input is unavailable.');
         for (const track of tracks) track.enabled = !muted;
+        // Also silence any pending EQ state downstream of the muted media track.
+        if (this.panelInput && this.currentInputStream) this.currentInputStream.gain.value = muted ? 0 : 1;
+    }
+
+    public getPanelValues(): readonly number[] | null {
+        return this.isAudioContextClosed() ? null : this.panelValues.slice();
+    }
+
+    public setPanelValue(index: number, value: number): void {
+        if (!Number.isInteger(index) || index < 0 || index >= PANEL_MIN.length ||
+            !Number.isInteger(value) || value < PANEL_MIN[index]! || value > PANEL_MAX[index]! ||
+            (index === 10 && value !== 0 && value < 20) || (index === 11 && value !== 0 && value < 630)) {
+            throw new RangeError('Invalid Browser panel parameter or value.');
+        }
+        if (this.isAudioContextClosed()) throw new Error(CLOSED_AUDIO_CONTEXT_ERROR);
+        if (this.panelValues[index] === value) return;
+        this.panelValues[index] = value;
+        const existing = index < 14 ? this.panelInput : this.panelMaster;
+        if (existing) existing.node.port.postMessage(this.panelValues);
+        else this.refreshPanelRoutes();
+    }
+
+    // Bypassed projects keep the original graph and pay no additional startup
+    // fetch. Coalesce edits while loading and install only on the current input.
+    private refreshPanelRoutes(): void {
+        const v = this.panelValues;
+        const input = !this.panelInput && this.currentMediaSource && this.currentInputStream && (v[0] || v[12] || v[13]);
+        const master = !this.panelMaster && (!this.wantsWasmTransport || this.wasmMixers) && v[16] && (v[14] || v[15]);
+        if ((!input && !master) || this.isAudioContextClosed()) return;
+        if (!this.panelModuleReady) {
+            this.panelLoading ??= this.loadAudioWorkletModule(PANEL_MODULE).then(() => {
+                this.panelModuleReady = true;
+                this.refreshPanelRoutes();
+            }).catch((error: unknown) => this.panelFailed(error)).finally(() => { this.panelLoading = null; });
+            return;
+        }
+        try {
+            if (input) this.panelInput = this.installPanel(false);
+            if (master) this.panelMaster = this.installPanel(true);
+            if (this.lastError.startsWith('Browser panel bypassed. ')) {
+                this.lastError = '';
+                this.emitStatus();
+            }
+        } catch (error) {
+            this.panelFailed(error);
+        }
+    }
+
+    private installPanel(master: boolean): PanelRoute {
+        // Keep capture, monitor, recorder and meter endpoints stable. In WASM
+        // mode transfer final volume downstream of the tail, retaining the C++ sum.
+        const output = master ? this.masterGainNode : this.currentInputStream!;
+        const sources: AudioNode[] = master
+            ? (this.wasmMixers ? [this.wasmMixers.master] : [this.mainGainNode, this.monitorGainNode!])
+            : [this.currentMediaSource!];
+        const trim = master ? null : this.context.createGain();
+        const wasmGain = master ? this.wasmMixers?.outputGain : null;
+        const node = new AudioWorkletNode(this.context, 'rc505-browser-panel-v1', {
+            ...(master ? { outputChannelCount: [2], channelCount: 2, channelCountMode: 'explicit' } : {}),
+            processorOptions: { master, values: this.panelValues },
+        });
+        node.onprocessorerror = () => this.panelFailed(new Error('Browser panel processor failed.'));
+        const release = (restore: boolean) => {
+            node.onprocessorerror = null;
+            node.port.postMessage(null);
+            node.port.close?.();
+            node.disconnect();
+            trim?.disconnect();
+            if (!restore) return;
+            if (trim) output.gain.value = trim.gain.value;
+            if (wasmGain) {
+                wasmGain.value = output.gain.value;
+                output.gain.cancelScheduledValues(this.context.currentTime);
+                output.gain.value = 1;
+            }
+            for (const source of sources) {
+                disconnectAudioNodeIfConnected(source, trim ?? node);
+                source.connect(output);
+            }
+        };
+        try {
+            if (trim) {
+                trim.gain.value = output.gain.value;
+                trim.connect(node);
+                output.gain.cancelScheduledValues(this.context.currentTime);
+                output.gain.value = this.currentMediaStream?.getAudioTracks()[0]?.enabled === false ? 0 : 1;
+            } else if (wasmGain) {
+                output.gain.value = wasmGain.value;
+                wasmGain.cancelScheduledValues(this.context.currentTime);
+                wasmGain.value = 1;
+            }
+            for (const source of sources) {
+                source.connect(trim ?? node);
+                source.disconnect(output);
+            }
+            node.connect(output);
+            return { node, trim, release };
+        } catch (error) {
+            release(true);
+            throw error;
+        }
+    }
+
+    private panelFailed(error: unknown): void {
+        this.panelInput?.release(true);
+        this.panelMaster?.release(true);
+        this.panelInput = this.panelMaster = null;
+        this.panelValues = [...BROWSER_PANEL_DEFAULTS];
+        this.lastError = 'Browser panel bypassed. ' + (error instanceof Error ? error.message : String(error));
+        this.emitStatus();
     }
 
     public getMixerState(): MixerState {
-        return mixerState([Math.round(this.mainMixGain.value * 100), Math.round(this.masterOutputGain.value * 100), ...this.tracks.map(track => track.track.playLevel)]);
+        return mixerState([Math.round(this.mainMixGain.value * 100), Math.round(this.masterOutputGain.value * 100), ...this.tracks.map(track => track.track.playLevel)],
+            Math.round(this.sharedTrackFxJoinNode?.gain?.value * 100),
+            this.currentInputStream ? Math.round((this.panelInput?.trim ?? this.currentInputStream).gain.value * 100) : undefined);
     }
     public setMixerLevel(channel: MixerChannel, percent: number): void {
         assertMixerLevel(percent);
+        if (channel === 'LOOP' || channel === 'INPUT') {
+            const bus = channel === 'LOOP' ? this.sharedTrackFxJoinNode : this.panelInput?.trim ?? this.currentInputStream;
+            if (!bus) throw new Error('The selected mixer bus is unavailable.');
+            bus.gain.setValueAtTime(percent / 100, this.context.currentTime);
+            if (channel === 'INPUT') this.inputGainValue = percent / 100;
+            return;
+        }
         const index = mixerChannelIndex(channel);
         if (index < 2) (index === 0 ? this.mainMixGain : this.masterOutputGain).setValueAtTime(percent / 100, this.context.currentTime);
         else { const track = this.tracks[index - 2]!; track.track.playLevel = percent; track.updateSettings(); }
     }
     public mainGainNode: GainNode;
     public masterGainNode: GainNode;
-    public get masterOutputGain(): AudioParam { return this.wasmMixers?.outputGain ?? this.masterGainNode.gain; }
+    public get masterOutputGain(): AudioParam { return this.panelMaster ? this.masterGainNode.gain : this.wasmMixers?.outputGain ?? this.masterGainNode.gain; }
     private get mainMixGain(): AudioParam { return this.wasmMixers?.mainGain ?? this.mainGainNode.gain; }
     private get monitorMixGain(): AudioParam { return this.wasmMixers?.monitorGain ?? this.monitorGainNode!.gain; }
     private performanceRecorder: BrowserPerformanceRecorder | null = null;
@@ -514,6 +775,7 @@ export class BrowserAudioEngine implements IAudioEngine {
     private trackLoopTransportOverrides = new Map<number, NativeLoopTransportConfig>();
     private handleTransportBpmChange(): void {
         const transport = Transport.getInstance();
+        this.refreshRc505Clock();
         this.syncFxClock(transport.bpm, transport.quarterNotesPerMeasure);
         for (const track of this.tracks ?? []) track.refreshLoopTransportTempo();
     }
@@ -598,6 +860,8 @@ export class BrowserAudioEngine implements IAudioEngine {
         this.rhythmEngine = new RhythmEngine(this.context, () => this.emitStatus(), this.rhythmPhaseEpochBuffer,
             trackTransport, this.wantsWasmTransport);
         this.rhythmEngine.connect(this.mainGainNode);
+        this.rhythmEngine.onMeasurePhaseChange(() => this.refreshRc505Clock());
+        this.rc505Midi = new BrowserRc505Midi(this);
 
         // Initialize 5 tracks
         for (let i = 0; i < 5; i++) {
@@ -734,6 +998,8 @@ export class BrowserAudioEngine implements IAudioEngine {
         this.restoreDisconnectedMidiTarget(snapshot.midi.target);
         this.trackMixNode.gain.setValueAtTime(snapshot.trackMixGainValue, this.context.currentTime);
         this.dryTrackMixGainNode.gain.setValueAtTime(snapshot.trackMixGainValue, this.context.currentTime);
+        this.sharedTrackFxJoinNode?.gain?.setValueAtTime(snapshot.loopGainValue ?? 1, this.context.currentTime);
+        this.inputGainValue = snapshot.inputGainValue ?? 1;
         this.mainMixGain.value = snapshot.mainGainValue;
         this.mainMixGain.setValueAtTime(snapshot.mainGainValue, this.context.currentTime);
         // AudioParam.value can continue reporting the intrinsic default while
@@ -772,6 +1038,14 @@ export class BrowserAudioEngine implements IAudioEngine {
                 })),
             });
         try {
+            const settings = source.rc505Settings === undefined
+                ? browserMemoryRc505Settings({ ...this.captureMemoryConfiguration(), tracks: [...snapshot.tracks] })
+                : unpackRc505Settings(source.rc505Settings);
+            if (!settings) throw new Error('The recovery snapshot has invalid RC-505 settings.');
+            const [numerator, denominator] = snapshot.transport.timeSignature;
+            const applied = await configureBrowserRc505(rack, settings, source.recordPlay,
+                { bpm: snapshot.transport.bpm, beatsPerBar: numerator * 4 / denominator },
+                snapshot.tracks.map(track => track.originalRecordingBpm ?? 0));
             let expectedHistoryBytes = 0;
             const confirmed = source.tracks.map(({ state: saved }, index) => {
                 const actual = rack.getTrack(index);
@@ -781,7 +1055,7 @@ export class BrowserAudioEngine implements IAudioEngine {
                     actual.canUndo !== saved.canUndo || actual.canRedo !== saved.canRedo ||
                     actual.hasMark !== saved.hasMark || actual.markGeneration !== saved.markGeneration ||
                     actual.committedOverdub !== saved.committedOverdub || actual.pitch.mode !== saved.pitch.mode ||
-                    actual.sourceMode !== saved.sourceMode ||
+                    actual.sourceMode !== saved.sourceMode || actual.originalBpm !== (snapshot.tracks[index]!.originalRecordingBpm ?? 0) ||
                     actual.pitch.mode !== 0 && actual.pitch.semitones !== saved.pitch.semitones) {
                     throw new Error(`The C++ recovery rack did not confirm track ${index + 1}.`);
                 }
@@ -793,14 +1067,17 @@ export class BrowserAudioEngine implements IAudioEngine {
                 throw new Error('The C++ recovery rack did not confirm the stopped project and its history budget.');
             }
             this.inputFxChain.output.connect(rack.node, 0, 1);
+            this.rhythmEngine.outputNode.connect(rack.node, 0, 2);
             this.tracks.forEach((track, index) => {
                 rack.node.connect(track.playbackSourceOutput, index, 0);
                 track.adoptRecoveredWasmTrack(rack, confirmed[index]!, snapshot.tracks[index]!);
             });
             this.wasmRack = rack;
+            this.adoptRc505Settings(applied);
             this.observeWasmRack(rack);
         } catch (error) {
             disconnectAudioNodeIfConnected(this.inputFxChain.output, rack.node);
+            disconnectAudioNodeIfConnected(this.rhythmEngine.outputNode, rack.node);
             rack.dispose();
             throw error;
         }
@@ -903,6 +1180,7 @@ export class BrowserAudioEngine implements IAudioEngine {
     public retireAfterRecoveryAdoption(): void {
         this.assertRetirableAfterRecoveryAdoption();
         this.detachTransportBpmChangeSubscription();
+        this.rc505Midi.dispose();
         this.context.removeEventListener?.('statechange', this.handleAudioContextStateChange);
         this.midiInput.disconnect();
         for (const track of this.tracks) track.dispose();
@@ -974,6 +1252,8 @@ export class BrowserAudioEngine implements IAudioEngine {
                 || snapshot.outputGainValue !== current.outputGainValue
                 || snapshot.mainGainValue !== current.mainGainValue
                 || snapshot.trackMixGainValue !== current.trackMixGainValue
+                || (snapshot.inputGainValue ?? 1) !== (current.inputGainValue ?? 1)
+                || (snapshot.loopGainValue ?? 1) !== (current.loopGainValue ?? 1)
                 || JSON.stringify(snapshot.recoveryPolicy) !== JSON.stringify(current.recoveryPolicy)
                 || snapshot.pcmHistoryBudget.retainedBytes !== current.pcmHistoryBudget.retainedBytes
                 || snapshot.pcmHistoryBudget.limitBytes !== current.pcmHistoryBudget.limitBytes
@@ -1020,6 +1300,11 @@ export class BrowserAudioEngine implements IAudioEngine {
         }
         if (this.context.state !== 'suspended' || this.context.sampleRate !== snapshot.source.sampleRate) {
             throw new Error('Recovery engine must use the saved sample rate in a suspended AudioContext.');
+        }
+        const savedControls = snapshot.wasm?.rc505Settings;
+        if (savedControls && (!this.wasmRack ||
+            !packRc505Settings(this.rc505Settings).every((value, index) => value === savedControls[index]))) {
+            throw new Error('Recovery engine playback settings differ from the closed project.');
         }
         if (this.tracks.length !== 5 || this.tracks.some((track, index) => {
             const saved = snapshot.tracks[index];
@@ -1087,6 +1372,8 @@ export class BrowserAudioEngine implements IAudioEngine {
         this.mainMixGain.setValueAtTime(snapshot.mainGainValue, this.context.currentTime);
         this.trackMixNode.gain.setValueAtTime(snapshot.trackMixGainValue, this.context.currentTime);
         this.dryTrackMixGainNode.gain.setValueAtTime(snapshot.trackMixGainValue, this.context.currentTime);
+        this.sharedTrackFxJoinNode?.gain?.setValueAtTime(snapshot.loopGainValue ?? 1, this.context.currentTime);
+        this.inputGainValue = snapshot.inputGainValue ?? 1;
         this.selectedInputDeviceId = snapshot.source.inputDevicePreference;
         this.selectedOutputDeviceId = snapshot.source.outputDevicePreference;
         this.preparedRecoverySnapshot = snapshot;
@@ -1119,19 +1406,31 @@ export class BrowserAudioEngine implements IAudioEngine {
             && this.context.state !== 'closed';
     }
 
-    public async init() {
+    public async init(prepareInitialLoops?: () => readonly AudioBuffer[]) {
         if (this.isAudioContextClosed()) {
             this.handleClosedAudioContext();
             throw new Error(CLOSED_AUDIO_CONTEXT_ERROR);
         }
         if (this.initialized) {
+            if (prepareInitialLoops) throw new Error('Initial loops require a new Browser runtime.');
             await this.resumeFromUserActivation();
             return;
         }
 
         try {
             await this.resumeFromUserActivation();
-            await this.initializeOutputRuntime();
+            // Resume within the trusted gesture before generating any preview PCM.
+            const loops = prepareInitialLoops?.();
+            if (loops && (this.wasmRack || loops.length !== this.tracks.length ||
+                loops.some(loop => !loop.length || loop.sampleRate !== this.context.sampleRate ||
+                    (loop.numberOfChannels !== 1 && loop.numberOfChannels !== 2)))) {
+                throw new Error('Initial loops require five buffers matching the new Browser runtime.');
+            }
+            await this.initializeOutputRuntime(loops);
+            if (loops && !this.wantsWasmTransport) {
+                const loaded = TrackAudio.restoreProjectBuffersAtomically(this.tracks, loops, undefined, 'memory-boundary');
+                if (!loaded.ok) throw new Error(loaded.reason);
+            }
 
             if (this.selectedInputDeviceId) {
                 try {
@@ -1206,18 +1505,35 @@ export class BrowserAudioEngine implements IAudioEngine {
         }
     }
 
-    private async initializeOutputRuntime(): Promise<void> {
+    private async initializeOutputRuntime(initialLoops?: readonly AudioBuffer[]): Promise<void> {
         if (this.wantsWasmTransport && !this.wasmMixers) await this.installWasmMixers();
+        this.refreshPanelRoutes();
         if (this.wantsWasmTransport && !this.wasmRack) {
-            const rack = await BrowserWasmRack.create(this.context, BROWSER_WASM_LOOP_CAPACITY_SECONDS, true, false, this.rhythmPhaseEpochBuffer);
+            // A fixed preview needs only its own phrase duration. The staging
+            // processor holds frame zero until every PCM slice is committed.
+            const capacity = initialLoops ? Math.ceil(Math.max(...initialLoops.map(loop => loop.length)) /
+                this.context.sampleRate) : BROWSER_WASM_LOOP_CAPACITY_SECONDS;
+            const rack = await BrowserWasmRack.create(this.context, capacity, true, !!initialLoops, this.rhythmPhaseEpochBuffer);
             try {
+                if (initialLoops) {
+                    const loaded = await rack.importProjectPcm(this.context, initialLoops, () => {
+                        if (this.isAudioContextClosed()) throw new Error(CLOSED_AUDIO_CONTEXT_ERROR);
+                    });
+                    if (initialLoops.some((loop, i) => loaded[i]?.frames !== loop.length || loaded[i]?.state !== 2)) {
+                        throw new Error('The C++ loop rack did not confirm all initial phrases.');
+                    }
+                }
+                const applied = await configureBrowserRc505(rack, this.rc505Settings, this.recordPlaySettings, this.rc505Clock());
                 this.inputFxChain.output.connect(rack.node, 0, 1);
+                this.rhythmEngine.outputNode.connect(rack.node, 0, 2);
                 this.currentInputStream?.connect(rack.node, 0, 0);
                 for (const track of this.tracks) track.attachWasmTransport(rack);
                 this.wasmRack = rack;
+                this.adoptRc505Settings(applied);
                 this.observeWasmRack(rack);
             } catch (error) {
                 disconnectAudioNodeIfConnected(this.inputFxChain.output, rack.node);
+                disconnectAudioNodeIfConnected(this.rhythmEngine.outputNode, rack.node);
                 if (this.currentInputStream) disconnectAudioNodeIfConnected(this.currentInputStream, rack.node);
                 rack.dispose();
                 throw error;
@@ -1763,8 +2079,17 @@ export class BrowserAudioEngine implements IAudioEngine {
         return (this.perTrackFxChains ?? []).map((bank, index) => bank.getStatus(index + 1));
     }
 
-    public getSharedFxSnapshot(location: 'input' | 'track'): readonly BrowserRecoveryFxSlot[] {
-        return this.getSharedFxRecoverySnapshot(location);
+    public getSharedFxSnapshot(location: 'input' | 'track'): readonly (BrowserRecoveryFxSlot & {
+        readonly applied?: ReturnType<BrowserWorkletFX['getAppliedParameterSnapshot']>;
+        readonly requestedRevision?: number;
+    })[] {
+        // Render receipts belong to the current worklet only, never to a saved patch.
+        const instances = location === 'input' ? this.inputFxInstances : this.trackFxInstances;
+        return Object.freeze(this.getSharedFxRecoverySnapshot(location).map((slot, index) => {
+            const fx = instances[index];
+            if (!(fx instanceof BrowserWorkletFX) || fx.sourceAwareLoopTransport) return slot;
+            return Object.freeze({ ...slot, applied: fx.getAppliedParameterSnapshot(), requestedRevision: fx.requestedRevision });
+        }));
     }
 
     private getSharedFxRecoverySnapshot(location: 'input' | 'track'): readonly BrowserRecoveryFxSlot[] {
@@ -1818,7 +2143,10 @@ export class BrowserAudioEngine implements IAudioEngine {
         const outputGainValue = this.masterOutputGain.value;
         const mainGainValue = this.mainMixGain.value;
         const trackMixGainValue = this.trackMixNode.gain.value;
+        const inputGainValue = this.inputGainValue ?? 1;
+        const loopGainValue = this.sharedTrackFxJoinNode?.gain?.value ?? 1;
         if (!Number.isFinite(this.context.sampleRate) || this.context.sampleRate <= 0
+            || !Number.isFinite(inputGainValue) || !Number.isFinite(loopGainValue)
             || !Number.isFinite(outputGainValue) || !Number.isFinite(mainGainValue) || !Number.isFinite(trackMixGainValue)) {
             throw new Error('Browser recovery snapshot was not captured because the audio graph contains invalid rate or gain values.');
         }
@@ -1868,6 +2196,7 @@ export class BrowserAudioEngine implements IAudioEngine {
             tracks,
             ...(wasmTracks && trackFxApply ? { wasm: Object.freeze({
                 tracks: wasmTracks,
+                rc505Settings: packRc505Settings(this.rc505Settings),
                 allocatedLoopBytes: this.context.sampleRate * BROWSER_WASM_LOOP_CAPACITY_SECONDS * 5 * 8,
                 trackFxApply: Object.freeze(trackFxApply.map(gate => gate.applied)),
                 recordPlay: Object.freeze({ ...this.recordPlaySettings }),
@@ -1894,6 +2223,8 @@ export class BrowserAudioEngine implements IAudioEngine {
             outputGainValue,
             mainGainValue,
             trackMixGainValue,
+            loopGainValue,
+            inputGainValue,
             recoveryPolicy: Object.freeze({
                 playback: 'start-stopped',
                 monitoring: 'start-muted',
@@ -2554,16 +2885,15 @@ export class BrowserAudioEngine implements IAudioEngine {
         return slot === 'A' ? 0 : slot === 'B' ? 1 : slot === 'C' ? 2 : 3;
     }
 
-    /** Wire one serial input insert without touching the source or the raw capture tap. */
-    private rebuildInputChain() {
-        const { input, output } = this.inputFxChain;
+    /** Rebuild only the internal edges. Each slot may previously have fed
+     * the tail or a different successor. Leaving either route in place would
+     * sum parallel copies of the phrase when later slots are populated. */
+    private wireSharedFxChain({ input, output }: FXChain, slots: readonly (FXBase | null)[]) {
         input.disconnect();
-        // Each slot can previously have fed the tail or a different successor.
-        // Keep only its new edge so a single phrase cannot reach the tail twice.
-        for (const fx of this.inputFxInstances) fx?.output.disconnect();
+        for (const fx of slots) fx?.output.disconnect();
 
         let current: AudioNode = input;
-        for (const fx of this.inputFxInstances) {
+        for (const fx of slots) {
             if (!fx) continue;
             current.connect(fx.input);
             current = fx.output;
@@ -2571,27 +2901,12 @@ export class BrowserAudioEngine implements IAudioEngine {
         current.connect(output);
     }
 
-    /**
-     * Rebuild the Output FX Chain: the shared postmix from all loops enters
-     * Track FX A–D before the master output. These slots do not target a
-     * particular loop track independently.
-     */
+    private rebuildInputChain() {
+        this.wireSharedFxChain(this.inputFxChain, this.inputFxInstances);
+    }
+
     private rebuildOutputChain() {
-        const head = this.outputFxChain.input;
-        const tail = this.outputFxChain.output;
-
-        head.disconnect();
-
-        let currentNode: AudioNode = head;
-
-        this.trackFxInstances.forEach((fx) => {
-            if (fx) {
-                currentNode.connect(fx.input);
-                currentNode = fx.output;
-            }
-        });
-
-        currentNode.connect(tail);
+        this.wireSharedFxChain(this.outputFxChain, this.trackFxInstances);
     }
 
     /**
@@ -2935,6 +3250,7 @@ export class BrowserAudioEngine implements IAudioEngine {
     public captureMemoryConfiguration(): BrowserMemoryConfiguration {
         return {
             version: 1,
+            ...(this.wasmRack ? { rc505Settings: packRc505Settings(this.rc505Settings) } : {}),
             tracks: this.tracks.map((track) => {
                 const { settings, pitch, isReverse, sourceTransport } = track.getRecoverySnapshot();
                 return { settings, pitch, isReverse, sourceTransport };
@@ -3122,9 +3438,12 @@ export class BrowserAudioEngine implements IAudioEngine {
         if (!Number.isFinite(saved.rhythm.volumePercent) || saved.rhythm.volumePercent < 0 || saved.rhythm.volumePercent > 100
             || saved.rhythm.wasRunning !== false) throw new Error('Memory Rhythm must have a valid volume and stopped capture state.');
         const settings = this.tracks.map((track, index) => track.prepareMemorySettings(saved.tracks[index]!));
+        if (saved.rc505Settings !== undefined && !this.wantsWasmTransport) {
+            throw new Error('This Memory needs the Browser WASM track scheduler.');
+        }
         const token = this.captureProjectRestoreToken();
         const pcm = this.wantsWasmTransport
-            ? await this.prepareWasmProjectArchive(project, archiveBytes, token, saved.trackFxApply, assertCurrent, saved.tracks)
+            ? await this.prepareWasmProjectArchive(project, archiveBytes, token, saved.trackFxApply, assertCurrent, saved)
             : this.prepareProjectArchive(project, archiveBytes, token, 'memory-boundary');
         // A prototype host reuses adapter factories, but owns every mutable bank and anchor.
         // It never creates another engine/context or subscribes to transport/device input.
@@ -3136,7 +3455,7 @@ export class BrowserAudioEngine implements IAudioEngine {
         stage.inputFxActive = [false, false, false, false]; stage.trackFxActive = [false, false, false, false];
         stage.inputFxAmounts = [null, null, null, null]; stage.trackFxAmounts = [null, null, null, null];
         stage.inputFxChain = new FXChain(this.context); stage.outputFxChain = new FXChain(this.context);
-        stage.currentInputStream = null; stage.inputCaptureNode = null;
+        stage.currentMediaSource = null; stage.currentInputStream = null; stage.inputCaptureNode = null;
         stage.statusListeners = new Set(); stage.officialFxParameterOverrides = new WeakMap();
         stage.emitStatus = () => { if (committed) { this.lastError = stage.lastError; this.emitStatus(); } };
         stage.trackLoopTransportOverrides = new Map();
@@ -3152,7 +3471,7 @@ export class BrowserAudioEngine implements IAudioEngine {
         const preparedOutputParameters = { ...saved.fx.outputDsp.parameters } as BrowserFxParameters;
         const preparedOverrides = new Map(saved.fx.sourceOverrides.map(({ trackId, config }) => [trackId, { ...config }]));
         let disposed = false;
-        let preparedSource: MediaStreamAudioSourceNode | null = null;
+        let preparedSource: GainNode | null = null;
         const disposeStage = () => {
             try { preparedSource?.disconnect(stage.inputFxChain.input); } catch { /* unpublished source edge */ }
             for (const bank of stage.perTrackFxChains) bank.dispose();
@@ -3545,11 +3864,15 @@ export class BrowserAudioEngine implements IAudioEngine {
 
     private async prepareWasmProjectArchive(project: ProjectArchive, archiveBytes: number,
         token: BrowserProjectRestoreToken, gates: readonly boolean[], assertCurrent: () => void,
-        memoryTracks?: BrowserMemoryConfiguration['tracks']): Promise<{
+        memory?: BrowserMemoryConfiguration): Promise<{
         commit(): void; dispose(): void;
     }> {
         const live = this.wasmRack;
         if (!live || this.context.state !== 'running') throw new Error('Start Browser WASM audio before loading a project.');
+        const memoryTracks = memory?.tracks;
+        const previousSettings = this.rc505Settings;
+        const preparedSettings = memory ? browserMemoryRc505Settings(memory) : previousSettings;
+        const previousRecordPlay = this.recordPlaySettings;
         if (token.transport.state !== TransportState.STOPPED || this.rhythmEngine.isRunning) {
             throw new Error('Stop all loop tracks and rhythm before loading a WASM project.');
         }
@@ -3564,6 +3887,8 @@ export class BrowserAudioEngine implements IAudioEngine {
         if (stateBefore.some(track => track.state !== 0 && track.state !== 2)) throw new Error('Stop all loop tracks before loading a WASM project.');
         const assertUnchanged = () => {
             if (this.wasmRack !== live || !live.isSettled || this.context.state === 'closed'
+                || this.rc505Settings !== previousSettings || (!memory && previousRecordPlay !== this.recordPlaySettings)
+                || this.hasPendingRc505Settings()
                 || transport.projectMutationRevision !== clockRevision || !this.matchesProjectRestoreToken(token)
                 || this.tracks.some(track => track.state !== TrackState.EMPTY && track.state !== TrackState.STOPPED)) {
                 throw new Error('Browser tracks or transport changed while preparing the WASM project.');
@@ -3578,9 +3903,10 @@ export class BrowserAudioEngine implements IAudioEngine {
             await Promise.all(gates.map((enabled, track) => candidate.command({ type: 'stageInputFx', track, enabled })));
             await Promise.all(this.tracks.map(async (controller, track) => {
                 const saved = memoryTracks?.[track];
-                if (saved) await candidate.command({
-                    type: 'trackConfig', track, oneShot: saved.settings.oneShot === 'ON', reverse: saved.isReverse,
-                    dubMode: ['OVERDUB', 'REPLACE1', 'REPLACE2'].indexOf(saved.settings.dubMode),
+                const config = saved?.settings ?? controller.track;
+                await candidate.command({
+                    type: 'trackConfig', track, oneShot: config.oneShot === 'ON', reverse: saved?.isReverse ?? controller.isReverse,
+                    dubMode: ['OVERDUB', 'REPLACE1', 'REPLACE2'].indexOf(config.dubMode),
                 });
                 const source = wasmSourceSettings((saved ?? controller.getRecoverySnapshot()).sourceTransport, project.bpm);
                 if (source.mode !== 0) await candidate.command({ type: 'sourceConfig', track, ...source });
@@ -3606,6 +3932,10 @@ export class BrowserAudioEngine implements IAudioEngine {
             }));
             fence();
             const tracks = await candidate.importProjectPcm(this.context, project.tracks, fence);
+            const applied = await configureBrowserRc505(candidate, preparedSettings, memory?.recordPlay ?? this.recordPlaySettings,
+                { ...this.rc505Clock(), bpm: project.bpm,
+                    beatsPerBar: project.transport.timeSignatureNumerator * 4 / project.transport.timeSignatureDenominator },
+                project.tracks.map(track => track?.originalTempoBpm ?? 0));
             const finalLive = await live.inspectProject();
             if (finalLive.some((track, index) => track.revision !== stateBefore[index]?.revision)) {
                 throw new Error('The active WASM transport changed while preparing the project.');
@@ -3619,9 +3949,11 @@ export class BrowserAudioEngine implements IAudioEngine {
                     const processed = this.inputFxChain.output;
                     const saved = project.transport;
                     const previous = token.transport;
+                    this.publishingWasmProject = true;
                     try {
                         input?.connect(candidate.node, 0, 0);
                         processed.connect(candidate.node, 0, 1);
+                        this.rhythmEngine.outputNode.connect(candidate.node, 0, 2);
                         this.tracks.forEach((track, index) => candidate.node.connect(track.playbackSourceOutput, index, 0));
                         transport.clearMasterPhaseOrigin();
                         transport.timeSignature = [saved.timeSignatureNumerator, saved.timeSignatureDenominator];
@@ -3637,17 +3969,22 @@ export class BrowserAudioEngine implements IAudioEngine {
                         transport.bpm = previous.bpm;
                         if (input) disconnectAudioNodeIfConnected(input, candidate.node);
                         disconnectAudioNodeIfConnected(processed, candidate.node);
+                        disconnectAudioNodeIfConnected(this.rhythmEngine.outputNode, candidate.node);
                         throw error;
+                    } finally {
+                        this.publishingWasmProject = false;
                     }
                     // The replacement is stopped. Switch the owners without
                     // scheduling any transport against one rack while rendering another.
                     this.wasmRack = candidate;
                     this.tracks.forEach((track, index) => track.adoptImportedWasmTrack(candidate, tracks[index]!,
                         project.tracks[index]?.originalTempoBpm ?? null));
+                    this.adoptRc505Settings(applied);
                     this.observeWasmRack(candidate);
                     committed = true;
                     if (input) disconnectAudioNodeIfConnected(input, live.node);
                     disconnectAudioNodeIfConnected(processed, live.node);
+                    disconnectAudioNodeIfConnected(this.rhythmEngine.outputNode, live.node);
                     live.dispose();
                 },
                 dispose: () => {
@@ -3805,7 +4142,8 @@ export class BrowserAudioEngine implements IAudioEngine {
         if (!this.currentInputStream || !this.hasLiveInputStream()) {
             throw new Error('No live audio input device is connected.');
         }
-        return this.currentInputStream;
+        if (!this.currentMediaSource) throw new Error('Input source is unavailable.');
+        return this.currentMediaSource;
     }
 
     public async getProcessedInputNode(): Promise<AudioNode> {
@@ -4010,10 +4348,8 @@ export class BrowserAudioEngine implements IAudioEngine {
         return { ok: false, unsupported: true, reason: state.unavailableReason, state };
     }
 
-    public stopAllTracks() {
-        if (this.wasmRack) return this.sendWasmTransportBatch('stop', track => track.state === TrackState.RECORDING
-            || track.state === TrackState.REC_STANDBY || track.state === TrackState.REC_FINISHING
-            || track.state === TrackState.PLAYING || track.state === TrackState.OVERDUBBING);
+    public stopAllTracks(forceImmediate = false, all = true) {
+        if (this.wasmRack) return this.sendWasmTransportBatch('stop', forceImmediate, all);
         this.tracks.forEach(track => {
             if (track.state !== TrackState.EMPTY) {
                 track.triggerStop();
@@ -4021,8 +4357,8 @@ export class BrowserAudioEngine implements IAudioEngine {
         });
     }
 
-    public playAllTracks() {
-        if (this.wasmRack) return this.sendWasmTransportBatch('play', track => track.state === TrackState.STOPPED);
+    public playAllTracks(forceImmediate = false, all = true) {
+        if (this.wasmRack) return this.sendWasmTransportBatch('play', forceImmediate, all);
         this.tracks.forEach(track => {
             if (track.state === TrackState.STOPPED) {
                 track.play();
@@ -4030,10 +4366,19 @@ export class BrowserAudioEngine implements IAudioEngine {
         });
     }
 
-    private sendWasmTransportBatch(action: 'play' | 'stop', eligible: (track: TrackAudio) => boolean): void {
-        const tracks = this.tracks.flatMap((track, index) => eligible(track) ? [index] : []);
+    private sendWasmTransportBatch(action: 'play' | 'stop', forceImmediate: boolean, all: boolean): void {
+        const mask = all ? (action === 'play' ? this.rc505Settings.allStart : this.rc505Settings.allStop) : 31;
+        // Only the render thread knows whether a previously submitted PLAY,
+        // one-shot or pending stop has completed by the time this batch arrives.
+        const tracks = this.tracks.flatMap((track, index) => {
+            if (!(mask & (1 << index))) return [];
+            if (action === 'stop') track.cancelWasmCaptureIntent();
+            return [index];
+        });
         if (!tracks.length) return;
-        void this.wasmRack!.command({ type: 'transportBatch', action, tracks }).catch(error => {
+        const rack = this.wasmRack!;
+        void rack.command({ type: 'transportBatch', action, tracks, forceImmediate, all }).catch(error => {
+            if (this.wasmRack !== rack) return;
             this.lastError = error instanceof Error ? error.message : String(error);
             this.emitStatus();
         });
@@ -4082,7 +4427,7 @@ export class BrowserAudioEngine implements IAudioEngine {
 
     private attachInputTrackEndedHandlers(
         stream: MediaStream,
-        source: MediaStreamAudioSourceNode,
+        source: GainNode,
         requestGeneration: number,
     ): void {
         this.detachInputTrackEndedHandlers();
@@ -4101,7 +4446,7 @@ export class BrowserAudioEngine implements IAudioEngine {
 
     private handleInputTrackEnded(
         stream: MediaStream,
-        source: MediaStreamAudioSourceNode,
+        source: GainNode,
         requestGeneration: number,
     ): void {
         if (this.currentMediaStream !== stream || this.currentInputStream !== source
@@ -4110,7 +4455,11 @@ export class BrowserAudioEngine implements IAudioEngine {
         this.detachInputTrackEndedHandlers(stream);
         this.wasmRack?.invalidateInputGrid();
         try { source.disconnect(); } catch { /* the source may already be disconnected */ }
+        this.panelInput?.release(false);
+        this.panelInput = null;
         this.currentInputStream = null;
+        this.currentMediaSource?.disconnect();
+        this.currentMediaSource = null;
         this.currentMediaStream = null;
         this.stopInputMediaStream(stream);
 
@@ -4152,12 +4501,17 @@ export class BrowserAudioEngine implements IAudioEngine {
             this.inputCaptureUnavailableReason = error instanceof Error ? error.message : String(error);
             this.disposeInputCaptureTap('input-generation-reset-failed');
         }
-        let nextInput: MediaStreamAudioSourceNode | null = null;
+        let nextInput: GainNode | null = null;
+        let nextSource: MediaStreamAudioSourceNode | null = null;
         try {
-            nextInput = this.context.createMediaStreamSource(stream);
+            nextSource = this.context.createMediaStreamSource(stream);
+            nextInput = this.context.createGain();
+            nextInput.gain.value = this.selectedInputDeviceId === selectedDeviceId ? this.inputGainValue ?? 1 : 1;
+            nextSource.connect(nextInput);
             nextInput.connect(this.inputFxChain.input);
             if (this.wasmRack) nextInput.connect(this.wasmRack.node, 0, 0);
         } catch (error) {
+            nextSource?.disconnect();
             nextInput?.disconnect();
             this.stopInputMediaStream(stream);
             if (this.isCurrentInputDeviceRequest(requestGeneration) && this.currentInputStream) {
@@ -4174,6 +4528,7 @@ export class BrowserAudioEngine implements IAudioEngine {
         // the synchronous graph-switch boundary so a stale stream is never
         // installed after a newer user request has begun.
         if (!this.isCurrentInputDeviceRequest(requestGeneration)) {
+            nextSource.disconnect();
             nextInput.disconnect();
             this.stopInputMediaStream(stream);
             return false;
@@ -4181,6 +4536,9 @@ export class BrowserAudioEngine implements IAudioEngine {
 
         if (this.currentInputStream) {
             this.wasmRack?.invalidateInputGrid();
+            this.panelInput?.release(false);
+            this.panelInput = null;
+            this.currentMediaSource?.disconnect();
             this.currentInputStream.disconnect();
             console.log('  ? Disconnected old input node');
         }
@@ -4191,8 +4549,11 @@ export class BrowserAudioEngine implements IAudioEngine {
             console.log('  ? Stopped old input stream');
         }
 
+        this.inputGainValue = nextInput.gain.value;
+        this.currentMediaSource = nextSource;
         this.currentInputStream = nextInput;
         this.currentMediaStream = stream;
+        this.refreshPanelRoutes();
         this.currentInputRequestGeneration = requestGeneration;
         this.selectedInputDeviceId = selectedDeviceId;
         this.saveDevicePreferences();
@@ -4218,7 +4579,7 @@ export class BrowserAudioEngine implements IAudioEngine {
 
     private async activateInputCaptureTap(
         requestGeneration: number,
-        expectedSource: MediaStreamAudioSourceNode,
+        expectedSource: GainNode,
     ): Promise<void> {
         if (!this.isCurrentInputDeviceRequest(requestGeneration)
             || this.currentInputStream !== expectedSource || !this.hasLiveInputStream()) {
@@ -5069,6 +5430,7 @@ export class BrowserAudioEngine implements IAudioEngine {
     private handleClosedAudioContext(): void {
         if (this.closedAudioContextHandled) return;
         this.closedAudioContextHandled = true;
+        this.rc505Midi?.dispose();
         const reason = 'The Browser AudioContext closed. Any active recording or overdub was canceled; existing loop PCM and history were preserved.';
         this.initialized = false;
         this.lastError = CLOSED_AUDIO_CONTEXT_ERROR;
@@ -5081,7 +5443,12 @@ export class BrowserAudioEngine implements IAudioEngine {
         const source = this.currentInputStream;
         const stream = this.currentMediaStream;
         this.wasmRack?.invalidateInputGrid();
+        this.panelInput?.release(false);
+        this.panelMaster?.release(false);
+        this.panelInput = this.panelMaster = null;
         this.currentInputStream = null;
+        this.currentMediaSource?.disconnect();
+        this.currentMediaSource = null;
         this.currentMediaStream = null;
         source?.disconnect();
         if (stream) this.stopInputMediaStream(stream);

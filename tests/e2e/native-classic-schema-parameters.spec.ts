@@ -1,11 +1,12 @@
 import { spawn, type ChildProcess } from 'node:child_process';
 import { expect, test } from '@playwright/test';
-import { activateEnhancedAction, openEnhancedTools, findLcdField, openClassicFxEditor, openLcdPage, selectLcdEnum, setLcdBoolean, setLcdRange } from './uiHelpers';
+import { expectPhaserApplied, holdPhaserWrite, slotStatus } from './nativeFxHelpers';
+import { findLcdField, openClassicFxEditor, openLcdPage, selectLcdEnum, setLcdRange } from './uiHelpers';
 
 const simulationHost = process.env.NATIVE_BRIDGE_SIMULATION_EXECUTABLE;
 test.skip(!simulationHost, 'Set NATIVE_BRIDGE_SIMULATION_EXECUTABLE to the explicit no-audio Native simulation host.');
 
-test('default Classic LCD exposes Native Input and shared Track named controls with restart and ACK status', async ({ page }) => {
+test('default Classic LCD exposes Native Input and shared Track named controls with live replacement and ACK status', async ({ page }) => {
   // Cold loading and both FX banks must fit the default 30-second test budget.
   if (!simulationHost) return;
   let host: ChildProcess | undefined;
@@ -43,26 +44,17 @@ test('default Classic LCD exposes Native Input and shared Track named controls w
       }
     }
 
-    const readRuntime = (path: 'input' | 'track') => page.evaluate(async (target) => {
-      const { AudioEngine } = await import('/src/audio/AudioEngine.ts');
-      return AudioEngine.getInstance().getNativeCatalogFxSlotStatus(target, 0);
-    }, path);
+    const readRuntime = (path: 'input' | 'track') => slotStatus(page, path);
     const stored = (path: 'input' | 'track') => page.evaluate((target) => {
       const state = JSON.parse(localStorage.getItem('webrc505_native_fx_catalog') ?? '{}');
       const bank = target === 'input' ? state.inputSlots : state.trackSlots;
       return bank?.[0]?.namedParametersByType?.PHASER ?? null;
     }, path);
 
-    await openClassicFxEditor(page, 'input');
-    await selectLcdEnum(page, 'type', 'PHASER');
-    await setLcdBoolean(page, 'active', true);
-    await expect.poll(async () => (await readRuntime('input'))?.pendingRestart).toBe(true);
-    await expect(page.locator('.panel-feedback')).toContainText('APPLY IN ENHANCED');
-
     const screen = page.getByTestId('rc505-lcd-screen');
     const firstFxSlot = screen.locator('[data-fx-slot="A"]');
-    const expectRestart = async () => {
-      await expect(firstFxSlot).toHaveAttribute('data-state', 'RESTART');
+    const expectPending = async () => {
+      await expect(firstFxSlot).toHaveAttribute('data-state', 'PENDING');
       await expect(firstFxSlot).toHaveAttribute('data-active', 'UNKNOWN');
       await expect(firstFxSlot).toHaveAttribute('data-confirmed', 'false');
       await expect(firstFxSlot).not.toHaveClass(/\bis-on\b/);
@@ -75,39 +67,30 @@ test('default Classic LCD exposes Native Input and shared Track named controls w
       await expect(firstFxSlot).toHaveClass(/\bis-on\b/);
       await expect(firstFxSlot).toHaveAttribute('aria-label', /PHASER/);
     };
-    await page.locator('[data-panel-control="exit"]').click();
-    await expect(screen).toHaveAttribute('data-classic-screen', 'memory-number');
-    for (let index = 0; index < 5; index += 1) await page.locator('[data-panel-control="page-next"]').click();
-    await expect(screen).toHaveAttribute('data-classic-screen', 'input-fx');
-    await expectRestart();
+    for (const location of ['input', 'track'] as const) {
+      await openClassicFxEditor(page, location);
+      if (location === 'track') await expect(screen.locator('[data-field-key="target"]')).toHaveCount(0);
+      await expect(page.getByTestId(`${location}-fx-slot-a`)).toHaveAttribute('data-led-on', 'true');
+      const pending = await holdPhaserWrite(page, location);
+      try {
+        await selectLcdEnum(page, 'type', 'PHASER');
+        expect((await pending.request).postDataJSON()).toMatchObject({ bypassed: false });
+        await expect.poll(() => readRuntime(location)).toMatchObject({ editInFlight: true, acknowledged: false, pendingRestart: false });
+        await expect(page.locator('.panel-feedback').filter({ hasText: /RESTART|APPLY IN ENHANCED|ACKNOWLEDGED/ })).toHaveCount(0);
+        await page.locator('[data-panel-control="exit"]').click();
+        await expect(screen).toHaveAttribute('data-classic-screen', location === 'input' ? 'memory-number' : 'input-fx');
+        for (let index = 0; index < (location === 'input' ? 5 : 1); index++) {
+          await page.locator('[data-panel-control="page-next"]').click();
+        }
+        await expect(screen).toHaveAttribute('data-classic-screen', `${location}-fx`);
+        await expectPending();
+      } finally {
+        pending.release();
+      }
+      await expectPhaserApplied(page, location);
+      await expectAcknowledged();
+    }
 
-    await openClassicFxEditor(page, 'track');
-    await expect(screen.locator('[data-field-key="target"]')).toHaveCount(0);
-    await selectLcdEnum(page, 'type', 'PHASER');
-    await setLcdBoolean(page, 'active', true);
-    await expect.poll(async () => (await readRuntime('track'))?.pendingRestart).toBe(true);
-    await expect(page.locator('.panel-feedback')).toContainText('APPLY IN ENHANCED');
-
-    await page.locator('[data-panel-control="exit"]').click();
-    await expect(screen).toHaveAttribute('data-classic-screen', 'input-fx');
-    await page.locator('[data-panel-control="page-next"]').click();
-    await expect(screen).toHaveAttribute('data-classic-screen', 'track-fx');
-    await expectRestart();
-
-    const tools = await openEnhancedTools(page, 'PROJECT / TOOLS');
-    await activateEnhancedAction(page, 'restart-native');
-    await expect(page.locator('.status-pill')).toContainText('NATIVE AUDIO READY', { timeout: 20_000 });
-    await expect.poll(async () => {
-      const input = await readRuntime('input');
-      const track = await readRuntime('track');
-      return Boolean(input?.acknowledged && input.acknowledgedEffectId === 'phaser' && !input.pendingApply &&
-        track?.acknowledged && track.acknowledgedEffectId === 'phaser' && !track.pendingApply);
-    }, { timeout: 20_000 }).toBe(true);
-
-    await tools.getByRole('button', { name: 'CLOSE', exact: true }).click();
-    await expect(tools).toHaveCount(0);
-    await expect(screen).toHaveAttribute('data-classic-screen', 'track-fx');
-    await expectAcknowledged();
     await page.locator('[data-panel-control="page-prev"]').click();
     await expect(screen).toHaveAttribute('data-classic-screen', 'input-fx');
     await expectAcknowledged();

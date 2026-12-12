@@ -67,9 +67,8 @@ def main():
 
         code, initial = request('/v1/status')
         require(code == 200, initial)
-        # The user feature is available only for the running Native Rhythm
-        # phase source and becomes false again when that source stops.
-        require(initial['nativeRecordPlay']['quantizeAvailable'] is False, initial)
+        # The internal clock supports quantization even before a Rhythm phase exists.
+        require(initial['nativeRecordPlay']['quantizeAvailable'] is True, initial)
         require(initial['nativeLoopFrameScheduling']['available'] is False, initial)
         # ALL batch transport is independent of the optional Rhythm phase
         # source; it must not make the legacy non-synchronous ALL commands
@@ -148,16 +147,17 @@ def main():
         code, quantize_status = request('/v1/record/settings', 'POST', {'quantize': 'MEASURE'})
         require(code == 200 and quantize_status['nativeRecordPlay']['quantize'] == 'MEASURE', quantize_status)
         code, sync_status = request('/v1/record/loop-sync', 'POST', {'trackId': 2, 'enabled': True})
-        require(code == 200 and sync_status['nativeMemory']['loopSync'][1] is True, sync_status)
+        require(code == 200, sync_status)
+        until(lambda s: s['nativeMemory']['loopSync'][1] is True)
         off_code, off_status = request('/v1/record/settings', 'POST', {'quantize': 'OFF'})
-        require(off_code == 409 and 'loop sync' in off_status.get('error', '').lower(),
-            ('REC QUANTIZE OFF was accepted with LOOP SYNC enabled', off_code, off_status))
+        require(off_code == 200 and off_status['nativeRecordPlay']['quantize'] == 'OFF', off_status)
         dub_code, dub_status = request('/v1/record/settings', 'POST', {'recAction': 'REC->DUB'})
-        require(dub_code == 409 and 'loop sync' in dub_status.get('error', '').lower(),
-            ('REC->DUB was accepted with LOOP SYNC enabled', dub_code, dub_status))
-        direct_record_code, direct_record = request('/v1/transport/record?trackId=2', 'POST', {})
-        require(direct_record_code == 409 and 'scheduler' in direct_record.get('error', '').lower(),
-            ('direct REC bypassed Native LOOP SYNC scheduling', direct_record_code, direct_record))
+        require(dub_code == 200, dub_status)
+        until(lambda s: s['nativeRecordPlay']['recAction'] == 'REC->DUB')
+        require(request('/v1/record/settings', 'POST', {'recAction': 'REC->PLAY'})[0] == 200, 'restore REC ACTION')
+        until(lambda s: s['nativeRecordPlay']['recAction'] == 'REC->PLAY')
+        require(request('/v1/record/settings', 'POST', {'quantize': 'MEASURE'})[0] == 200, 'restore QUANTIZE')
+        # Direct REC/finish/STOP/PLAY with LOOP SYNC are covered by native_rc505_settings_http_simulation_test.
         set_callback_gate(True)
         first_status = request('/v1/status')[1]
         first = phase(first_status)
@@ -226,13 +226,6 @@ def main():
             ('emergency STOP bypassed a stable measure phase', stable_emergency_code, stable_emergency))
         require(request('/v1/status')[1]['nativeTracks'][1]['state'] == 'Recording',
             'phase/config guards or rejected emergency STOP altered the active recording')
-        direct_finish_code, direct_finish = request('/v1/transport/finish-record', 'POST', {'trackId': 2})
-        require(direct_finish_code == 409 and 'scheduler' in direct_finish.get('error', '').lower(),
-            ('direct REC completion bypassed Native LOOP SYNC scheduling', direct_finish_code, direct_finish))
-        direct_stop_code, direct_stop = request('/v1/transport/stop?trackId=2', 'POST', {})
-        require(direct_stop_code == 409 and 'measure' in direct_stop.get('error', '').lower(),
-            ('direct STOP bypassed Native LOOP SYNC scheduling', direct_stop_code, direct_stop))
-        require(request('/v1/status')[1]['nativeTracks'][1]['state'] == 'Recording', 'direct STOP changed the recording state')
 
         multi_measure_recording = until(lambda value:
             value['nativeRhythm']['phase']['measureOrdinal'] >= record_start_measure_ordinal + 10)
@@ -282,9 +275,6 @@ def main():
             redone_provenance.get('contentRevision') == redone_track.get('contentRevision') and
             redone_provenance.get('pcmFrames') == metadata['frameCount'],
             ('redo did not restore PCM with its rebound phase proof', redo_code, redone))
-        direct_play_code, direct_play = request('/v1/transport/play?trackId=2', 'POST', {})
-        require(direct_play_code == 409 and 'scheduler' in direct_play.get('error', '').lower(),
-            ('direct PLAY bypassed Native LOOP SYNC scheduling', direct_play_code, direct_play))
         set_callback_gate(True)
         play_request = phase(request('/v1/status')[1])
         play_request['action'] = 'play'
@@ -345,7 +335,8 @@ def main():
         # Exercise the explicit callback-acknowledged emergency endpoint. It
         # retains every frame captured before the callback applies STOP.
         code, track_three_sync = request('/v1/record/loop-sync', 'POST', {'trackId': 3, 'enabled': True})
-        require(code == 200 and track_three_sync['nativeMemory']['loopSync'][2] is True, track_three_sync)
+        require(code == 200, track_three_sync)
+        until(lambda s: s['nativeMemory']['loopSync'][2] is True)
         set_callback_gate(True)
         emergency_record = phase(request('/v1/status')[1], 3)
         code, emergency_accepted = request('/v1/transport/rhythm-schedule', 'POST', emergency_record)

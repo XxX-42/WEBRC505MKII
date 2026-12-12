@@ -4,7 +4,7 @@ test('produces the three octave targets from a competing harmonic input and scal
   await page.goto('/?audio=browser');
 
   const result = await page.evaluate(async () => {
-    const context = new AudioContext({ sampleRate: 48_000, latencyHint: 'interactive' });
+    const context = new AudioContext({ sampleRate: 48_000, latencyHint: 'interactive', sinkId: { type: 'none' } } as AudioContextOptions);
     await context.resume();
     const { BrowserOctaveFX } = await import('/src/audio/fx/BrowserOctaveFX.ts');
     const fx = new BrowserOctaveFX(context);
@@ -28,7 +28,8 @@ test('produces the three octave targets from a competing harmonic input and scal
     }
 
     const analyser = context.createAnalyser();
-    analyser.fftSize = 32_768;
+    // Fit the entire analysis window in the shortest (300 ms) control step.
+    analyser.fftSize = 8_192;
     analyser.smoothingTimeConstant = 0;
     const silentSink = context.createGain();
     silentSink.gain.value = 0;
@@ -36,7 +37,11 @@ test('produces the three octave targets from a competing harmonic input and scal
     analyser.connect(silentSink);
     silentSink.connect(context.destination);
 
-    const wait = (milliseconds: number) => new Promise((resolve) => setTimeout(resolve, milliseconds));
+    // Measure rendered audio time even if Chromium's audio thread is busy.
+    const wait = async (milliseconds: number) => {
+      const end = context.currentTime + milliseconds / 1000;
+      while (context.currentTime < end) await new Promise(resolve => setTimeout(resolve, 10));
+    };
     const peakNear = (frequency: number) => {
       const values = new Float32Array(analyser.frequencyBinCount);
       analyser.getFloatFrequencyData(values);
@@ -134,7 +139,7 @@ test('aligns active dry to voice latency and keeps bypass on a direct zero-laten
   await page.goto('/?audio=browser');
 
   const result = await page.evaluate(async () => {
-    const context = new AudioContext({ sampleRate: 48_000, latencyHint: 'interactive' });
+    const context = new AudioContext({ sampleRate: 48_000, latencyHint: 'interactive', sinkId: { type: 'none' } } as AudioContextOptions);
     await context.resume();
     const { BrowserOctaveFX } = await import('/src/audio/fx/BrowserOctaveFX.ts');
     const fx = new BrowserOctaveFX(context);
@@ -165,7 +170,11 @@ test('aligns active dry to voice latency and keeps bypass on a direct zero-laten
     silentSink.connect(context.destination);
     source.start();
 
-    const wait = (milliseconds: number) => new Promise((resolve) => setTimeout(resolve, milliseconds));
+    // Measure rendered audio time even if Chromium's audio thread is busy.
+    const wait = async (milliseconds: number) => {
+      const end = context.currentTime + milliseconds / 1000;
+      while (context.currentTime < end) await new Promise(resolve => setTimeout(resolve, 10));
+    };
     const estimateLagSamples = (maxLag: number) => {
       const totalSamples = frames.reduce((sum, frame) => sum + frame[0].length, 0);
       const input = new Float32Array(totalSamples);

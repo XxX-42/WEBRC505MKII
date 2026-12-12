@@ -14,6 +14,8 @@
     :aria-valuemin="min"
     :aria-valuemax="max"
     :aria-valuenow="displayedValue"
+    :data-pointer-capture="pointerCapture"
+    :data-last-cancel="lastCancel"
     :aria-valuetext="`${ariaLabel || label || 'Value'}: ${displayValue}`"
     :aria-disabled="disabled"
     :aria-description="disabled && disabledReason ? disabledReason : undefined"
@@ -111,6 +113,8 @@ const props = withDefaults(defineProps<{
   color?: 'red' | 'green' | 'blue' | 'yellow' | 'white';
   size?: number; // size in px
   step?: number;
+  pixelsPerValueStep?: number;
+  formatValue?: (value: number) => string;
   disabled?: boolean;
   previewOnly?: boolean;
   disabledReason?: string;
@@ -159,6 +163,8 @@ const isPushHeld = ref(false);
 const activePointerId = ref<number | null>(null);
 const activePointerType = ref<string>('mouse');
 const pointerTarget = ref<HTMLElement | null>(null);
+const pointerCapture = ref<boolean>();
+const lastCancel = ref<EncoderCancelReason>();
 const interactionStartKey = ref<string | number | undefined>();
 let keyboardPushHeld = false;
 let keyboardPushRotated = false;
@@ -217,7 +223,7 @@ const liveValue = ref(props.modelValue);
 let pendingValue = false;
 // Relative gestures express intent; only parent readback is evidence of a value.
 const displayedValue = computed(() => !props.previewOnly && (props.interactionMode === 'relative' || props.confirmedOnly) ? props.modelValue : liveValue.value);
-const displayValue = computed(() => Number.isInteger(displayedValue.value)
+const displayValue = computed(() => props.formatValue ? props.formatValue(displayedValue.value) : Number.isInteger(displayedValue.value)
   ? String(displayedValue.value)
   : displayedValue.value.toFixed(2).replace(/\.?0+$/, ''));
 const normalizedValue = computed(() => {
@@ -322,6 +328,10 @@ const startDrag = (e: PointerEvent) => {
   } catch {
     // Pointer capture is unavailable in some browser and test environments.
   }
+  if (props.pixelsPerValueStep) {
+    pointerCapture.value = pointerTarget.value?.hasPointerCapture?.(e.pointerId) ?? false;
+    lastCancel.value = undefined;
+  }
   attachPointerListeners();
 
   if (props.interactionMode === 'relative' && props.pushable && activePointerType.value === 'touch') {
@@ -374,7 +384,14 @@ const onPointerMove = (e: PointerEvent) => {
     // Rebase at each move so reversing at either stop responds immediately.
     const dy = pointerLastAxis - e.clientY;
     pointerLastAxis = e.clientY;
-    setValue(liveValue.value + dy * 0.5);
+    if (props.pixelsPerValueStep && props.pixelsPerValueStep > 0) {
+      pointerRemainder += dy;
+      const steps = Math.trunc(pointerRemainder / props.pixelsPerValueStep);
+      pointerRemainder -= steps * props.pixelsPerValueStep;
+      if (steps) setValue(liveValue.value + steps * (props.step || 1));
+      if ((liveValue.value >= props.max && pointerRemainder > 0) ||
+          (liveValue.value <= props.min && pointerRemainder < 0)) pointerRemainder = 0;
+    } else setValue(liveValue.value + dy * 0.5);
     return;
   }
 
@@ -436,6 +453,10 @@ const finishPointerGesture = (cancelReason?: EncoderCancelReason) => {
     // Pointer capture may already be released by the browser.
   }
   pointerTarget.value = null;
+  if (props.pixelsPerValueStep) {
+    pointerCapture.value = false;
+    lastCancel.value = cancelReason;
+  }
 
   if (pointerInteractionMode !== 'relative') {
     // A release can arrive before the parent renders the last requested value.
@@ -604,7 +625,11 @@ const handleWindowBlur = () => handleBlur();
 watch(() => props.disabled, (disabled) => {
   if (disabled) {
     if (!props.previewOnly) resetValue();
-    if (activePointerId.value !== null) cancelPointerGesture('disabled');
+    if (activePointerId.value !== null) {
+      // A destination change can also remove permission to edit while the
+      // previous target is pending. Keep the initiating cause in the trace.
+      cancelPointerGesture(interactionStartKey.value !== props.interactionContextKey ? 'context-change' : 'disabled');
+    }
     if (keyboardPushHeld) cancelKeyboardGesture('disabled');
   }
 });

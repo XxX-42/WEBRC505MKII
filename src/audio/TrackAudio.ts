@@ -12,7 +12,7 @@ import { audioBufferPcmBytes, getBrowserPcmHistoryBudget, PcmHistoryBudget } fro
 import type { BrowserRecoveryTrack } from './BrowserRecoverySnapshot';
 import type { RhythmMeasurePhaseSnapshot } from './worklet/RhythmProcessor';
 import type { TrackMarkActionResult, TrackMarkState } from './TrackMark';
-import type { BrowserWasmRack, BrowserWasmTrackState, WasmHistoryAction, WasmPlaybackPitchSettings, WasmRecordingGrid } from './wasm/BrowserWasmRack';
+import type { BrowserWasmRack, BrowserWasmTrackState, WasmHistoryAction, WasmPlaybackPitchSettings } from './wasm/BrowserWasmRack';
 import { wasmSourceSettings } from './wasm/BrowserWasmRack';
 
 const RECORDING_CHUNK_SIZE = 16_384;
@@ -349,7 +349,19 @@ export class TrackAudio {
     private wasmCaptureIntent = 0;
     private wasmHistoryRequestPending = false;
     private wasmAlternateMetadata: TrackPcmSnapshot | null = null;
-    private wasmRecordingTempo: RecordingTempoCandidate | null = null;
+    /** Keep a scheduled PLAY distinct from actual playback, including on slow clocks. */
+    public get wasmOperation() {
+        const state = this.wasmState;
+        if (!state) return null;
+        const { operationId, operationStatus, pending, pendingFrame, appliedFrame, autoFinishFrame,
+            stopPending, tempoPending, tempoRatio } = state;
+        return { operationId, operationStatus, pending, pendingFrame, appliedFrame, autoFinishFrame,
+            stopPending, tempoPending, tempoRatio };
+    }
+    public cancelWasmCaptureIntent(): void { this.wasmCaptureIntent++; }
+    public get pendingStopMode(): 'FADE' | 'LOOP' | null {
+        return this.wasmState?.stopPending === 1 ? 'FADE' : this.wasmState?.stopPending === 2 ? 'LOOP' : null;
+    }
     /** Read-only committed phrase existence; first recording is not a phrase yet. */
     public get hasCommittedPhrase(): boolean { return this.committedLoopClock !== null; }
     public get committedLoopDurationSeconds(): number | null {
@@ -724,7 +736,7 @@ export class TrackAudio {
         this.wasmSourceRequest = null;
         this.wasmState = state;
         this.adoptWasmPitchSettings(state.pitch);
-        this.wasmRecordingTempo = null;
+        this.cancelWasmCaptureIntent();
         this.wasmAlternateMetadata = null;
         this.historyFailureReason = null;
         this.markFailureReason = null;
@@ -757,7 +769,10 @@ export class TrackAudio {
             || prevPitch.tonalityLimitHz !== pitch.tonalityLimitHz)) this.wasmPitchRevision++;
         if (previous && (previous.frames !== state.frames || previous.state === 1 && state.state !== 1
             || previous.state === 4 && state.state !== 4)) this.projectPcmRevision++;
-        if (state.state === 0 || state.state === 1) this.originalRecordingBpmValue = null;
+        // Unknown imported tempi remain unknown. The audio thread owns the original
+        // tempo and it can change on a fixed-length finish between two UI polls.
+        this.originalRecordingBpmValue = state.state >= 2 && state.originalBpm > 0 && isValidRecordingBpm(state.originalBpm)
+            ? state.originalBpm : null;
         if (state.state === 1) this.wasmAlternateMetadata = null;
         this.wasmState = state;
         this.adoptWasmPitchSettings(pitch);
@@ -768,16 +783,13 @@ export class TrackAudio {
                     ? 'The quantization clock or input changed. The recorded audio was kept and finished without quantization.'
                     : 'The quantization clock or input changed. The armed recording was cancelled.';
         }
-        if (previous?.state === 1 && state.state !== 1 && state.frames > 0) {
+        if ((previous?.state === 1 || previous?.state === 0 && previous.pending === 0)
+            && state.state >= 2 && state.frames > 0 && !this.transport.hasMasterTrack()) {
             const sampleRate = this.engine.context.sampleRate;
-            const clock = this.wasmRecordingTempo;
-            this.wasmRecordingTempo = null;
-            if (state.recordingAligned && this.isRecordingTempoCandidateCurrent(clock)) this.originalRecordingBpmValue = clock.bpm;
-            if (!this.transport.hasMasterTrack()) {
-                const preserveTempo = state.recordingAligned || this.engine.isBrowserRhythmRunning?.() === true;
-                this.transport.setMasterTrack(this.track.id, state.frames / sampleRate, sampleRate, state.frames, preserveTempo);
-                if (!preserveTempo && this.transport.getMasterLoopTiming(sampleRate)) this.originalRecordingBpmValue = this.transport.bpm;
+            if (state.estimatedBpm > 0 && this.transport.bpm !== state.estimatedBpm) {
+                this.transport.setBpm(state.estimatedBpm);
             }
+            this.transport.setMasterTrack(this.track.id, state.frames / sampleRate, sampleRate, state.frames, true);
         }
         const next = state.state === 0 && state.pending === 0 ? TrackState.REC_STANDBY
             : state.state === 1 && (state.pending === 6 || state.pending === 1) ? TrackState.REC_FINISHING
@@ -825,11 +837,22 @@ export class TrackAudio {
         });
     }
 
-    private async configureWasmTrack(): Promise<void> {
+    private async configureWasmTrack({ oneShot = this.track.oneShot, dubMode = this.track.dubMode }:
+        Partial<Pick<Track, 'oneShot' | 'dubMode'>> = {}): Promise<void> {
         await this.wasmRack!.command({
-            type: 'trackConfig', track: this.trackIndex, oneShot: this.track.oneShot === 'ON',
-            reverse: this.isReverse, dubMode: ['OVERDUB', 'REPLACE1', 'REPLACE2'].indexOf(this.track.dubMode),
+            type: 'trackConfig', track: this.trackIndex, oneShot: oneShot === 'ON',
+            reverse: this.isReverse, dubMode: ['OVERDUB', 'REPLACE1', 'REPLACE2'].indexOf(dubMode),
         });
+    }
+
+    public async setWasmTrackMode(patch: Partial<Pick<Track, 'oneShot' | 'dubMode'>>): Promise<void> {
+        const rack = this.wasmRack;
+        const mode = { oneShot: patch.oneShot ?? this.track.oneShot, dubMode: patch.dubMode ?? this.track.dubMode };
+        if (this.disposed) throw new Error('This track was disposed.');
+        if (rack) await this.configureWasmTrack(mode);
+        if (this.disposed || rack !== this.wasmRack) throw new Error('Track changed before the mode was confirmed.');
+        Object.assign(this.track, mode);
+        this.updateSettings();
     }
 
     private async triggerWasmRecord(): Promise<void> {
@@ -838,11 +861,13 @@ export class TrackAudio {
         if (state === TrackState.REC_STANDBY) { await this.triggerStop(); return; }
         if (state === TrackState.REC_FINISHING) return;
         const intent = ++this.wasmCaptureIntent;
-        if (state === TrackState.EMPTY || state === TrackState.PLAYING) {
-            if (state === TrackState.PLAYING && !this.isReverse && this.track.oneShot !== 'ON') {
-                await this.engine.getInputStream();
-            }
-            if (state === TrackState.EMPTY) await this.engine.getInputStream();
+        if (state === TrackState.PLAYING && this.wasmState?.stopPending) {
+            throw new Error('Overdub is unavailable while the track is stopping.');
+        }
+        const inputMask = this.engine.getRc505Settings?.()?.tracks[this.trackIndex]?.inputMask ?? 63;
+        if ((inputMask & 63) && (state === TrackState.EMPTY ||
+            state === TrackState.PLAYING && !this.isReverse && this.track.oneShot !== 'ON')) {
+            await this.engine.getInputStream();
             if (this.state !== state || this.disposed || this.wasmRack !== rack || intent !== this.wasmCaptureIntent) return;
         }
         await this.configureWasmTrack();
@@ -856,52 +881,20 @@ export class TrackAudio {
         }
         const bounceMask = action === 'record' || state === TrackState.PLAYING && action === 'overdub'
             ? this.engine.getBrowserBounceSourceMask?.(this.trackIndex) ?? 0 : 0;
-        let overdub = this.engine.getRecordPlaySettings?.().recAction === 'REC->DUB';
+        const overdub = this.engine.getRecordPlaySettings?.().recAction === 'REC->DUB';
         if (action === 'record' || action === 'finish') {
             this.recordingDiagnostic = null;
-            let grid: WasmRecordingGrid | null = null;
-            try { grid = this.getWasmRecordingGrid(action); }
-            catch (error) {
-                if (action === 'record') throw error;
-                overdub = false;
-                this.recordingDiagnostic = 'The quantization clock is unavailable. The recorded audio was kept and finished without quantization.';
-            }
             const autoRec = this.engine.getBrowserAutoRecSettings?.();
             if (action === 'record' && autoRec?.enabled) {
-                if (grid) throw new Error('AutoRec with measure-quantized start is unavailable. Set QUANTIZE OFF.');
-                this.wasmRecordingTempo = null;
                 await rack.command({ type: 'autoRecord', track: this.trackIndex, threshold: browserAutoRecThreshold(autoRec.sensitivity), bounceMask });
                 const current = this.engine.getBrowserAutoRecSettings?.();
-                if (this.autoRecArmed && (!current?.enabled || current.sensitivity !== autoRec.sensitivity)) await this.triggerStop();
-                return;
-            }
-            if (action === 'record') this.wasmRecordingTempo = grid ? this.captureRecordingTempoCandidate() : null;
-            if (grid) {
-                await rack.command({ type: 'quantized', track: this.trackIndex, action, overdub, grid, bounceMask });
+                if (this.wasmRack === rack && intent === this.wasmCaptureIntent && this.autoRecArmed
+                    && (!current?.enabled || current.sensitivity !== autoRec.sensitivity)) await this.triggerStop();
                 return;
             }
         }
+        // C++ schedules both ends of the take from its own continuous beat clock.
         await rack.command({ type: 'transport', track: this.trackIndex, action, overdub, bounceMask });
-    }
-
-    private getWasmRecordingGrid(action: 'record' | 'finish'): WasmRecordingGrid | null {
-        if (this.track.loopSyncSw !== 'ON' || action === 'record' && this.engine.getRecordPlaySettings?.().quantize === 'OFF') return null;
-        if ((this.engine.getMidiClockSyncMode?.() ?? 'off') !== 'off') {
-            throw new Error('The MIDI clock has no verified audio-sample phase. Set QUANTIZE OFF or disable MIDI clock sync.');
-        }
-        if (this.engine.isBrowserRhythmRunning?.()) {
-            const phase = this.engine.getBrowserRhythmMeasurePhaseSnapshot?.();
-            if (!phase || !this.isRhythmPhaseCurrent(phase)) throw new Error('Rhythm has not acknowledged its audio-sample clock.');
-            return { kind: 'rhythm', epoch: phase.epoch, originFrame: phase.originFrame,
-                numerator: phase.stepsPerBar * phase.sampleRate * 15, bpm: phase.bpm };
-        }
-        const masterId = this.transport.masterTrackId;
-        if (masterId === null || masterId === this.track.id || this.engine.isBrowserTrackLoopSyncEnabled?.(masterId) === false) return null;
-        const master = this.wasmRack!.getTrack(masterId - 1);
-        if (!master || (master.state !== 3 && master.state !== 4)) return null;
-        const timing = this.transport.getMasterLoopTiming(this.engine.context.sampleRate);
-        if (!timing || master.frames !== timing.frames) throw new Error('The playing master loop has no verified measure grid.');
-        return { kind: 'master', track: masterId - 1, measures: timing.measureCount };
     }
 
     public get isDisposed(): boolean { return this.disposed; }
@@ -1449,7 +1442,7 @@ export class TrackAudio {
                 this.engine.checkAndResetMaster(this.track.id);
             } else if (!previous?.frames) {
                 const alternate = this.wasmAlternateMetadata;
-                this.originalRecordingBpmValue = alternate?.originalRecordingBpm ?? null;
+                this.originalRecordingBpmValue = current.originalBpm > 0 ? current.originalBpm : null;
                 if (!this.transport.hasMasterTrack()) {
                     if (alternate?.master) {
                         this.transport.masterTrackId = this.track.id;
@@ -1458,7 +1451,7 @@ export class TrackAudio {
                         this.transport.setBpm(alternate.master.bpm);
                     } else {
                         const rate = this.engine.context.sampleRate;
-                        this.transport.setMasterTrack(this.track.id, current.frames / rate, rate, current.frames);
+                        this.transport.setMasterTrack(this.track.id, current.frames / rate, rate, current.frames, true);
                     }
                 }
             }
@@ -3753,6 +3746,9 @@ export class TrackAudio {
         if (this.disposed) return;
         const detail = reason.trim() || 'The input device became unavailable.';
         if (this.wasmRack) {
+            // Losing a microphone cannot interrupt an independent rhythm/bounce take.
+            const mask = this.engine.getRc505Settings?.()?.tracks[this.trackIndex]?.inputMask ?? 63;
+            if (!(mask & 63) && this.engine.context.state !== 'closed') return;
             this.wasmCaptureIntent++;
             if (this.state === TrackState.REC_STANDBY || this.state === TrackState.RECORDING
                 || this.state === TrackState.REC_FINISHING || this.state === TrackState.OVERDUBBING) {
@@ -4831,8 +4827,11 @@ export class TrackAudio {
 
     public async play() {
         if (this.wasmRack && !this.disposed) {
+            const rack = this.wasmRack;
+            const intent = ++this.wasmCaptureIntent;
             await this.configureWasmTrack();
-            await this.wasmRack.command({ type: 'transport', track: this.trackIndex, action: 'play' });
+            if (this.disposed || this.wasmRack !== rack || intent !== this.wasmCaptureIntent) return;
+            await rack.command({ type: 'transport', track: this.trackIndex, action: 'play' });
             return;
         }
         if (this.disposed || !this.audioBuffer || this.pendingClear) return;

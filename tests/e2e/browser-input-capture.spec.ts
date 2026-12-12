@@ -1,5 +1,6 @@
+import { startJsCapture } from './jsCaptureFixture';
 import { expect, test } from '@playwright/test';
-import { startBrowserAudio } from './uiHelpers';
+import { findLcdField, startBrowserAudio } from './uiHelpers';
 
 test('real Chromium AudioWorklet captures the requested stereo PCM frame range', async ({ page }) => {
   await page.goto('/?audio=browser&ui=classic');
@@ -178,12 +179,10 @@ test('real Chromium AudioWorklet captures the requested stereo PCM frame range',
 });
 
 test('Browser engine records connected stereo input through its shared tap', async ({ page }) => {
-  await page.goto('/?audio=browser&ui=classic');
-  await startBrowserAudio(page);
+  await startJsCapture(page);
 
   await page.evaluate(async () => {
-    const { AudioEngine } = await import('/src/audio/AudioEngine.ts');
-    const audio = AudioEngine.getInstance();
+    const audio = window.__rc505JsCapture.engine;
     const browser = (audio as any).browser;
     const context = browser.context as AudioContext;
     const left = new OscillatorNode(context, { frequency: 440 });
@@ -213,15 +212,13 @@ test('Browser engine records connected stereo input through its shared tap', asy
   });
 
   await page.waitForFunction(async () => {
-    const { AudioEngine } = await import('/src/audio/AudioEngine.ts');
-    const audio = AudioEngine.getInstance();
+    const audio = window.__rc505JsCapture.engine;
     const track = audio?.tracks?.[0] as any;
     return !!track && !track.isFinalizingRecording && !!track.audioBuffer;
   }, undefined, { timeout: 8_000 });
 
   const recorded = await page.evaluate(async () => {
-    const { AudioEngine } = await import('/src/audio/AudioEngine.ts');
-    const track = AudioEngine.getInstance().tracks[0] as any;
+    const track = window.__rc505JsCapture.engine.tracks[0] as any;
     const buffer = track.audioBuffer as AudioBuffer;
     const channels = Array.from({ length: buffer.numberOfChannels }, (_, channel) => {
       const samples = buffer.getChannelData(channel);
@@ -245,12 +242,10 @@ test('Browser engine records connected stereo input through its shared tap', asy
 });
 
 test('Clear followed by immediate REC waits for the old shared capture pool release', async ({ page }) => {
-  await page.goto('/?audio=browser');
-  await startBrowserAudio(page);
+  await startJsCapture(page);
 
   const result = await page.evaluate(async () => {
-    const { AudioEngine } = await import('/src/audio/AudioEngine.ts');
-    const audio = AudioEngine.getInstance();
+    const audio = window.__rc505JsCapture.engine;
     const browser = (audio as any).browser;
     const context = browser.context as AudioContext;
     const track = audio.tracks[0] as any;
@@ -348,11 +343,9 @@ test('Clear followed by immediate REC waits for the old shared capture pool rele
 });
 
 test('Browser Bounce records a selected source track into the destination loop', async ({ page }) => {
-  await page.goto('/?audio=browser&ui=classic');
-  await startBrowserAudio(page);
+  await startJsCapture(page);
   await page.evaluate(async () => {
-    const { AudioEngine } = await import('/src/audio/AudioEngine.ts');
-    const audio = AudioEngine.getInstance();
+    const audio = window.__rc505JsCapture.engine;
     const browser = (audio as any).browser;
     const context = browser.context as AudioContext;
     const silentInput = context.createMediaStreamDestination();
@@ -377,13 +370,11 @@ test('Browser Bounce records a selected source track into the destination loop',
   });
 
   await page.waitForFunction(async () => {
-    const { AudioEngine } = await import('/src/audio/AudioEngine.ts');
-    const track = AudioEngine.getInstance().tracks[0] as any;
+    const track = window.__rc505JsCapture.engine.tracks[0] as any;
     return !!track && !track.isFinalizingRecording && !!track.audioBuffer;
   }, undefined, { timeout: 8_000 });
   const result = await page.evaluate(async () => {
-    const { AudioEngine } = await import('/src/audio/AudioEngine.ts');
-    const track = AudioEngine.getInstance().tracks[0] as any;
+    const track = window.__rc505JsCapture.engine.tracks[0] as any;
     const buffer = track.audioBuffer as AudioBuffer;
     return Array.from({ length: buffer.numberOfChannels }, (_, channel) => {
       const samples = buffer.getChannelData(channel);
@@ -398,12 +389,10 @@ test('Browser Bounce records a selected source track into the destination loop',
 
 test('Classic LCD Bounce controls route another playing track into the destination', async ({ page }) => {
   await page.setViewportSize({ width: 1920, height: 1080 });
-  await page.goto('/?audio=browser&ui=classic');
-  await startBrowserAudio(page);
+  await startJsCapture(page);
   await page.evaluate(async () => {
-    const { AudioEngine } = await import('/src/audio/AudioEngine.ts');
-    const { TrackAudio } = await import('/src/audio/TrackAudio.ts');
-    const audio = AudioEngine.getInstance();
+    const { TrackAudio } = window.__rc505JsCapture;
+    const audio = window.__rc505JsCapture.engine;
     const browser = (audio as any).browser;
     const context = browser.context as AudioContext;
     const silentInput = context.createMediaStreamDestination();
@@ -419,16 +408,15 @@ test('Classic LCD Bounce controls route another playing track into the destinati
     if (!result.ok) throw new Error(result.reason);
   });
   await page.waitForFunction(async () => {
-    const { AudioEngine } = await import('/src/audio/AudioEngine.ts');
-    return AudioEngine.getInstance().getUiStatus().inputCaptureReady;
+    return window.__rc505JsCapture.engine.getUiStatus().inputCaptureReady;
   });
   const button = (key: string) => page.locator(`[data-panel-control="${key}"]`);
   const lcd = page.getByTestId('rc505-lcd-screen');
   await button('loop').click(); await button('screen-encoder-1').click();
   await expect(lcd).toHaveAttribute('data-classic-screen', 'editor-track');
-  await button('page-next').click();
-  await page.getByTestId('lcd-field-track-bounce-in').click();
-  await expect(page.getByTestId('lcd-field-track-bounce-in')).toHaveAttribute('aria-pressed', 'true');
+  const bounceIn = (await findLcdField(page, 'track-bounce-in')).getByTestId('lcd-field-track-bounce-in');
+  await bounceIn.click();
+  await expect(bounceIn).toHaveAttribute('aria-pressed', 'true');
   await button('exit').click(); await button('screen-encoder-2').click();
   await button('page-next').click();
   await page.getByTestId('lcd-field-bounce-sw').click();
@@ -437,27 +425,27 @@ test('Classic LCD Bounce controls route another playing track into the destinati
   await button('exit').click(); await button('exit').click();
   const track = (id: number) => page.locator(`.track-strip[data-track-id="${id}"] [data-panel-control="record-play"]`);
   await track(2).click();
-  await expect.poll(() => page.evaluate(async () => (await import('/src/audio/AudioEngine.ts')).AudioEngine.getInstance().tracks[1]!.state)).toBe('PLAYING');
+  await expect.poll(() => page.evaluate(async () => window.__rc505JsCapture.engine.tracks[1]!.state)).toBe('PLAYING');
   await track(1).click();
-  await expect.poll(() => page.evaluate(async () => (await import('/src/audio/AudioEngine.ts')).AudioEngine.getInstance().tracks[0]!.state)).toBe('RECORDING');
+  await expect.poll(() => page.evaluate(async () => window.__rc505JsCapture.engine.tracks[0]!.state)).toBe('RECORDING');
   await button('loop').click(); await button('screen-encoder-2').click(); await button('page-next').click();
   await expect(page.getByTestId('lcd-field-bounce-sw')).toBeDisabled();
   await button('exit').click(); await button('exit').click();
   await page.waitForTimeout(300);
   await track(1).click();
-  await page.waitForFunction(async () => {
-    const { AudioEngine } = await import('/src/audio/AudioEngine.ts');
-    const target = AudioEngine.getInstance().tracks[0] as any;
-    return target.state === 'PLAYING' && !!target.audioBuffer && !target.historyBusy;
-  });
-  const result = await page.evaluate(async () => {
-    const { AudioEngine } = await import('/src/audio/AudioEngine.ts');
-    const audio = AudioEngine.getInstance();
+  // Read the snapshot in the same turn as the finalization guard. A queued
+  // recording transition can run between two separate protocol messages.
+  const snapshot = await page.waitForFunction(() => {
+    const audio = window.__rc505JsCapture.engine;
+    const target = audio.tracks[0] as any;
+    if (target.state !== 'PLAYING' || !target.audioBuffer || target.historyBusy) return null;
     const pcm = audio.tracks[0]!.getProjectPcmSnapshot()!;
     return { settings: audio.getBrowserBounceSettings(), channels: pcm.channelData.map((channel) => {
       let sum = 0; for (const sample of channel) sum += sample * sample; return Math.sqrt(sum / channel.length);
     }) };
   });
+  const result = (await snapshot.jsonValue())!;
+  await snapshot.dispose();
   expect(result.settings?.bounceIn[0]).toBe(true);
   expect(result.settings?.bounceTrack[1]).toBe(true);
   expect(result.channels).toHaveLength(2);
@@ -466,12 +454,10 @@ test('Classic LCD Bounce controls route another playing track into the destinati
 });
 
 test('Browser Auto Rec arms the shared worklet and records only after the input trigger', async ({ page }) => {
-  await page.goto('/?audio=browser&ui=classic');
-  await startBrowserAudio(page);
+  await startJsCapture(page);
 
   await page.evaluate(async () => {
-    const { AudioEngine } = await import('/src/audio/AudioEngine.ts');
-    const audio = AudioEngine.getInstance();
+    const audio = window.__rc505JsCapture.engine;
     const browser = (audio as any).browser;
     const context = browser.context as AudioContext;
     const oscillator = new OscillatorNode(context, { frequency: 440 });
@@ -510,13 +496,11 @@ test('Browser Auto Rec arms the shared worklet and records only after the input 
   });
 
   await page.waitForFunction(async () => {
-    const { AudioEngine } = await import('/src/audio/AudioEngine.ts');
-    const track = AudioEngine.getInstance().tracks[0] as any;
+    const track = window.__rc505JsCapture.engine.tracks[0] as any;
     return !!track && !track.isFinalizingRecording && !!track.audioBuffer;
   }, undefined, { timeout: 8_000 });
   const result = await page.evaluate(async () => {
-    const { AudioEngine } = await import('/src/audio/AudioEngine.ts');
-    const engine = AudioEngine.getInstance();
+    const engine = window.__rc505JsCapture.engine;
     const track = engine.tracks[0] as any;
     return {
       settings: engine.getBrowserAutoRecSettings(),
@@ -535,14 +519,12 @@ test('Browser Auto Rec arms the shared worklet and records only after the input 
 
 test('Browser UI blocks new recording and overdub while the shared tap rewarms', async ({ page }) => {
   for (const ui of ['classic', 'tech'] as const) {
-    await page.goto(`/?audio=browser&ui=${ui}`);
-    await startBrowserAudio(page);
+    await startJsCapture(page, ui);
     const recordButton = page.getByRole('button', { name: 'Record or play track' }).first();
     await expect(recordButton).toBeEnabled();
 
     await page.evaluate(async () => {
-      const { AudioEngine } = await import('/src/audio/AudioEngine.ts');
-      const browser = (AudioEngine.getInstance() as any).browser;
+      const browser = (window.__rc505JsCapture.engine as any).browser;
       const generation = browser.inputCaptureGeneration;
       const captureReadyEpoch = browser.inputCaptureReadyEpoch;
       const sampleRate = browser.context.sampleRate;
@@ -559,8 +541,7 @@ test('Browser UI blocks new recording and overdub while the shared tap rewarms',
     await expect(recordButton).toHaveAttribute('title', /pre-roll is warming/);
 
     await page.evaluate(async () => {
-      const { AudioEngine } = await import('/src/audio/AudioEngine.ts');
-      const browser = (AudioEngine.getInstance() as any).browser;
+      const browser = (window.__rc505JsCapture.engine as any).browser;
       const generation = browser.inputCaptureGeneration;
       const captureReadyEpoch = browser.inputCaptureReadyEpoch;
       const sampleRate = browser.context.sampleRate;
@@ -578,12 +559,10 @@ test('Browser UI blocks new recording and overdub while the shared tap rewarms',
 });
 
 test('shared capture failure exposes diagnostics through the audio facade and keeps prior PCM', async ({ page }) => {
-  await page.goto('/?audio=browser&ui=classic');
-  await startBrowserAudio(page);
+  await startJsCapture(page);
   const result = await page.evaluate(async () => {
-    const { AudioEngine } = await import('/src/audio/AudioEngine.ts');
-    const { TrackAudio } = await import('/src/audio/TrackAudio.ts');
-    const audio = AudioEngine.getInstance();
+    const { TrackAudio } = window.__rc505JsCapture;
+    const audio = window.__rc505JsCapture.engine;
     const browser = (audio as any).browser;
     const context = browser.context as AudioContext;
     const previous = context.createBuffer(2, 2048, context.sampleRate);

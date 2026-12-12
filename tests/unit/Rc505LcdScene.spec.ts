@@ -45,9 +45,24 @@ describe('RC-505 Manual LCD scene', () => {
     expect(ink(frame, 8, 38, 10, 40)).toBe(4);
     expect(ink(frame, 22, 38, 24, 40)).toBe(4);
     expect(ink(frame, 0, 40, 32, 41)).toBe(0);
-    expect(ink(frame, 64, 10, 96, 16)).toBeGreaterThan(0);
+    expect(ink(frame, 64, 10, 96, 25)).toBe(0);
+    expect(ink(frame, 64, 53, 96, 64)).toBeGreaterThan(0);
     expect(ink(frame, 64, 25, 96, 45)).toBe(0);
     expect(ink(frame, 96, 8, 128, 64)).toBe(0);
+  });
+
+  it('leaves missing disabled values blank but preserves captions and known read-only values', () => {
+    const frame = new Rc505LcdRaster();
+    const item = { disabled: true, checked: false, dial: null, details: false, value: '--' };
+    drawRc505Lcd(frame, { kind: 'editor', title: 'RHYTHM', selected: 0, fields: [
+      { ...item, label: 'BEAT', kind: 'enum', value: '4/4' },
+      { ...item, label: 'START TRIG', kind: 'enum' },
+      { ...item, label: 'STOP TRIG', kind: 'action' },
+      { ...item, label: 'INTRO REC', kind: 'boolean' },
+    ] });
+    expect(ink(frame, 0, 10, 32, 22)).toBeGreaterThan(0);
+    expect(ink(frame, 32, 10, 128, 52)).toBe(0);
+    for (const x of [0, 32, 64, 96]) expect(ink(frame, x, 53, x + 32, 64)).toBeGreaterThan(0);
   });
 
   it('uses the five-dot eng04 M on the documented first MENU page', () => {
@@ -129,7 +144,8 @@ describe('RC-505 Manual LCD scene', () => {
     expect(ink(frame, 16, 23, 21, 26)).toBe(15);
     expect(ink(frame, 22, 23, 27, 26)).toBe(0);
     expect(ink(frame, 22, 47, 27, 50)).toBe(15);
-    expect(ink(frame, 48, 22, 59, 42)).toBe(0);
+    expect(ink(frame, 33, 13, 47, 19)).toBe(0);
+    expect(ink(frame, 48, 22, 59, 50)).toBe(0);
   });
 });
 

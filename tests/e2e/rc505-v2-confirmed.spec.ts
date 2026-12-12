@@ -8,6 +8,7 @@ const track = (page: Page, id: number) => page.locator(`[data-track-id="${id}"]`
 const record = (page: Page, id: number) => track(page, id).locator('[data-panel-control="record-play"]');
 
 test.beforeEach(async ({ page }) => {
+  await page.addInitScript(() => performance.setResourceTimingBufferSize(2000));
   await page.setViewportSize({ width: 1920, height: 1080 });
   await page.goto('/?audio=browser&ui=classic');
   await expect(lcd(page)).toHaveAttribute('data-classic-screen', 'memory-number');
@@ -30,7 +31,7 @@ test('LOOP K1 selects the track and plain Play EXIT locates it without navigatin
   await key(page, 'exit').click();
   await expect(stop).toHaveClass(/locate-track/);
   await expect(lcd(page)).toHaveAttribute('data-classic-screen', 'memory-number');
-  await expect(lcd(page).getByRole('status')).toHaveText('CURRENT TRACK 3');
+  await expect(page.getByTestId('panel-feedback')).toHaveText('CURRENT TRACK 3');
 });
 
 test('LOOP PLAY has three pages with paired rotary and push controls on the track list page', async ({ page }, info) => {
@@ -122,7 +123,10 @@ test('live Browser QUICK CLEAR removes one recorded buffer and preserves the oth
   await startBrowserAudio(page);
   const select = (id: number) => track(page, id).locator('[data-track-control="select"]');
   const buffers = () => page.evaluate(async () => {
-    const { AudioEngine } = await import('/src/audio/AudioEngine.ts');
+    const url = performance.getEntriesByType('resource').find(entry =>
+      new URL(entry.name).pathname === '/src/audio/AudioEngine.ts')?.name;
+    if (!url) throw Error('Missing mounted AudioEngine');
+    const { AudioEngine } = await import(url) as typeof import('../../src/audio/AudioEngine');
     return AudioEngine.getInstance().tracks.slice(0, 2).map((item) => 'committedLoopDurationSeconds' in item ? item.committedLoopDurationSeconds ?? 0 : 0);
   });
   for (const id of [1, 2]) {

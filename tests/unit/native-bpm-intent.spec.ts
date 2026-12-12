@@ -48,6 +48,41 @@ function setup() {
 }
 
 describe('Native user BPM intent and confirmed revision', () => {
+  it.each([false, true])('adopts a confirmed first-take estimate without echoing it (user edit: %s)', async edit => {
+    const { engine, transport, bridge, requests } = setup();
+    const before = { ...status(hostA, 120, 0, '0'.repeat(32)), nativeTempoRecordProvenanceVersion: 1 };
+    const estimate = { ...status(hostA, 111.25, 1, '0'.repeat(32)), nativeTempoRecordProvenanceVersion: 1 };
+    engine.applyStatus(before);
+    const token = { bpm: transport.bpm, revision: transport.tempoMutationRevision };
+    let release!: () => void;
+    const releasing = new Promise<void>(resolve => { release = resolve; });
+    const confirm = vi.fn(async () => estimate);
+    const releaseReceipt = vi.fn(() => releasing);
+    Object.assign(bridge, { confirmTrackTempoProvenance: confirm, releaseTrackTempoConfirmation: releaseReceipt });
+    const pending = engine.confirmCommittedTakeTempo(1, token, 9);
+    await vi.waitFor(() => expect(releaseReceipt).toHaveBeenCalledOnce());
+    expect(confirm).toHaveBeenCalledWith(1, 9, token, undefined);
+    if (edit) transport.setBpm(128);
+    // A regular status poll can also see the estimate before the barrier releases.
+    engine.applyStatus(estimate);
+    expect(transport.bpm).toBe(120);
+    expect(transport.tempoMutationRevision).toBe(token.revision);
+    release();
+    await pending;
+    expect(transport.bpm).toBe(edit ? 128 : 111.25);
+    expect(engine.confirmedTempoRevision).toBe(1);
+    if (edit) {
+      await vi.waitFor(() => expect(requests).toHaveLength(1));
+      expect(requests[0]!.bpm).toBe(128);
+      requests[0]!.resolve(status(hostA, 128, 2, intentA));
+      await vi.waitFor(() => expect(engine.localTempoIntent).toBeNull());
+    } else {
+      expect(engine.localTempoIntent).toBeNull();
+      expect(bridge.setRhythm).not.toHaveBeenCalled();
+    }
+    expect(transport.tempoMutationRevision).toBe(token.revision + 1);
+  });
+
   it('keeps 128 when 126 ACK arrives and rejects a later older poll after 128 ACK', async () => {
     const { engine, transport, requests } = setup();
     transport.setBpm(126);

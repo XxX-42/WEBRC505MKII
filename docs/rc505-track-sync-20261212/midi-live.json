@@ -1,0 +1,603 @@
+{
+  "setup": {
+    "ui": 5192,
+    "host": 18764,
+    "audio": "ASIO RC-505mk2 3/4 -> 7/8",
+    "rateHz": 48000,
+    "actualBufferFrames": 48,
+    "track": 5,
+    "meter": "4/4",
+    "measure": 1,
+    "loopSync": true,
+    "tempoSync": true,
+    "transport": "REC via page, automatic playback after one measure",
+    "reference": "WinMM RC-505MK2 F8, receive only, no MIDI Start or Stop"
+  },
+  "method": "Unwrapped loop progress x 4 minus midpoint of bracketing F8 counts / 24. Relative to first 5 s median. Positive means software ahead. HTTP timing and MIDI tick quantization limit resolution. No physical loopback or absolute bar position inferred.",
+  "runs": {
+    "oldHost": {
+      "seconds": 139.99711,
+      "samples": 1117,
+      "incomingF8": 7168,
+      "timingSource": "RC-505MK2",
+      "receive": true,
+      "send": false,
+      "startMode": "off",
+      "internalRhythmEnabled": false,
+      "measuredBpm": 127.99371,
+      "tapOnsetsMsAfterPointerDown": [
+        352,
+        852,
+        1353,
+        1852,
+        2352
+      ],
+      "recorded": null,
+      "nominalBeatsPerLoop": 4,
+      "loopsUnwrapped": 77.59519,
+      "maxSampleGapMs": 131.95,
+      "maxCursorPublicationGapMs": 151.0,
+      "stagnantCursorPairs": 9,
+      "elapsedMinusSampleClockMs": 3655.11,
+      "xrunAggregateDelta": 0,
+      "midiStateSamples": {
+        "locked": 1117
+      },
+      "maxBracketPulses": 3,
+      "medianBracketPulses": 1,
+      "phaseMs": {
+        "firstToLastMedian5s": 5579.017,
+        "rawLastMinusFirst": 5501.022,
+        "absoluteP50": 3813.046,
+        "absoluteP95": 5473.311,
+        "absoluteP99": 5609.814,
+        "worstSigned": 5671.894,
+        "worstAtSeconds": 139.24444,
+        "worstBeats": 12.09945,
+        "minuteEndMedians5s": [
+          2984.318,
+          5181.696
+        ]
+      },
+      "meterTrack5": {
+        "samples": 0,
+        "nonSilentSamples": 0,
+        "peak": null
+      },
+      "midiDeltaSinceLock": null,
+      "restored": {
+        "sameSettings": true,
+        "sameOtherTracks": true,
+        "fifth": "Stopped",
+        "midi": true,
+        "history": {
+          "1": [
+            "undo"
+          ],
+          "2": [],
+          "3": [],
+          "4": [],
+          "5": [
+            "undo"
+          ]
+        },
+        "xruns": 0
+      },
+      "sha256Rows": "dca15701e3bc7ad809a15e17866bf97098de9f3ed646e12dcc3189402cefe61a",
+      "firstRedAfterPointerDownMs": 1353,
+      "track5RecColorEventsMs": [
+        [
+          154,
+          "red"
+        ],
+        [
+          2056,
+          "green"
+        ]
+      ],
+      "tempoStoredBeforeTest": 120.0,
+      "hostBeatsMinusF8Change": -6.80302,
+      "trackBeatsMinusF8Change": 11.90132,
+      "nativeSampleFrameDelta": 6544416,
+      "pulseCountDeltaVs128bpm": 0.148,
+      "clockTrace": {
+        "quarterNotesStart": 9235.2242339661,
+        "quarterNotesEnd": 9526.179256862779,
+        "cursorProgressStart": 0.06097276508808136,
+        "cursorProgressEnd": 0.656165599822998,
+        "wraps": 77
+      },
+      "interrupted": true,
+      "comment": "The recording metadata endpoint was read manually at 120 BPM. Its response and a dedicated track meter trace were not saved for this baseline. Stopped test track was subsequently cleared after ownership verification.",
+      "timelineColumns": [
+        "elapsedSeconds",
+        "phaseBeatsMedianLast5s",
+        "MIDIClocksSinceFirstRead",
+        "elapsedMinusAudioFrameClockMs"
+      ],
+      "timeline": [
+        [
+          30,
+          2.74663,
+          1534,
+          445.8
+        ],
+        [
+          60,
+          6.36623,
+          3069,
+          746.16
+        ],
+        [
+          90,
+          9.34598,
+          4604,
+          1321.98
+        ],
+        [
+          120,
+          11.05374,
+          6140,
+          2490.49
+        ]
+      ]
+    },
+    "tempoCorrection": {
+      "seconds": 600.04628,
+      "samples": 4787,
+      "incomingF8": 30723,
+      "timingSource": "RC-505MK2",
+      "receive": true,
+      "send": false,
+      "startMode": "off",
+      "internalRhythmEnabled": false,
+      "measuredBpm": 128.00263,
+      "tapOnsetsMsAfterPointerDown": [
+        3,
+        473,
+        942,
+        1410,
+        1877,
+        2346
+      ],
+      "recorded": {
+        "channels": 2,
+        "contentRevision": 4,
+        "frameCount": 89984,
+        "ok": true,
+        "originalTempoBpm": 128.02275960170698,
+        "sampleFormat": "float32le",
+        "sampleRate": 48000,
+        "trackId": 5
+      },
+      "nominalBeatsPerLoop": 4,
+      "loopsUnwrapped": 319.38874,
+      "maxSampleGapMs": 156.06,
+      "maxCursorPublicationGapMs": 152.0,
+      "stagnantCursorPairs": 11,
+      "elapsedMinusSampleClockMs": 4448.28,
+      "xrunAggregateDelta": 0,
+      "midiStateSamples": {
+        "locked": 4773,
+        "relocking": 14
+      },
+      "maxBracketPulses": 7,
+      "medianBracketPulses": 1,
+      "phaseMs": {
+        "firstToLastMedian5s": -1239.139,
+        "rawLastMinusFirst": -1204.689,
+        "absoluteP50": 99.87,
+        "absoluteP95": 1248.53,
+        "absoluteP99": 1383.613,
+        "worstSigned": -1460.32,
+        "worstAtSeconds": 558.28569,
+        "worstBeats": -3.11541,
+        "minuteEndMedians5s": [
+          -840.389,
+          98.72,
+          98.3,
+          95.015,
+          99.912,
+          98.946,
+          99.488,
+          98.547,
+          -1093.943,
+          -1239.139
+        ]
+      },
+      "meterTrack5": {
+        "samples": 540,
+        "nonSilentSamples": 540,
+        "peak": 0.004181008320301771
+      },
+      "midiDeltaSinceLock": {
+        "pulsesIn": 30964,
+        "pulsesOut": 0,
+        "missingPulses": 22,
+        "duplicatePulses": 17,
+        "droppedInput": 0,
+        "startsIn": 0,
+        "stopsIn": 0,
+        "startsOut": 0,
+        "stopsOut": 0
+      },
+      "restored": {
+        "sameSettings": true,
+        "sameOtherTracks": true,
+        "fifth": "Empty",
+        "midi": true,
+        "history": {
+          "1": [],
+          "2": [],
+          "3": [],
+          "4": [],
+          "5": [
+            "undo"
+          ]
+        },
+        "xruns": 0
+      },
+      "sha256Rows": "58b96ade0560ec926b9e419ca1700fa6ef256c5fdc6151220a2297c3cd2401d2",
+      "firstRedAfterPointerDownMs": 3,
+      "track5RecColorEventsMs": [
+        [
+          153,
+          "red"
+        ],
+        [
+          2054,
+          "green"
+        ]
+      ],
+      "tempoStoredBeforeTest": 120.0,
+      "hostBeatsMinusF8Change": -2.65083,
+      "trackBeatsMinusF8Change": -2.64355,
+      "nativeSampleFrameDelta": 28588704,
+      "pulseCountDeltaVs128bpm": 0.63,
+      "clockTrace": {
+        "quarterNotesStart": 29.42332720567259,
+        "quarterNotesEnd": 1307.00384349802,
+        "cursorProgressStart": 0.009234975092113018,
+        "cursorProgressEnd": 0.3979707360267639,
+        "wraps": 319
+      },
+      "interrupted": false,
+      "sha256Host": "E27994EC2A279F5FB7721FB29A0FEA69310348CABA76A9B9B06ADF863CE81202",
+      "timelineColumns": [
+        "elapsedSeconds",
+        "phaseBeatsMedianLast5s",
+        "MIDIClocksSinceFirstRead",
+        "elapsedMinusAudioFrameClockMs"
+      ],
+      "timeline": [
+        [
+          30,
+          -0.1874,
+          1533,
+          150.03
+        ],
+        [
+          60,
+          -1.79287,
+          3067,
+          1153.34
+        ],
+        [
+          90,
+          -0.61978,
+          4606,
+          1174.68
+        ],
+        [
+          120,
+          0.21061,
+          6140,
+          1174.82
+        ],
+        [
+          150,
+          0.21024,
+          7674,
+          1174.8
+        ],
+        [
+          180,
+          0.20971,
+          9214,
+          1174.66
+        ],
+        [
+          210,
+          0.21236,
+          10748,
+          1176.49
+        ],
+        [
+          240,
+          0.2027,
+          12283,
+          1288.22
+        ],
+        [
+          270,
+          0.2111,
+          13822,
+          1312.06
+        ],
+        [
+          300,
+          0.21315,
+          15357,
+          1288.87
+        ],
+        [
+          330,
+          0.21232,
+          16890,
+          1312.84
+        ],
+        [
+          360,
+          0.21109,
+          18430,
+          1314.56
+        ],
+        [
+          390,
+          0.21119,
+          19965,
+          1450.85
+        ],
+        [
+          420,
+          0.21225,
+          21498,
+          1452.11
+        ],
+        [
+          450,
+          0.20813,
+          23038,
+          1464.56
+        ],
+        [
+          480,
+          0.21024,
+          24572,
+          1439.77
+        ],
+        [
+          510,
+          0.20779,
+          26112,
+          1452.66
+        ],
+        [
+          540,
+          -2.33379,
+          27647,
+          3197.55
+        ],
+        [
+          570,
+          -2.71859,
+          29182,
+          4020.75
+        ],
+        [
+          600,
+          -2.64355,
+          30716,
+          4447.11
+        ]
+      ]
+    },
+    "clockCorrection": {
+      "seconds": 454.98418,
+      "samples": 3609,
+      "incomingF8": 23295,
+      "timingSource": "RC-505MK2",
+      "receive": true,
+      "send": false,
+      "startMode": "off",
+      "internalRhythmEnabled": false,
+      "measuredBpm": 127.99896,
+      "tapOnsetsMsAfterPointerDown": [
+        6,
+        473,
+        942,
+        1411,
+        1879,
+        2349
+      ],
+      "recorded": {
+        "channels": 2,
+        "contentRevision": 4,
+        "frameCount": 90005,
+        "ok": true,
+        "originalTempoBpm": 127.99288928392868,
+        "sampleFormat": "float32le",
+        "sampleRate": 48000,
+        "trackId": 5
+      },
+      "nominalBeatsPerLoop": 4,
+      "loopsUnwrapped": 239.02097,
+      "maxSampleGapMs": 175.51,
+      "maxCursorPublicationGapMs": 200.0,
+      "stagnantCursorPairs": 29,
+      "elapsedMinusSampleClockMs": 14463.18,
+      "xrunAggregateDelta": 0,
+      "midiStateSamples": {
+        "locked": 3591,
+        "relocking": 18
+      },
+      "maxBracketPulses": 3,
+      "medianBracketPulses": 1,
+      "phaseMs": {
+        "firstToLastMedian5s": -6882.99,
+        "rawLastMinusFirst": -6816.214,
+        "absoluteP50": 2697.675,
+        "absoluteP95": 6581.605,
+        "absoluteP99": 6869.647,
+        "worstSigned": -6968.314,
+        "worstAtSeconds": 448.93234,
+        "worstBeats": -14.86562,
+        "minuteEndMedians5s": [
+          -311.854,
+          -127.067,
+          -1982.978,
+          -2660.721,
+          -3768.41,
+          -5674.797,
+          -6566.578
+        ]
+      },
+      "meterTrack5": {
+        "samples": 3609,
+        "nonSilentSamples": 3609,
+        "peak": 0.004414311144500971
+      },
+      "midiDeltaSinceLock": null,
+      "restored": {
+        "sameSettings": true,
+        "sameOtherTracks": true,
+        "fifth": "Empty",
+        "midi": true,
+        "history": {
+          "1": [],
+          "2": [],
+          "3": [],
+          "4": [],
+          "5": [
+            "undo"
+          ]
+        },
+        "xruns": 0
+      },
+      "sha256Rows": "b3f38b5ea4bbfccd0c4d75743aa44cc3c871e3667703206c591d495ca398c002",
+      "firstRedAfterPointerDownMs": 6,
+      "track5RecColorEventsMs": [
+        [
+          252,
+          "red"
+        ],
+        [
+          2054,
+          "green"
+        ]
+      ],
+      "tempoStoredBeforeTest": 120.0,
+      "hostBeatsMinusF8Change": -14.68772,
+      "trackBeatsMinusF8Change": -14.68359,
+      "nativeSampleFrameDelta": 21145008,
+      "pulseCountDeltaVs128bpm": -0.19,
+      "clockTrace": {
+        "quarterNotesStart": 47.51348675661738,
+        "quarterNotesEnd": 1003.5754303395422,
+        "cursorProgressStart": 0.01273262593895197,
+        "cursorProgressEnd": 0.033698126673698425,
+        "wraps": 239
+      },
+      "interrupted": true,
+      "sha256Host": "E695F887C5980EB3B1C0A31FB142864325E64BFB301C63FFBBFD0C3E9855D69D",
+      "timelineColumns": [
+        "elapsedSeconds",
+        "phaseBeatsMedianLast5s",
+        "MIDIClocksSinceFirstRead",
+        "elapsedMinusAudioFrameClockMs"
+      ],
+      "timeline": [
+        [
+          30,
+          -0.00859,
+          1534,
+          297.54
+        ],
+        [
+          60,
+          -0.66528,
+          3066,
+          731.48
+        ],
+        [
+          90,
+          -0.04673,
+          4603,
+          864.29
+        ],
+        [
+          120,
+          -0.27107,
+          6143,
+          1308.36
+        ],
+        [
+          150,
+          -2.03132,
+          7675,
+          2764.86
+        ],
+        [
+          180,
+          -4.23032,
+          9212,
+          4647.02
+        ],
+        [
+          210,
+          -5.04784,
+          10748,
+          5219.36
+        ],
+        [
+          240,
+          -5.67616,
+          12285,
+          6098.56
+        ],
+        [
+          270,
+          -7.23106,
+          13819,
+          7447.64
+        ],
+        [
+          300,
+          -8.03921,
+          15354,
+          8471.82
+        ],
+        [
+          330,
+          -11.15783,
+          16892,
+          10394.17
+        ],
+        [
+          360,
+          -12.10614,
+          18431,
+          11414.48
+        ],
+        [
+          390,
+          -12.51015,
+          19967,
+          12606.3
+        ],
+        [
+          420,
+          -14.00859,
+          21501,
+          13472.05
+        ],
+        [
+          450,
+          -14.27817,
+          23038,
+          14473.66
+        ]
+      ]
+    }
+  }
+}

@@ -263,6 +263,19 @@ add_executable(project_archive_codec_interop tests/project_archive_codec_interop
 target_link_libraries(project_archive_codec_interop PRIVATE native_project_archive_codec)
 enable_strict_warnings(project_archive_codec_interop)
 
+# Exercise the shared timing code in all Native builds without opening devices.
+function(add_rc505_timing_test target source)
+  add_executable(${target} tests/${source})
+  target_include_directories(${target} PRIVATE include)
+  enable_strict_warnings(${target})
+  add_test(NAME ${target} COMMAND ${target})
+endfunction()
+
+add_rc505_timing_test(tempo_playback_tests tempo_playback_test.cpp)
+add_rc505_timing_test(native_midi_clock_tests native_midi_clock_test.cpp)
+add_rc505_timing_test(rc505_transport_tests rc505_transport_tests.cpp)
+target_sources(rc505_transport_tests PRIVATE src/looper_core.cpp src/dsp_primitives.cpp)
+
 if(NATIVE_PORTABLE_TESTS_ONLY)
 
   add_library(native_dsp_portable STATIC ${native_portable_sources})
@@ -915,6 +928,14 @@ if(NATIVE_BRIDGE_SIMULATION_ONLY)
   enable_native_preamp_experimental_adaa(native_audio_core_simulation)
   enable_rubberband_hq(native_audio_core_simulation)
 
+  add_executable(looper_core_tests tests/looper_core_tests.cpp)
+  target_link_libraries(looper_core_tests PRIVATE native_audio_core_simulation)
+  enable_strict_warnings(looper_core_tests)
+
+  add_executable(native_rhythm_tests tests/native_rhythm_tests.cpp)
+  target_link_libraries(native_rhythm_tests PRIVATE native_audio_core_simulation)
+  enable_strict_warnings(native_rhythm_tests)
+
   add_executable(project_archive_codec_tests tests/project_archive_codec_tests.cpp)
   target_link_libraries(project_archive_codec_tests PRIVATE native_project_archive_codec)
   enable_strict_warnings(project_archive_codec_tests)
@@ -933,6 +954,11 @@ if(NATIVE_BRIDGE_SIMULATION_ONLY)
   enable_native_preamp_experimental_adaa(native_audio_core_simulation_test_support)
   enable_rubberband_hq(native_audio_core_simulation_test_support)
 
+  add_executable(rc505_macro_pcm_tests tests/rc505_macro_pcm_tests.cpp)
+  target_link_libraries(rc505_macro_pcm_tests PRIVATE native_audio_core_simulation_test_support)
+  enable_strict_warnings(rc505_macro_pcm_tests)
+  add_test(NAME rc505_macro_pcm_tests COMMAND rc505_macro_pcm_tests)
+
   add_executable(native_memory_tests tests/native_audio_callback_tests.cpp)
   target_link_libraries(native_memory_tests PRIVATE native_audio_core_simulation_test_support)
   target_compile_definitions(native_memory_tests PRIVATE NATIVE_MEMORY_TESTS_ONLY=1)
@@ -945,7 +971,7 @@ if(NATIVE_BRIDGE_SIMULATION_ONLY)
   else()
     target_compile_options(native_track_mark_tests PRIVATE -Wno-mismatched-new-delete)
   endif()
-  add_executable(native_bridge_host_simulation src/native_bridge_host.cpp)
+  add_executable(native_bridge_host_simulation src/native_bridge_host.cpp src/native_midi_host.cpp)
   target_link_libraries(native_bridge_host_simulation PRIVATE
     native_audio_core_simulation
     httplib::httplib
@@ -959,6 +985,8 @@ if(NATIVE_BRIDGE_SIMULATION_ONLY)
 
   find_package(Python3 COMPONENTS Interpreter REQUIRED)
   enable_testing()
+  add_test(NAME looper_core_tests COMMAND looper_core_tests)
+  add_test(NAME native_rhythm_tests COMMAND native_rhythm_tests)
   add_test(NAME native_catalog_ack_tests COMMAND native_catalog_ack_tests)
   add_test(NAME native_track_mark_tests COMMAND native_track_mark_tests)
   add_test(NAME project_archive_codec_tests COMMAND project_archive_codec_tests)
@@ -979,6 +1007,14 @@ if(NATIVE_BRIDGE_SIMULATION_ONLY)
     COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/native_pan_http_simulation_test.py
       $<TARGET_FILE:native_bridge_host_simulation>)
   set_tests_properties(native_pan_http_simulation PROPERTIES RUN_SERIAL TRUE TIMEOUT 60)
+  add_test(NAME native_rc505_settings_http_simulation
+    COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/native_rc505_settings_http_simulation_test.py
+      $<TARGET_FILE:native_bridge_host_simulation>)
+  set_tests_properties(native_rc505_settings_http_simulation PROPERTIES RUN_SERIAL TRUE TIMEOUT 60)
+  add_test(NAME native_midi_http_simulation
+    COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/native_midi_http_simulation_test.py
+      $<TARGET_FILE:native_bridge_host_simulation>)
+  set_tests_properties(native_midi_http_simulation PROPERTIES RUN_SERIAL TRUE TIMEOUT 60)
   add_test(NAME native_bounce_http_simulation
     COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/native_bounce_http_simulation_test.py
       $<TARGET_FILE:native_bridge_host_simulation>)
@@ -1102,7 +1138,7 @@ add_native_callback_telemetry_tests(native_audio_core)
 enable_native_preamp_experimental_adaa(native_audio_core)
 enable_rubberband_hq(native_audio_core)
 
-add_executable(native_bridge_host src/native_bridge_host.cpp)
+add_executable(native_bridge_host src/native_bridge_host.cpp src/native_midi_host.cpp)
 if(NOT NATIVE_BRIDGE_LISTEN_PORT MATCHES "^[1-9][0-9]*$" OR NATIVE_BRIDGE_LISTEN_PORT GREATER 65535)
   message(FATAL_ERROR "NATIVE_BRIDGE_LISTEN_PORT must be an integer from 1 to 65535.")
 endif()
@@ -1125,7 +1161,7 @@ if(ENABLE_ASIO AND EXISTS "${ASIOSDK_DIR}/LICENSE.txt")
       "$<TARGET_FILE_DIR:native_bridge_host>/THIRD_PARTY/steinberg-asio/LICENSE.txt")
 endif()
 if(WIN32)
-  target_link_libraries(native_bridge_host PRIVATE ws2_32 bcrypt)
+  target_link_libraries(native_bridge_host PRIVATE ws2_32 bcrypt winmm)
 endif()
 
 add_executable(looper_core_tests

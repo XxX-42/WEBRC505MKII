@@ -1,5 +1,7 @@
 #pragma once
 
+#include "tempo_playback.hpp"
+
 #include <cstddef>
 #include <cstdint>
 #include <array>
@@ -156,6 +158,16 @@ public:
     // only. Setting the mode never edits PCM and performs no allocation.
     [[nodiscard]] bool setDubMode(NativeDubMode mode) noexcept;
     [[nodiscard]] NativeDubMode dubMode() const noexcept { return dubMode_; }
+    // Output frames, independent of the source cursor. Changing a setting
+    // only affects future commands, even while a stop is pending.
+    void setPlaybackModes(bool fadeIn, int stopMode, std::uint64_t inFrames, std::uint64_t outFrames) noexcept;
+    [[nodiscard]] int pendingStopMode() const noexcept { return envelope_.pendingStop; }
+    [[nodiscard]] bool stopPending() const noexcept { return pendingStopMode() != 0; }
+    bool setTempoPlayback(double ratio, bool keepPitch, bool atLoopEnd,
+                          int speed = -1, double referenceBeat = -1,
+                          double framesPerBeat = 0, double maxAdjustBeats = 0) noexcept;
+    [[nodiscard]] double tempoRatio() const noexcept { return tempo_.ratio(); }
+    [[nodiscard]] bool tempoPending() const noexcept { return tempo_.pending(); }
     ProcessStats process(
         const float* inputInterleaved,
         float* outputInterleaved,
@@ -252,21 +264,38 @@ public:
 
 private:
     void clearLoop();
+    void stopPlayback() noexcept;
+    enum StopMode : int { Immediate = 0, Fade = 1, LoopEnd = 2 };
+    struct PlaybackEnvelope {
+        StopMode pendingStop = Immediate;
+        std::uint64_t duration = 0U;
+        std::uint64_t remaining = 0U;
+        float gain = 1.0f;
+        float fadeOutStart = 1.0f;
+        void apply(float& left, float& right) noexcept;
+    };
     static float clampSample(float value) noexcept;
     [[nodiscard]] double wrappedLoopPosition(double position) const noexcept;
     void readLoopAt(double position, bool useLagrange4, float& left, float& right) const noexcept;
     void readCanonicalLoopAt(double position, bool useLagrange4, bool reverse, float& left, float& right) const noexcept;
     [[nodiscard]] double beatShiftPosition(double canonicalPosition, double normalizedOffset) const noexcept;
+    struct AlignmentFade {
+        std::size_t head = 0, remaining = 0, total = 0;
+        TempoPlayback tempo{};
+    };
     struct PlaybackCursor {
         std::size_t playhead;
         std::size_t fadeRemaining;
         double vinylPosition;
         double vinylSpeed;
         double vinylAcceleration;
+        TempoPlayback tempo;
+        AlignmentFade alignment;
     };
     [[nodiscard]] PlaybackCursor playbackCursor() const noexcept;
     void commitPlaybackCursor(const PlaybackCursor& cursor) noexcept;
-    void readPlayingFrame(PlaybackCursor& cursor, float& left, float& right) const noexcept;
+    [[nodiscard]] bool readPlayingFrame(PlaybackCursor& cursor, PlaybackEnvelope& envelope,
+        float& left, float& right) const noexcept;
     void advanceVinylPlatter(PlaybackCursor& cursor) const noexcept;
     [[nodiscard]] LoopTransportStatus transportStatusForState() const noexcept;
     void updateBeatShiftOffsets() noexcept;
@@ -291,6 +320,13 @@ private:
     LoopTransportConfig loopTransportConfig_{};
     LoopTransportConfig previousLoopTransportConfig_{};
     NativeDubMode dubMode_ = NativeDubMode::Overdub;
+    StopMode stopMode_ = Immediate;
+    std::uint64_t fadeInFrames_ = 0U;
+    std::uint64_t fadeOutFrames_ = 0U;
+    PlaybackEnvelope envelope_{};
+    TempoPlayback tempo_{};
+    AlignmentFade alignment_{};
+    int configuredSpeed_ = -1;
     std::size_t transportFadeFrames_ = 0U;
     std::size_t transportFadeRemaining_ = 0U;
     double fadeStartVinylPosition_ = 0.0;

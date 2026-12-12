@@ -1,10 +1,19 @@
 import { expect, test } from '@playwright/test';
-import { startBrowserAudio } from './uiHelpers';
+import { startJsCapture } from './jsCaptureFixture';
+
+test.beforeEach(async ({ page }) => {
+  await startJsCapture(page, 'tech');
+  await page.evaluate(async () => {
+    // The Classic-only entry no longer includes the legacy source editor.
+    // Exercise its production component with the app's own Vue runtime.
+    if (document.querySelector('.top-panel')) return;
+    const { createApp } = await import('/tests/e2e/vueFixture.ts');
+    const { default: TopPanel } = await import('/src/components/TopPanel.vue');
+    createApp(TopPanel).mount(document.body.appendChild(document.createElement('div')));
+  });
+});
 
 test('applies BEAT SHIFT to one selected stored loop and audibly starts at its source offset', async ({ page }) => {
-  await page.goto('/?audio=browser&ui=tech');
-  await startBrowserAudio(page);
-
   const panel = page.locator('.top-panel [data-panel="track-fx"]');
   await panel.getByLabel('Track FX target').selectOption('2');
   const editor = panel.locator('[data-loop-transport-editor]');
@@ -19,17 +28,15 @@ test('applies BEAT SHIFT to one selected stored loop and audibly starts at its s
   await expect(editor.getByTestId('loop-transport-status')).toContainText('APPLIED');
 
   const audio = await page.evaluate(async () => {
-    const { AudioEngine } = await import('/src/audio/AudioEngine.ts');
-    const { Transport } = await import('/src/core/Transport.ts');
-    const engine = AudioEngine.getInstance();
+    const { engine, transport } = window.__rc505JsCapture;
     if (engine.getMode() !== 'browser' || engine.tracks.length !== 5) throw new Error('Browser track engine is not ready');
-    const browserEngine = (engine as any).browser;
+    const browserEngine = (engine as any).browserEngine;
     const context = browserEngine.context as AudioContext;
     if (typeof context.createAnalyser !== 'function') {
       throw new Error(`Unexpected audio context: engineMode=${engine.getMode()} browserType=${browserEngine?.constructor?.name} contextType=${context?.constructor?.name} browserKeys=${Object.keys(browserEngine ?? {}).join(',')}`);
     }
     await context.resume();
-    Transport.getInstance().setBpm(120);
+    transport.setBpm(120);
     const track = engine.tracks[1] as any;
     const buffer = context.createBuffer(1, context.sampleRate, context.sampleRate);
     const pcm = buffer.getChannelData(0);
@@ -56,7 +63,7 @@ test('applies BEAT SHIFT to one selected stored loop and audibly starts at its s
     const routeStatus = browserEngine.getTrackTransportStatus()[1];
     const siblingRouteStatus = browserEngine.getTrackTransportStatus()[0];
     track.stop();
-    Transport.getInstance().stop();
+    transport.stop();
     return {
       contextState: context.state,
       sampleRate: context.sampleRate,
@@ -81,9 +88,6 @@ test('applies BEAT SHIFT to one selected stored loop and audibly starts at its s
 });
 
 test('VINYL FLICK speed is independent of dry/wet mix on one real Browser loop source', async ({ page }) => {
-  await page.goto('/?audio=browser&ui=tech');
-  await startBrowserAudio(page);
-
   const panel = page.locator('.top-panel [data-panel="track-fx"]');
   await panel.getByLabel('Track FX target').selectOption('2');
   const editor = panel.locator('[data-loop-transport-editor]');
@@ -101,10 +105,9 @@ test('VINYL FLICK speed is independent of dry/wet mix on one real Browser loop s
   await expect(editor.getByTestId('loop-transport-status')).toContainText('APPLIED');
 
   const spectra = await page.evaluate(async () => {
-    const { AudioEngine } = await import('/src/audio/AudioEngine.ts');
-    const engine = AudioEngine.getInstance();
+    const { engine } = window.__rc505JsCapture;
     if (engine.getMode() !== 'browser' || engine.tracks.length !== 5) throw new Error('Browser track engine is not ready');
-    const browserEngine = (engine as any).browser;
+    const browserEngine = (engine as any).browserEngine;
     const context = browserEngine.context as AudioContext;
     await context.resume();
 

@@ -54,7 +54,9 @@ describe('RC-505 Classic LCD state machine', () => {
     let state = send(createRc505DisplayState(), { type: 'OPEN_ROOT', root: 'menu' });
     const menuItems = getRc505RootItems('menu');
     expect(menuItems.map((item) => item.label)).toEqual(['INPUT', 'OUTPUT', 'MIXER', 'CTL FUNC', 'ASSIGN', 'USB', 'MIDI', 'SETUP', 'FACTORY RESET']);
-    expect(menuItems.find((item) => item.id === 'assign')?.reason).toBeTruthy();
+    const assign = send(state, { type: 'PAGE', direction: 1 }, { type: 'ENCODER_PRESS', encoderIndex: 1 });
+    expect(assign.view).toMatchObject({ kind: 'editor', category: 'assign' });
+    expect(send(assign, { type: 'EXIT' }).view).toMatchObject({ kind: 'menu-root', pageIndex: 1, selectedIndex: 4 });
 
     state = send(state, { type: 'PAGE', direction: 1 }, { type: 'PAGE', direction: 1 });
     expect(state.view).toEqual({ kind: 'menu-root', pageIndex: 2, selectedIndex: 7 });

@@ -16,6 +16,33 @@ const originalMeter = [...Transport.getInstance().timeSignature] as [number, num
 const originalBpm = Transport.getInstance().bpm;
 afterEach(() => { Transport.getInstance().bpm = originalBpm; Transport.getInstance().timeSignature = originalMeter; Worklet.instances = []; vi.unstubAllGlobals(); });
 describe('Official parameters reach every Browser bank consistently', () => {
+  it('exposes rendered controls only in live bank snapshots, separate from saved controls', async () => {
+    vi.stubGlobal('AudioWorkletNode', Worklet);
+    vi.stubGlobal('location', { search: '?dsp=js' });
+    const engine = engineHarness();
+    engine.setFxType('input', 0, 'DIST');
+    const state = engine as unknown as {
+      inputFxInstances: BrowserWorkletFX[];
+      getSharedFxRecoverySnapshot(location: 'input'): readonly object[];
+    };
+    const fx = state.inputFxInstances[0]!;
+    await fx.ready;
+    engine.setFxNamedParameters('input', 0, { official_dist: 66 });
+    const revision = fx.requestedRevision;
+    expect(engine.getSharedFxSnapshot('input')[0]).toMatchObject({ requestedRevision: revision, applied: null });
+    const port = Worklet.instances[0]!.port as unknown as { onmessage(event: { data: unknown }): void };
+    port.onmessage({ data: { type: 'configure-applied', algorithm: 'distortion', revision, frame: 128, parameters: { official_dist: 66 } } });
+    engine.setFxNamedParameters('input', 0, { official_dist: 23 });
+    expect(engine.getSharedFxSnapshot('input')[0]).toMatchObject({
+      parameters: { official_dist: 23 }, requestedRevision: revision + 1,
+      applied: { revision, frame: 128, parameters: { official_dist: 66 } },
+    });
+    const saved = state.getSharedFxRecoverySnapshot('input')[0];
+    expect(saved).not.toHaveProperty('applied');
+    expect(saved).not.toHaveProperty('requestedRevision');
+    fx.dispose();
+  });
+
   it('initializes and updates Input/shared Track tempo at the real transport BPM', async () => {
     vi.stubGlobal('AudioWorkletNode', Worklet);
     Transport.getInstance().bpm = 165;

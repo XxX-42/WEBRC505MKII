@@ -1,15 +1,12 @@
 import { expect, test } from '@playwright/test';
-import { startBrowserAudio } from './uiHelpers';
+import { startJsCapture } from './jsCaptureFixture';
 
 test('real Browser Memory stages FX and jointly acknowledged gates before replacing five PCM loops', async ({ page }) => {
-  await page.goto('/?audio=browser');
-  await startBrowserAudio(page);
+  await startJsCapture(page);
   const result = await page.evaluate(async () => {
     const load = (path: string) => (new Function('path', 'return import(path)') as (path: string) => Promise<any>)(path);
-    const { AudioEngine } = await load('/src/audio/AudioEngine.ts');
-    const { TrackAudio } = await load('/src/audio/TrackAudio.ts');
-    const facade = AudioEngine.getInstance();
-    const engine = facade.tracks[0].engine;
+    const { engine: facade, TrackAudio, transport } = window.__rc505JsCapture;
+    const engine = (facade.tracks[0] as any).engine;
     const runtime = engine.createRc505MemoryRuntime();
     const tracks = engine.tracks.slice();
     const seed = (base: number) => {
@@ -29,6 +26,9 @@ test('real Browser Memory stages FX and jointly acknowledged gates before replac
       if (performance.now() > deadline) throw new Error(runtime.canSwitch().reason);
       await new Promise((resolve) => setTimeout(resolve, 10));
     }
+    // Publish a non-default clock to the source FX, as Memory does on recall.
+    // Before the first clock event, fresh 4/4 slots omit quarterNotesPerMeasure.
+    transport.setBpm(117);
     await engine.setTrackFxApply(1, false);
     const document = await runtime.capture();
     const savedFx = JSON.stringify(engine.captureMemoryConfiguration().fx);

@@ -20,6 +20,7 @@ test('session Demo plays without opening a microphone or changing Classic previe
   await page.goto('/?audio=browser&ui=classic');
   const lcd = page.getByTestId('rc505-lcd-screen');
   await page.locator('[data-panel-control="page-next"]').click();
+  await expect(lcd).toHaveAttribute('data-classic-screen', 'track-status');
   const original = await lcd.getAttribute('data-classic-screen');
   const dialog = await openSessionTools(page);
   await dialog.getByRole('button', { name: 'PLAY DEMO' }).click();
@@ -57,6 +58,7 @@ test('web session tools export a Master WAV and a complete project independently
 });
 
 test('Native load distinguishes missing live readback from the software reference', async ({ page }) => {
+  await page.route('http://127.0.0.1:18755/**', route => route.abort('connectionrefused'));
   await page.goto('/?audio=native&ui=classic');
   const dialog = await openSessionTools(page);
   await expect(dialog.getByRole('heading', { name: 'NATIVE LOAD' })).toBeVisible();

@@ -22,6 +22,26 @@ function createRuntime(initial = nativeRhythmStatus()) {
 }
 
 describe('Native rhythm runtime adapter', () => {
+  it('reads BEAT from host meter metadata without using stale or invalid values', () => {
+    const status = nativeRhythmStatus();
+    const rhythm = status.nativeRhythm!;
+    rhythm.meterNumerator = 7;
+    rhythm.meterDenominator = 8;
+    const runtime = createRuntime(status);
+    expect(runtime.rhythm.meterLabel).toBe('7/8');
+    rhythm.meterDenominator = 0;
+    expect(runtime.rhythm.meterLabel).toBeNull();
+    rhythm.meterDenominator = 8;
+    runtime.setStatus({ ...status, bridgeHealthy: false });
+    expect(runtime.rhythm.meterLabel).toBeNull();
+    runtime.setStatus({ ...status, nativeRhythm: undefined });
+    expect(runtime.rhythm.meterLabel).toBeNull();
+    runtime.setStatus(status);
+    runtime.disconnect();
+    expect(runtime.rhythm.meterLabel).toBeNull();
+    expect(runtime.setRhythm).not.toHaveBeenCalled();
+  });
+
   it('does not apply a stale BPM response from a host that restarted during the request', async () => {
     const runtime = createRuntime(nativeRhythmStatus());
     runtime.setStatus({ ...nativeRhythmStatus(), hostIncarnationId: 'a'.repeat(32) } as NativeStatus);

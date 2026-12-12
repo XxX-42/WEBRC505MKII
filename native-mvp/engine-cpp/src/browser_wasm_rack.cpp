@@ -8,6 +8,7 @@
 #include "native_poly_pitch_processor.hpp"
 #include "native_rhythm_engine.hpp"
 #include "native_robot_core.hpp"
+#include "rc505_transport.hpp"
 
 #include <algorithm>
 #include <array>
@@ -36,6 +37,7 @@ struct BrowserRhythm {
     NativeRhythmPhaseSnapshot phase;
     std::optional<std::uint64_t> expectedFrame;
     bool started = false;
+    bool tempoChanged = false;
 };
 
 bool validFrameNumber(double value) {
@@ -127,7 +129,7 @@ struct PlaybackPitch {
 };
 
 struct Rack {
-    enum class Grid { None, Rhythm, Master };
+    enum class Grid { None, Rhythm, Master, Transport };
     struct Scheduled {
         std::uint64_t at;
         CommandType command;
@@ -146,11 +148,14 @@ struct Rack {
         std::optional<Scheduled> captureGrid;
         bool exactGridSpan = false;
         bool phaseLost = false;
+        bool freeFirstTake = false;
+        double estimatedBpm = 0;
     };
     struct AutoRecord {
         float threshold;
         std::uint32_t settingsEpoch;
         unsigned int bounceMask;
+        std::uint64_t id;
     };
     struct InputGateChange {
         std::uint64_t frame;
@@ -164,6 +169,14 @@ struct Rack {
     BrowserPcmHistory history;
     std::array<BrowserPcmHistory::Result, kTracks> historyResults{};
     std::array<std::optional<Scheduled>, kTracks> commands;
+    Rc505Transport clock;
+    Rc505Settings settings;
+    Rc505Wire settingsBuffer{};
+    std::array<double, kTracks> originals{}, previousBpms{};
+    std::array<Scheduled, kTracks> actions{};
+    std::array<bool, kTracks> forced{};
+    double bpm = 120, beatsPerBar = 4, beatOrigin = 0, rhythmOrigin = -1;
+    bool configured = false, quantize = false, recToDub = false, externalClock = false;
     std::array<std::optional<AutoRecord>, kTracks> autoRecord;
     std::array<std::optional<InputGateChange>, kTracks> inputGateChanges;
     std::array<std::optional<std::uint64_t>, kTracks> inputGateApplied;
@@ -183,7 +196,7 @@ struct Rack {
     std::array<bool, kTracks> applyShared{{true, true, true, true, true}};
     std::array<float, kTracks> peak{};
     std::array<float, kTracks> rms{};
-    Block input{}, effectedInput{}, trackOutput{}, wet{}, output{};
+    Block input{}, effectedInput{}, rhythmInput{}, trackOutput{}, wet{}, output{};
     Block bounceInput{}, pitchOutput{};
     std::array<Block, kTracks> playbackTaps{};
     std::array<Block, kTracks> bounceTaps{};
@@ -218,11 +231,20 @@ struct Rack {
     }
 
     bool gridCurrent(unsigned int track, const Scheduled& event) const {
-        if (event.grid == Grid::None) return true;
+        if (event.grid == Grid::None || event.grid == Grid::Transport) return true;
         if (settingsEpoch[track] != event.settings) return false;
         if (event.grid == Grid::Rhythm) return rhythmEpoch != 0 && rhythmEpoch == event.epoch;
         return rhythmEpoch == 0 && masterEpoch == event.epoch && activeMaster(event.master)
             && timing[event.master].playbackOrigin == event.masterOrigin;
+    }
+
+    bool independentFirstTake(unsigned track) const {
+        if (!configured || externalClock || rhythmOrigin >= 0 || rhythm.enabled() || rhythmEpoch) return false;
+        for (unsigned i = 0; i < kTracks; ++i) {
+            if (i != track && (tracks[i]->state() != LooperState::Empty || clock.pending(i) ||
+                commands[i] || autoRecord[i] || history.busy(i))) return false;
+        }
+        return true;
     }
 
     void apply(unsigned int track, CommandType command, bool flag = false, const Scheduled* scheduled = nullptr) {
@@ -234,27 +256,64 @@ struct Rack {
         if (audible(before) != audible(after) ||
             (command == CommandType::Play && loop.loopTransportConfig().oneShot)) pitch[track].invalidate();
         if (command == CommandType::Clear) pitch[track].mode = PlaybackPitchMode::Off;
-        if (command == CommandType::Clear) { time = {}; history.discard(track); }
+        if (command == CommandType::Clear) {
+            time = {};
+            history.discard(track);
+            clock.clear(track);
+            originals[track] = previousBpms[track] = 0;
+        }
         if (after == LooperState::Recording && before != after) {
             history.startRecording(track);
+            originals[track] = bpm;
+            previousBpms[track] = 0;
+            const auto fixed = clock.recordStarted(settings, track, frame, loop.capacityFrames());
+            time.estimatedBpm = 0;
+            time.freeFirstTake = !fixed && independentFirstTake(track);
+            for (unsigned i = 0; i < kTracks; ++i)
+                if (i != track) timing[i].freeFirstTake = false;
+            configureTrack(track);
             time.recordingStart = frame;
             time.recordingEnd.reset();
             time.exactGridSpan = false;
             time.captureGrid = scheduled && scheduled->grid != Grid::None ? std::optional<Scheduled>(*scheduled) : std::nullopt;
         } else if (before == LooperState::Recording && after != before && command != CommandType::Clear) {
+            const auto frames = loop.loopLengthSamples();
+            if (frames) {
+                clock.recordFinished(settings, track, frame);
+                if (externalClock) {
+                    const auto captured = clock.capturedBpm(track, frames, frame);
+                    if (captured > 0) originals[track] = captured;
+                }
+                if (time.freeFirstTake && !time.phaseLost && independentFirstTake(track) &&
+                    frames < loop.capacityFrames() && time.recordingStart && frame - *time.recordingStart == frames) {
+                    const auto estimated = rc505EstimateFirstBpm(frames, sampleRate, beatsPerBar);
+                    if (estimated > 0) {
+                        time.estimatedBpm = originals[track] = bpm = estimated;
+                        clock.adoptFirstBpm(track, frames, estimated, frame);
+                        beatOrigin = clock.beatAt(*time.recordingStart);
+                    }
+                }
+            } else { clock.clear(track); originals[track] = 0; }
+            time.freeFirstTake = false;
+            configureTrack(track);
             history.finishRecording(track, loop.loopLengthSamples() != 0U, after == LooperState::Overdubbing);
             time.recordingEnd = frame;
             time.exactGridSpan = scheduled && time.captureGrid && gridCurrent(track, *time.captureGrid)
                 && scheduled->grid == time.captureGrid->grid && scheduled->epoch == time.captureGrid->epoch
                 && scheduled->master == time.captureGrid->master && scheduled->masterOrigin == time.captureGrid->masterOrigin
                 && time.recordingStart && frame > *time.recordingStart && loop.loopLengthSamples() == frame - *time.recordingStart;
+            if (time.exactGridSpan && scheduled->grid == Grid::Transport) {
+                const auto start = *time.recordingStart;
+                time.exactGridSpan = settings.tracks[track].loopSync && clock.measureFrame(start) == start &&
+                    clock.measureFrame(frame) == frame;
+            }
             time.captureGrid.reset();
         }
         if (after == LooperState::Overdubbing && before != after) history.startOverdub(track, loop);
         if (before == LooperState::Overdubbing && after != before && command != CommandType::Clear) history.finishOverdub(track, loop);
         if (!capturing(after)) captureBounceMasks[track] = 0U;
         else if (!capturing(before)) captureBounceMasks[track] = scheduled ? scheduled->bounceMask : 0U;
-        if (audible(after) && !audible(before)) time.playbackOrigin = frame;
+        if (audible(after) && (!audible(before) || command == CommandType::Play)) time.playbackOrigin = frame;
         if (!audible(after)) time.playbackOrigin.reset();
         ++revisions[track];
     }
@@ -274,10 +333,180 @@ struct Rack {
         return prepareDub(track, loop, static_cast<std::size_t>(frames));
     }
 
+    void configureTrack(unsigned track) {
+        if (!configured) return;
+        const auto beat = reference(~(1U << track)) ? clock.referenceBeat(frame) : -1.0;
+        configureRc505Playback(*tracks[track], settings, track, sampleRate, bpm, beatsPerBar, originals[track], beat);
+    }
+
+    void anchor(std::uint64_t at) {
+        clock.anchor(at);
+        beatOrigin = clock.beatAt(at);
+    }
+
+    unsigned activeTracks() const {
+        unsigned mask = 0;
+        for (unsigned i = 0; i < kTracks; ++i)
+            if (audible(tracks[i]->state()) || capturing(tracks[i]->state())) mask |= 1U << i;
+        return mask;
+    }
+
+    bool reference(unsigned mask) const {
+        if (externalClock || rhythmOrigin >= 0 || rhythm.enabled()) return true;
+        for (unsigned i = 0; i < kTracks; ++i)
+            if ((mask & (1U << i)) && settings.tracks[i].loopSync && tracks[i]->loopLengthSamples()) return true;
+        return false;
+    }
+
+    std::uint64_t startTime(unsigned i, std::uint64_t earliest, bool record) const {
+        const unsigned active = activeTracks() & ~(1U << i);
+        const unsigned single = clock.singleStopMask(settings, i, active);
+        std::uint64_t end = 0;
+        for (unsigned j = 0; j < kTracks; ++j) {
+            if (!(single & (1U << j))) continue;
+            const auto& loop = *tracks[j];
+            const auto remaining = loop.loopLengthSamples() - loop.metadata().playhead;
+            end = audible(loop.state()) ? frame + static_cast<std::uint64_t>(std::ceil(remaining / loop.tempoRatio()))
+                                        : std::max(earliest, clock.autoFinishFrame(j));
+            break;
+        }
+        const bool hasReference = reference(~(1U << i));
+        return record ? clock.recordStartFrame(settings, i, earliest, quantize, hasReference, end)
+                      : clock.startFrame(settings, i, earliest, hasReference, end);
+    }
+
+    void cancel(unsigned i) {
+        clock.cancel(1U << i);
+        commands[i].reset();
+        autoRecord[i].reset();
+        history.cancelAutoFinish(i);
+    }
+
+    // Reserve a fixed take's undo buffer on control-message admission. Never
+    // allocate from the audio callback, including for threshold-triggered REC.
+    bool prepareAutoFinish(unsigned i, std::uint64_t at) {
+        const auto& loop = *tracks[i];
+        if (!recToDub || loop.loopTransportConfig().reverse || loop.loopTransportConfig().oneShot) return true;
+        auto preview = clock;
+        const auto finish = preview.recordStarted(settings, i, at, loop.capacityFrames());
+        if (finish <= at) return true;
+        historyResults[i] = history.reserveAutoFinish(i, static_cast<std::size_t>(finish - at));
+        return historyResults[i] == BrowserPcmHistory::Result::Accepted;
+    }
+
+    bool eligible(unsigned i, CommandType command) const {
+        const auto& loop = *tracks[i];
+        const auto state = loop.state();
+        if (command == CommandType::StopRecordOrPlayback) return true;
+        if (history.busy(i)) return false;
+        if (command == CommandType::Record) return state == LooperState::Empty;
+        if (command == CommandType::FinishRecording) return state == LooperState::Recording;
+        if (command == CommandType::Play) return state == LooperState::Stopped ||
+            (state == LooperState::Playing && loop.loopTransportConfig().oneShot && !loop.stopPending());
+        if (command == CommandType::ToggleOverdub) return audible(state) && !loop.stopPending() &&
+            !loop.loopTransportConfig().reverse && !loop.loopTransportConfig().oneShot;
+        return command == CommandType::Clear;
+    }
+
+    void execute(unsigned i, const Scheduled& request, bool force) {
+        auto& loop = *tracks[i];
+        if (request.command == CommandType::StopRecordOrPlayback && history.busy(i)) history.keepStopped(i);
+        if (force) loop.setPlaybackModes(false, 0, 0, 0);
+        bool dub = request.overdub;
+        // If the clock slowed down since admission, PCM can outgrow the
+        // reserved mirror. Keep the take and never write beyond the mirror.
+        if (request.command == CommandType::FinishRecording && dub &&
+            history.historyBytes(i) / (2 * sizeof(float)) < loop.metadata().recordedFrames) dub = false;
+        apply(i, request.command, dub, &request);
+        if (force) configureTrack(i);
+    }
+
+    void dispatch() {
+        Rc505TransportEvent event;
+        while (clock.popDue(frame, event)) {
+            const auto type = static_cast<CommandType>(event.action);
+            bool ok = true;
+            unsigned singleStops = 0;
+            const bool start = type == CommandType::Record || type == CommandType::Play;
+            const unsigned active = activeTracks();
+            for (unsigned i = 0; i < kTracks; ++i) {
+                if (!(event.mask & (1U << i))) continue;
+                if (!eligible(i, type)) ok = false;
+                if (start) singleStops |= clock.singleStopMask(settings, i, active);
+            }
+            if (ok && start && !reference(~event.mask)) anchor(frame);
+            for (unsigned i = 0; ok && i < kTracks; ++i) {
+                if (!(singleStops & ~event.mask & (1U << i))) continue;
+                cancel(i);
+                execute(i, Scheduled{frame, CommandType::StopRecordOrPlayback}, true);
+            }
+            for (unsigned i = 0; i < kTracks; ++i) {
+                if (!(event.mask & (1U << i))) continue;
+                if (ok) execute(i, actions[i], forced[i]);
+                else history.cancelAutoFinish(i);
+            }
+            clock.acknowledge(event, frame, ok);
+        }
+    }
+
+    bool submit(unsigned mask, CommandType type, bool overdub, unsigned bounce, bool force, std::uint64_t id) {
+        if (!mask || mask >= (1U << kTracks)) return false;
+        const bool stop = type == CommandType::StopRecordOrPlayback || type == CommandType::Clear;
+        auto target = frame;
+        for (unsigned i = 0; i < kTracks; ++i) {
+            if (!(mask & (1U << i))) continue;
+            historyResults[i] = BrowserPcmHistory::Result::Rejected;
+            if (!eligible(i, type) || (!stop && (clock.pending(i) || commands[i] || autoRecord[i]))) return false;
+            if (force) continue;
+            if (type == CommandType::Record || (type == CommandType::Play && tracks[i]->state() == LooperState::Stopped))
+                target = std::max(target, startTime(i, frame, type == CommandType::Record));
+            const bool repeatStop = clock.pending(i) && actions[i].command == CommandType::StopRecordOrPlayback;
+            if (type == CommandType::FinishRecording || (type == CommandType::StopRecordOrPlayback &&
+                mask == (1U << i) && tracks[i]->state() == LooperState::Recording && !repeatStop))
+                target = clock.finishFrame(settings, i, frame, quantize, reference(~mask));
+        }
+        for (unsigned i = 0; i < kTracks; ++i) {
+            if (!(mask & (1U << i))) continue;
+            if (type == CommandType::ToggleOverdub && tracks[i]->state() == LooperState::Playing &&
+                !prepareDub(i, *tracks[i], tracks[i]->loopLengthSamples())) return false;
+            if (type == CommandType::FinishRecording && !prepareFinish(i, overdub, target)) return false;
+            if (type == CommandType::Record && !prepareAutoFinish(i, target)) return false;
+            if (stop) cancel(i);
+            timing[i].phaseLost = false;
+            actions[i] = Scheduled{target, type, overdub, Grid::Transport};
+            actions[i].settings = settingsEpoch[i];
+            actions[i].bounceMask = bounce;
+            forced[i] = force;
+        }
+        if (!clock.schedule(mask, static_cast<unsigned>(type), target, id)) return false;
+        if (target <= frame) dispatch();
+        return true;
+    }
+
+    std::uint64_t finishDue(std::uint64_t boundary) {
+        for (unsigned i = 0; i < kTracks; ++i) {
+            if (tracks[i]->state() != LooperState::Recording || !timing[i].recordingStart) continue;
+            const auto capacity = *timing[i].recordingStart + tracks[i]->capacityFrames();
+            const auto fixed = clock.autoFinishFrame(i);
+            const auto finish = fixed ? std::min(fixed, capacity) : capacity;
+            if (finish > frame) boundary = std::min(boundary, finish);
+            else {
+                cancel(i);
+                execute(i, Scheduled{frame, CommandType::FinishRecording, recToDub, Grid::Transport}, false);
+            }
+        }
+        return boundary;
+    }
+
     void historyChanged(unsigned int track, bool preserveTiming) {
         pitch[track].invalidate();
         auto& time = timing[track];
-        if (!preserveTiming) time = {};
+        if (!preserveTiming) {
+            time = {};
+            std::swap(originals[track], previousBpms[track]);
+            clock.restore(track, tracks[track]->loopLengthSamples(), originals[track], settings.tracks[track].measure == 0);
+            configureTrack(track);
+        }
         const auto state = tracks[track]->state();
         time.playbackOrigin = audible(state) ? std::optional<std::uint64_t>(frame) : std::nullopt;
         ++revisions[track];
@@ -286,6 +515,7 @@ struct Rack {
     bool prepare(unsigned int rate, unsigned int seconds) {
         if (!seconds || seconds > LooperCore::maximumDurationSecondsForBudget(rate, kChannels, kTracks, seconds)) return false;
         sampleRate = rate;
+        clock.reset(rate, bpm, beatsPerBar);
         for (auto& track : tracks) {
             track = std::make_unique<LooperCore>(rate, 0, kChannels);
             if (!track->prepare(rate, seconds, kChannels)) return false;
@@ -361,8 +591,16 @@ struct Rack {
         }
         for (unsigned int index = 0; index < tracks.size(); ++index) {
             const auto* source = applyShared[index] ? processed : from;
-            if (const auto mask = capturing(tracks[index]->state()) ? captureBounceMasks[index] : 0U) {
-                std::copy_n(source, count, bounceInput.data());
+            const auto mask = captureBounceMasks[index];
+            const auto route = settings.tracks[index].inputMask;
+            if (capturing(tracks[index]->state()) && (mask || !(route & 63) || (split && (route & 64)))) {
+                // Web Audio provides one physical stereo mix and a separate
+                // rhythm lane. Never fan out that mix as six isolated inputs.
+                if (route & 63) std::copy_n(source, count, bounceInput.data());
+                else std::fill_n(bounceInput.data(), count, 0.0f);
+                if (split && (route & 64))
+                    for (unsigned sample = 0; sample < count; ++sample)
+                        bounceInput[sample] += rhythmInput[offset * kChannels + sample];
                 for (unsigned int tap = 0; tap < kTracks; ++tap) {
                     if (!(mask & (1U << tap))) continue;
                     for (unsigned int sample = 0; sample < count; ++sample) bounceInput[sample] += bounceTaps[tap][sample];
@@ -401,15 +639,27 @@ struct Rack {
 
     void render(unsigned int frames, bool split = false) {
         for (unsigned int track = 0; track < kTracks; ++track) {
+            if (clock.pending(track) && actions[track].command == CommandType::Record &&
+                actions[track].settings != settingsEpoch[track]) {
+                cancel(track);
+                timing[track].phaseLost = true;
+            }
             if (const auto& arm = autoRecord[track]) {
-                if (arm->settingsEpoch != settingsEpoch[track]) {
-                    autoRecord[track].reset();
+                if (arm->settingsEpoch != settingsEpoch[track] || !(settings.tracks[track].inputMask & 63)) {
+                    cancel(track);
                     timing[track].phaseLost = true;
                 } else {
                     for (unsigned int i = 0; i < frames; ++i) {
                         if (!(std::max(std::abs(input[i * 2U]), std::abs(input[i * 2U + 1U])) > arm->threshold)) continue;
-                        commands[track] = Scheduled{frame + i, CommandType::Record};
-                        commands[track]->bounceMask = arm->bounceMask;
+                        const auto at = startTime(track, frame + i, true);
+                        actions[track] = Scheduled{at, CommandType::Record, false, Grid::Transport};
+                        actions[track].settings = settingsEpoch[track];
+                        actions[track].bounceMask = arm->bounceMask;
+                        forced[track] = false;
+                        if (!clock.schedule(1U << track, static_cast<unsigned>(CommandType::Record), at, arm->id, at != frame + i)) {
+                            history.cancelAutoFinish(track);
+                            timing[track].phaseLost = true;
+                        }
                         autoRecord[track].reset();
                         break;
                     }
@@ -425,7 +675,8 @@ struct Rack {
         }
         unsigned int offset = 0;
         while (offset < frames) {
-            auto boundary = frame + frames - offset;
+            dispatch();
+            auto boundary = finishDue(clock.nextFrame(frame + frames - offset));
             for (unsigned int track = 0; track < tracks.size(); ++track) {
                 auto& gate = inputGateChanges[track];
                 if (gate && gate->frame <= frame) {
@@ -455,6 +706,8 @@ struct Rack {
             renderSegment(offset, length, split);
             offset += length;
         }
+        dispatch();
+        finishDue(frame);
     }
 };
 
@@ -470,7 +723,7 @@ bool validCommand(const Rack* rack, unsigned int track, unsigned int command) {
 }
 
 bool validQuantizedCommand(const Rack* rack, unsigned int track, unsigned int command) {
-    if (!validCommand(rack, track, command) || rack->commands[track] || rack->autoRecord[track] || rack->history.busy(track)) return false;
+    if (!validCommand(rack, track, command) || rack->clock.pending(track) || rack->commands[track] || rack->autoRecord[track] || rack->history.busy(track)) return false;
     const auto state = rack->tracks[track]->state();
     if (static_cast<CommandType>(command) == CommandType::Record) return state == LooperState::Empty;
     return static_cast<CommandType>(command) == CommandType::FinishRecording && state == LooperState::Recording;
@@ -506,8 +759,17 @@ EMSCRIPTEN_KEEPALIVE int rc505_rhythm_stream_start(BrowserRhythm* rhythm, double
     rhythm->engine.reset();
     rhythm->expectedFrame.reset();
     rhythm->started = false;
+    rhythm->tempoChanged = false;
     if (!rhythm->engine.setConfig(config, origin)) return 0;
     rhythm->phase = rhythm->engine.phaseSnapshotAt(origin);
+    return rhythm->phase.available ? 1 : 0;
+}
+EMSCRIPTEN_KEEPALIVE int rc505_rhythm_stream_tempo(BrowserRhythm* rhythm, double bpm, double frame) {
+    if (!rhythm || !validFrameNumber(frame) || !rhythm->engine.enabled()) return 0;
+    const auto at = rhythm->started ? static_cast<std::uint64_t>(frame) : rhythm->phase.originFrame;
+    if (!rhythm->engine.setTempoPreservingPhase(bpm, at)) return 0;
+    rhythm->phase = rhythm->engine.phaseSnapshotAt(at);
+    rhythm->tempoChanged = true;
     return rhythm->phase.available ? 1 : 0;
 }
 EMSCRIPTEN_KEEPALIVE void rc505_rhythm_stream_stop(BrowserRhythm* rhythm) {
@@ -522,7 +784,7 @@ EMSCRIPTEN_KEEPALIVE int rc505_rhythm_stream_render(BrowserRhythm* rhythm, doubl
     if (!rhythm->engine.enabled()) return 1;
     const auto start = static_cast<std::uint64_t>(startFrame);
     const auto end = start + frames;
-    const auto origin = rhythm->phase.originFrame;
+    const auto origin = rhythm->started ? start : rhythm->phase.originFrame;
     if (!rhythm->started && start > origin) {
         rc505_rhythm_stream_stop(rhythm);
         return -1;
@@ -533,7 +795,8 @@ EMSCRIPTEN_KEEPALIVE int rc505_rhythm_stream_render(BrowserRhythm* rhythm, doubl
     }
     rhythm->expectedFrame = end;
     if (end <= origin) return 1;
-    const bool first = !rhythm->started;
+    const bool first = !rhythm->started || rhythm->tempoChanged;
+    rhythm->tempoChanged = false;
     const auto pulseStart = std::max(start, origin);
     const auto offset = static_cast<unsigned int>(pulseStart - start);
     rhythm->engine.processAdditive(rhythm->output.data() + offset, frames - offset, 1U, pulseStart);
@@ -755,6 +1018,93 @@ EMSCRIPTEN_KEEPALIVE void rc505_destroy(Rack* rack) { delete rack; }
 EMSCRIPTEN_KEEPALIVE float* rc505_input(Rack* rack) { return rack->input.data(); }
 EMSCRIPTEN_KEEPALIVE const float* rc505_output(const Rack* rack) { return rack->output.data(); }
 EMSCRIPTEN_KEEPALIVE float* rc505_processed_input(Rack* rack) { return rack->effectedInput.data(); }
+EMSCRIPTEN_KEEPALIVE float* rc505_rhythm_input(Rack* rack) { return rack->rhythmInput.data(); }
+EMSCRIPTEN_KEEPALIVE unsigned rc505_settings_size() { return static_cast<unsigned>(Rc505Wire{}.size()); }
+EMSCRIPTEN_KEEPALIVE int* rc505_settings_buffer(Rack* rack) { return rack->settingsBuffer.data(); }
+EMSCRIPTEN_KEEPALIVE int rc505_apply_settings(Rack* rack, double bpm, double beatsPerBar, double rhythmOrigin,
+    bool externalClock, bool quantize, bool recToDub, bool restore, double a, double b, double c, double d, double e) {
+    Rc505Settings next;
+    const std::array<double, kTracks> originals{a, b, c, d, e};
+    if (!rack || !rc505Unpack(rack->settingsBuffer, next) || !std::isfinite(bpm) || bpm < 40 || bpm > 300 ||
+        !std::isfinite(beatsPerBar) || beatsPerBar <= 0 || beatsPerBar > 64 ||
+        (rhythmOrigin != -1 && !validFrameNumber(rhythmOrigin))) return 0;
+    for (unsigned i = 0; restore && i < kTracks; ++i) {
+        if (!std::isfinite(originals[i]) || (originals[i] != 0 && (originals[i] < 40 || originals[i] > 300)) ||
+            Rack::capturing(rack->tracks[i]->state()) || rack->clock.pending(i)) return 0;
+    }
+    rack->settings = next;
+    rack->settingsBuffer = rc505Pack(next);
+    if (externalClock || rhythmOrigin >= 0 || rack->bpm != bpm || rack->beatsPerBar != beatsPerBar)
+        for (auto& time : rack->timing) time.freeFirstTake = false;
+    rack->bpm = bpm;
+    rack->beatsPerBar = beatsPerBar;
+    rack->clock.setTempo(bpm, beatsPerBar, rack->frame);
+    if (rhythmOrigin >= 0 && rack->rhythmOrigin != rhythmOrigin)
+        rack->anchor(static_cast<std::uint64_t>(rhythmOrigin));
+    rack->rhythmOrigin = rhythmOrigin;
+    rack->externalClock = externalClock;
+    rack->configured = true;
+    rack->quantize = quantize;
+    rack->recToDub = recToDub;
+    for (unsigned i = 0; i < kTracks; ++i) {
+        if (restore) {
+            rack->timing[i].estimatedBpm = 0;
+            rack->originals[i] = originals[i];
+            rack->clock.restore(i, rack->tracks[i]->loopLengthSamples(), originals[i], next.tracks[i].measure == 0);
+        }
+        rack->configureTrack(i);
+    }
+    return 1;
+}
+EMSCRIPTEN_KEEPALIVE double rc505_beat(const Rack* rack) { return rack->clock.beatAt(rack->frame) - rack->beatOrigin; }
+EMSCRIPTEN_KEEPALIVE double rc505_bpm(const Rack* rack) { return rack->bpm; }
+EMSCRIPTEN_KEEPALIVE int rc505_stop_pending(const Rack* rack, unsigned i) { return rack->tracks[i]->pendingStopMode(); }
+EMSCRIPTEN_KEEPALIVE double rc505_tempo_ratio(const Rack* rack, unsigned i) { return rack->tracks[i]->tempoRatio(); }
+EMSCRIPTEN_KEEPALIVE int rc505_tempo_pending(const Rack* rack, unsigned i) { return rack->tracks[i]->tempoPending(); }
+EMSCRIPTEN_KEEPALIVE double rc505_original_bpm(const Rack* rack, unsigned i) { return rack->originals[i]; }
+EMSCRIPTEN_KEEPALIVE double rc505_estimated_bpm(const Rack* rack, unsigned i) { return rack->timing[i].estimatedBpm; }
+EMSCRIPTEN_KEEPALIVE double rc505_operation_id(const Rack* rack, unsigned i) {
+    return static_cast<double>(rack->clock.receipt(i).event.id);
+}
+EMSCRIPTEN_KEEPALIVE int rc505_operation_status(const Rack* rack, unsigned i) {
+    switch (rack->clock.receipt(i).state) {
+    case Rc505TransportState::Scheduled: return 1;
+    case Rc505TransportState::Applied: return 2;
+    case Rc505TransportState::Cancelled: return 3;
+    case Rc505TransportState::Rejected: return 4;
+    default: return 0;
+    }
+}
+EMSCRIPTEN_KEEPALIVE double rc505_applied_frame(const Rack* rack, unsigned i) {
+    const auto receipt = rack->clock.receipt(i);
+    return receipt.state == Rc505TransportState::Applied ? static_cast<double>(receipt.actualFrame) : -1;
+}
+EMSCRIPTEN_KEEPALIVE double rc505_auto_finish_frame(const Rack* rack, unsigned i) {
+    const auto finish = rack->clock.autoFinishFrame(i);
+    return finish ? static_cast<double>(finish) : -1;
+}
+EMSCRIPTEN_KEEPALIVE int rc505_transport(Rack* rack, unsigned track, unsigned command, unsigned bounce,
+    bool overdub, bool force, double id) {
+    if (!validCommand(rack, track, command) || !validBounceMask(track, bounce) || !validFrameNumber(id)) return 0;
+    return rack->submit(1U << track, static_cast<CommandType>(command), overdub, bounce, force, static_cast<std::uint64_t>(id));
+}
+EMSCRIPTEN_KEEPALIVE int rc505_batch(Rack* rack, unsigned mask, bool start, bool all, bool force, double id) {
+    if (!rack || !mask || mask >= (1U << kTracks) || !validFrameNumber(id)) return 0;
+    // Eligibility belongs to the current audio frame. A stale panel snapshot
+    // may still show a one-shot which just ended, or miss an armed start.
+    for (unsigned i = 0; i < kTracks; ++i) {
+        if (!(mask & (1U << i))) continue;
+        const auto state = rack->tracks[i]->state();
+        const bool pending = rack->clock.pending(i) || rack->commands[i] || rack->autoRecord[i];
+        if (start ? state != LooperState::Stopped || pending || rack->history.busy(i)
+                  : (!Rack::audible(state) && !Rack::capturing(state) && !pending) ||
+                    (!force && rack->tracks[i]->stopPending())) mask &= ~(1U << i);
+    }
+    if (all) mask = rack->clock.allMask(rack->settings, start, mask);
+    if (!mask) return 1;
+    return rack->submit(mask, start ? CommandType::Play : CommandType::StopRecordOrPlayback, false, 0,
+        force, static_cast<std::uint64_t>(id));
+}
 EMSCRIPTEN_KEEPALIVE const float* rc505_track_output(const Rack* rack, unsigned int track) {
     return track < kTracks ? rack->playbackTaps[track].data() : nullptr;
 }
@@ -770,39 +1120,19 @@ EMSCRIPTEN_KEEPALIVE int rc505_render_tracks(Rack* rack, unsigned int frames) {
     return 1;
 }
 EMSCRIPTEN_KEEPALIVE int rc505_command(Rack* rack, unsigned int track, unsigned int command, unsigned int bounceMask) {
-    if (!validCommand(rack, track, command) || !validBounceMask(track, bounceMask)) return 0;
-    const auto type = static_cast<CommandType>(command);
-    auto& loop = *rack->tracks[track];
-    if (rack->history.busy(track)) {
-        if (type != CommandType::StopRecordOrPlayback) return 0;
-        rack->history.keepStopped(track);
-    }
-    rack->historyResults[track] = BrowserPcmHistory::Result::Rejected;
-    if (type == CommandType::ToggleOverdub && loop.state() == LooperState::Playing &&
-        !rack->prepareDub(track, loop, static_cast<std::size_t>(loop.loopLengthSamples()))) return 0;
-    rack->commands[track].reset();
-    rack->autoRecord[track].reset();
-    rack->timing[track].phaseLost = false;
-    Rack::Scheduled request{rack->frame, type};
-    request.bounceMask = bounceMask;
-    rack->apply(track, type, false, &request);
-    return 1;
+    return rc505_transport(rack, track, command, bounceMask, false, false, 0);
 }
 EMSCRIPTEN_KEEPALIVE int rc505_finish(Rack* rack, unsigned int track, bool overdub) {
-    if (!rack || track >= rack->tracks.size() || rack->tracks[track]->state() != LooperState::Recording) return 0;
-    rack->historyResults[track] = BrowserPcmHistory::Result::Rejected;
-    if (!rack->prepareFinish(track, overdub, rack->frame)) return 0;
-    rack->commands[track].reset();
-    rack->timing[track].phaseLost = false;
-    rack->apply(track, CommandType::FinishRecording, overdub);
-    return 1;
+    return rc505_transport(rack, track, static_cast<unsigned>(CommandType::FinishRecording), 0, overdub, false, 0);
 }
 EMSCRIPTEN_KEEPALIVE int rc505_arm_auto_record(Rack* rack, unsigned int track, float threshold, unsigned int settingsEpoch,
-    unsigned int bounceMask) {
+    unsigned int bounceMask, unsigned id = 0) {
     if (!rack || !validBounceMask(track, bounceMask) || !std::isfinite(threshold) || threshold <= 0.0f || threshold > 1.0f ||
         rack->commands[track] || rack->autoRecord[track] || rack->history.busy(track) ||
         rack->settingsEpoch[track] != settingsEpoch || rack->tracks[track]->state() != LooperState::Empty) return 0;
-    rack->autoRecord[track] = Rack::AutoRecord{threshold, settingsEpoch, bounceMask};
+    if (!(rack->settings.tracks[track].inputMask & 63) || rack->clock.pending(track) ||
+        !rack->prepareAutoFinish(track, rack->frame)) return 0;
+    rack->autoRecord[track] = Rack::AutoRecord{threshold, settingsEpoch, bounceMask, id};
     rack->timing[track].phaseLost = false;
     return 1;
 }
@@ -899,8 +1229,8 @@ EMSCRIPTEN_KEEPALIVE void rc505_align_clock(Rack* rack, double frame) {
         rack->inputGateChanges[track].reset();
         time.playbackOrigin.reset();
         time.captureGrid.reset();
-        if (rack->autoRecord[track]) {
-            rack->autoRecord[track].reset();
+        if (rack->autoRecord[track] || rack->clock.pending(track)) {
+            rack->cancel(track);
             time.phaseLost = true;
         }
         if (const auto& event = rack->commands[track]) {
@@ -913,13 +1243,14 @@ EMSCRIPTEN_KEEPALIVE void rc505_align_clock(Rack* rack, double frame) {
 EMSCRIPTEN_KEEPALIVE void rc505_set_grid_epochs(Rack* rack, unsigned int rhythm, unsigned int master,
     unsigned int track1, unsigned int track2, unsigned int track3, unsigned int track4, unsigned int track5) {
     rack->rhythmEpoch = rhythm;
+    if (rhythm) for (auto& time : rack->timing) time.freeFirstTake = false;
     rack->masterEpoch = master;
     rack->settingsEpoch = {track1, track2, track3, track4, track5};
 }
 EMSCRIPTEN_KEEPALIVE int rc505_schedule(Rack* rack, unsigned int track, unsigned int command, double target) {
     if (!validCommand(rack, track, command) || !std::isfinite(target) || target < 0 ||
         target >= 9007199254740991.0 || std::trunc(target) != target || target < static_cast<double>(rack->frame) ||
-        rack->commands[track] || rack->autoRecord[track] || rack->history.busy(track) ||
+        rack->clock.pending(track) || rack->commands[track] || rack->autoRecord[track] || rack->history.busy(track) ||
         command == static_cast<unsigned int>(CommandType::ToggleOverdub)) return 0;
     rack->commands[track] = Rack::Scheduled{static_cast<std::uint64_t>(target), static_cast<CommandType>(command)};
     return 1;
@@ -965,10 +1296,12 @@ EMSCRIPTEN_KEEPALIVE int rc505_schedule_master(Rack* rack, unsigned int track, u
     return 1;
 }
 EMSCRIPTEN_KEEPALIVE int rc505_pending(const Rack* rack, unsigned int track) {
+    if (const auto* event = rack->clock.pending(track)) return static_cast<int>(event->action);
     if (rack->commands[track]) return static_cast<int>(rack->commands[track]->command);
     return rack->autoRecord[track] ? static_cast<int>(CommandType::Record) : -1;
 }
 EMSCRIPTEN_KEEPALIVE double rc505_pending_frame(const Rack* rack, unsigned int track) {
+    if (const auto* event = rack->clock.pending(track)) return static_cast<double>(event->frame);
     return rack->commands[track] ? static_cast<double>(rack->commands[track]->at) : -1.0;
 }
 EMSCRIPTEN_KEEPALIVE double rc505_recording_start(const Rack* rack, unsigned int track) {
@@ -1018,17 +1351,18 @@ EMSCRIPTEN_KEEPALIVE int rc505_history_begin(Rack* rack, unsigned int track, uns
     const auto operation = static_cast<Operation>(action);
     auto& loop = *rack->tracks[track];
     if (operation == Operation::Clear) {
-        rack->commands[track].reset();
-        rack->autoRecord[track].reset();
+        rack->cancel(track);
         if (loop.state() == LooperState::Recording) {
             rack->apply(track, CommandType::Clear);
             return static_cast<int>(Result::Accepted);
         }
         if (loop.state() == LooperState::Overdubbing) rack->apply(track, CommandType::ToggleOverdub);
-    } else if (rack->commands[track] && operation != Operation::MarkClear) return 0;
+    } else if ((rack->clock.pending(track) || rack->commands[track] || rack->autoRecord[track]) && operation != Operation::MarkClear) return 0;
     const auto frames = loop.loopLengthSamples();
     const auto result = rack->history.begin(track, loop, operation);
     if (operation == Operation::Clear && result == Result::Accepted) {
+        if (loop.state() == LooperState::Playing)
+            rack->execute(track, Rack::Scheduled{rack->frame, CommandType::StopRecordOrPlayback}, true);
         if (rack->history.busy(track)) rack->pitchClearPending[track] = true;
         else if (!loop.loopLengthSamples()) rack->pitch[track].mode = PlaybackPitchMode::Off;
     }
@@ -1048,7 +1382,7 @@ EMSCRIPTEN_KEEPALIVE const std::uint32_t* rc505_recovery_pcm(Rack* rack) {
         rack->recoveryPcm[offset + 2U] = rack->revisions[track];
         rack->recoveryPcm[offset + 3U] = reinterpret_cast<std::uintptr_t>(loop.finalizedStereoData());
         rack->recoveryPcm[offset + 4U] = (rack->history.busy(track) ? 1U : 0U) |
-            ((rack->commands[track] || rack->autoRecord[track]) ? 2U : 0U);
+            ((rack->commands[track] || rack->autoRecord[track] || rack->clock.pending(track)) ? 2U : 0U);
         rack->recoveryPcm[offset + 5U] = reinterpret_cast<std::uintptr_t>(history.previous);
         rack->recoveryPcm[offset + 6U] = history.capacity;
         rack->recoveryPcm[offset + 7U] = history.frames;
@@ -1086,6 +1420,8 @@ EMSCRIPTEN_KEEPALIVE int rc505_import_commit(Rack* rack) {
     for (unsigned int track = 0; track < kTracks; ++track) {
         const auto frames = rack->importedFrames[track];
         rack->tracks[track]->restoreMetadata({frames ? LooperState::Stopped : LooperState::Empty, frames, frames, 0});
+        rack->clock.restore(track, frames, rack->originals[track], rack->settings.tracks[track].measure == 0);
+        rack->configureTrack(track);
         ++rack->revisions[track];
     }
     return 1;

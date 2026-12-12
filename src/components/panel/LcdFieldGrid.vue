@@ -151,7 +151,7 @@ function activateField(index: number): void {
         <template v-if="layout === 'parameter-dials'">
           <button v-if="hasDetails(field)" type="button" class="lcd-field-details" :data-testid="`lcd-details-${field.key}`"
             :aria-label="`Details for ${field.label}`" :title="textFor(field).fullText" @click.stop="emit('details', index)"></button>
-          <output class="lcd-dial-value" :data-lcd-text="field.key" :for="fieldId(field.key)" :title="textFor(field).fullText">{{ field.kind === 'action' ? '' : textFor(field).shortValue }}</output>
+          <output class="lcd-dial-value" :data-lcd-text="field.key" :for="fieldId(field.key)" :title="textFor(field).fullText">{{ field.kind === 'action' || (field.disabled && textFor(field).shortValue === '--') ? '' : textFor(field).shortValue }}</output>
           <div class="lcd-dial-control">
             <button v-if="field.kind === 'boolean'" type="button" class="lcd-field-toggle lcd-pixel-switch"
               :id="fieldId(field.key)" :data-testid="fieldId(field.key)" :disabled="!preview && field.disabled"
@@ -164,7 +164,7 @@ function activateField(index: number): void {
               :aria-description="field.reason || undefined" :title="textFor(field).fullText" :data-lcd-text="field.key" @click="activateField(index)">{{ textFor(field).shortLabel }}</button>
             <template v-else>
               <LcdParameterDial v-if="dialNormalized(field) !== null" :normalized="dialNormalized(field)!" :data-testid="`lcd-dial-${field.key}`" />
-              <span v-else class="lcd-dial-placeholder" aria-hidden="true">--</span>
+              <span v-else-if="!field.disabled" class="lcd-dial-placeholder" aria-hidden="true">--</span>
               <input :id="fieldId(field.key)" :data-testid="fieldId(field.key)" class="lcd-dial-input" type="range"
                 :min="field.kind === 'enum' ? 0 : field.min" :max="field.kind === 'enum' ? Math.max(0, (field.options?.length ?? 1) - 1) : field.max"
                 :step="field.kind === 'enum' ? 1 : field.step" :value="field.kind === 'enum' ? enumIndex(field) : field.value"

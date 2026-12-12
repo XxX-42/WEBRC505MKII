@@ -7,6 +7,9 @@ import type { BrowserMidiSyncMode } from './AudioEngineInterface';
 import type { BrowserAutoRecSettings } from './BrowserAutoRecSettings';
 import type { BrowserBounceSettings } from './BrowserBounceSettings';
 import { BrowserAudioEngine, type BrowserAudioLatencyInfo, type BrowserAudioUiStatus, type BrowserInputCaptureErrorDiagnostic, type BrowserStepSlicerControl } from './BrowserAudioEngine';
+import type { MidiSyncService } from './MidiSync';
+import { NativeMidiSync } from './NativeMidiSync';
+import type { Rc505Settings } from './rc505Settings';
 import { NativeAudioEngine, type LatencyInfo as NativeLatencyInfo, type NativeDeviceSelection, type NativeUiStatus as NativeEngineUiStatus, type NativeCatalogFxSlotRuntime } from './NativeAudioEngine';
 import type { NativeConfig, NativeBackend, NativeCatalogMidiSlotStatus, NativeDeviceInfo, NativeDubMode, NativeFxParameterSchema, NativeFxSlot, NativeHqEngine, NativeLoopTransportConfig, NativeLoopTransportStatus, NativeProjectImportStatus, NativeStatus, NativeTrackPanEditContext } from './NativeBridgeClient';
 import type { NativeTrackProxy } from './NativeTrackProxy';
@@ -188,6 +191,7 @@ export class AudioEngine {
   private static instance: AudioEngine;
 
   private readonly nativeEngine = NativeAudioEngine.getInstance();
+  private readonly nativeMidiSync = new NativeMidiSync();
   private browserEngine: BrowserAudioEngine | null = null;
   private currentMode: AudioMode = resolveInitialMode();
   private modeGeneration = 0;
@@ -252,7 +256,10 @@ export class AudioEngine {
   public setMode(mode: AudioMode) {
     if (mode !== this.currentMode && this.memoryPreparations > 0) throw new Error('Finish the pending Memory transaction before changing audio backend.');
     if (mode !== this.currentMode) {
-      if (this.currentMode === 'browser' && mode !== 'browser') this.browser.setMidiClockSyncMode('off');
+      if (this.currentMode === 'browser' && mode !== 'browser') {
+        this.browser.setMidiClockSyncMode('off');
+        this.browser.rc505Midi?.disconnect();
+      }
       this.disconnectMidiInput();
       this.modeGeneration += 1;
     }
@@ -260,6 +267,30 @@ export class AudioEngine {
     if (mode === 'browser' && this.midiInputListeners.size > 0) this.ensureBrowserMidiStateSubscription();
     AudioEngine.setPreferredMode(mode);
     this.emitMidiInputState();
+  }
+
+  public get rc505Midi(): MidiSyncService {
+    return this.currentMode === 'browser' ? this.browser.rc505Midi : this.nativeMidiSync;
+  }
+
+  public getExternalTempo(): number | null {
+    return this.currentMode === 'native' ? this.nativeEngine.getExternalTempo() : this.browserEngine?.getExternalTempo() ?? null;
+  }
+
+  public getRc505Settings(): Rc505Settings | null {
+    return this.activeEngine.getRc505Settings?.() ?? null;
+  }
+
+  public getRc505MaxRecordSeconds(): number | null {
+    return this.activeEngine.getRc505MaxRecordSeconds?.() ?? null;
+  }
+
+  public async setRc505Settings(settings: Rc505Settings): Promise<boolean> {
+    const engine = this.activeEngine;
+    const generation = this.modeGeneration;
+    if (this.memoryPreparations || !engine.setRc505Settings) return false;
+    const applied = await engine.setRc505Settings(settings);
+    return applied && generation === this.modeGeneration && engine === this.activeEngine;
   }
 
   public get tracks(): EngineTrack[] {
@@ -941,6 +972,15 @@ export class AudioEngine {
   }
   public getMixerSignal(channel: string) {
     return this.currentMode === 'native' ? this.nativeEngine.getMixerSignal(channel) : this.browser.getMixerSignal(channel);
+  }
+
+  public getPanelValues(): readonly number[] | null {
+    return this.currentMode === 'native' ? this.nativeEngine.getPanelValues() : this.browser.getPanelValues();
+  }
+
+  public async setPanelValue(index: number, value: number): Promise<void> {
+    if (this.currentMode === 'native') await this.nativeEngine.setPanelValue(index, value);
+    else this.browser.setPanelValue(index, value);
   }
 
   public async setMixerInputMute(muted: boolean): Promise<void> {

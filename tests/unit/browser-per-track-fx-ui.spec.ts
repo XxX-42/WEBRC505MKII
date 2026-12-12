@@ -26,6 +26,7 @@ async function loadPanel(mode: 'browser' | 'native' = 'browser', surface: 'class
     isTrackAvailable: vi.fn(() => true),
     getTrackCapabilities: vi.fn((trackId: number) => ({ trackId, isAvailable: true, availabilityReason: '', supportsTrackLevel: true, levelReason: '', supportsTrackFx: false, trackFxReason: '', supportsReverse: false, reverseReason: '' })),
     getNativeCatalogFxOptions: () => [],
+    getNativeCatalogFxParameterSchema: () => null,
     getNativeCatalogFxSlotStatus: () => null,
     setFxType: vi.fn(), setFxParam: vi.fn(), setFxActive: vi.fn(), setCatalogFxParameters: vi.fn(),
     setTrackFxType: vi.fn(() => true),

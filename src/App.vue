@@ -2,14 +2,16 @@
 import { computed, nextTick, onMounted, onUnmounted, ref } from 'vue';
 import TopStatusStrip from './components/TopStatusStrip.vue';
 import WebToolLayer from './components/WebToolLayer.vue';
+import MidiSyncSettings from './components/MidiSyncSettings.vue';
 import ClassicShell from './components/shells/ClassicShell.vue';
 import { AudioEngine, type AudioMode, type AudioUiStatus } from './audio/AudioEngine';
+import { useRc505Standby } from './composables/useRc505Standby';
 import { useRc505Memory } from './composables/useRc505Memory';
 import { setNativeSystemUiLanguage, useUiLanguage } from './composables/useUiLanguage';
 
 const engine = AudioEngine.getInstance();
 const semanticMemory = useRc505Memory();
-const { t } = useUiLanguage();
+const { t, language } = useUiLanguage();
 const isInitialized = ref(false);
 const initError = ref('');
 const actionError = ref('');
@@ -17,6 +19,8 @@ const initInFlight = ref(false);
 const recoveryInFlight = ref(false);
 const initStarted = ref(false);
 const toolsOpen = ref(false);
+const midiSettingsOpen = ref(false);
+const openMidiSettings = () => { midiSettingsOpen.value = true; };
 const audioMode = ref<AudioMode>(engine.getMode());
 const uiStatus = ref<AudioUiStatus>(engine.getUiStatus());
 const bridgeDiagnostic = computed(() => {
@@ -24,6 +28,13 @@ const bridgeDiagnostic = computed(() => {
   return [initError.value, uiStatus.value.lastError].find(message => /native bridge is unreachable at /i.test(message)) ?? '';
 });
 const confirmation = ref('');
+const { sleeping, wake } = useRc505Standby(() => {
+  if (confirmation.value || semanticMemory.state.busy || initInFlight.value || recoveryInFlight.value) return true;
+  if (!uiStatus.value.ready) return false;
+  const take = engine.getPerformanceRecordingStatus();
+  return take.canStop || take.state === 'exporting' || engine.rhythmEngine.isRunning
+    || engine.tracks.some(track => track.state !== 'EMPTY' && track.state !== 'STOPPED');
+});
 const confirmationSurface = ref<'classic' | 'enhanced'>('enhanced');
 const cancelConfirmationButton = ref<HTMLButtonElement | null>(null);
 let resolveConfirmation: ((confirmed: boolean) => void) | null = null;
@@ -195,6 +206,7 @@ onMounted(() => {
     initError.value = actionError.value || status.inputError || status.lastError;
   });
   window.addEventListener('rc505-toggle-tools', toggleTools);
+  window.addEventListener('rc505-open-midi-settings', openMidiSettings);
   window.addEventListener('rc505-restart-native-audio', restartNativeAudio);
   window.addEventListener('rc505-request-confirmation', handleConfirmationRequest);
   window.addEventListener('rc505-accept-confirmation', acceptScreenConfirmation);
@@ -215,6 +227,7 @@ onUnmounted(() => {
   resolveConfirmation?.(false);
   unsubscribeStatus?.();
   window.removeEventListener('rc505-toggle-tools', toggleTools);
+  window.removeEventListener('rc505-open-midi-settings', openMidiSettings);
   window.removeEventListener('rc505-restart-native-audio', restartNativeAudio);
   window.removeEventListener('rc505-request-confirmation', handleConfirmationRequest);
   window.removeEventListener('rc505-accept-confirmation', acceptScreenConfirmation);
@@ -223,7 +236,10 @@ onUnmounted(() => {
 </script>
 
 <template>
-  <div class="app-root" data-ui-style="classic">
+  <button v-if="sleeping" class="standby-screen" type="button" autofocus @click.stop="wake">
+    {{ language === 'zh-CN' ? '屏幕待机 · 点击唤醒，音频保持运行' : 'Screen standby · Click to wake. Audio stays active.' }}
+  </button>
+  <div class="app-root" data-ui-style="classic" :inert="sleeping">
     <TopStatusStrip
       :is-initialized="isInitialized"
       :init-in-flight="initInFlight"
@@ -244,6 +260,9 @@ onUnmounted(() => {
       <ClassicShell />
     </main>
 
+    <MidiSyncSettings v-if="midiSettingsOpen" :service="engine.rc505Midi" :mode="audioMode"
+      @close="midiSettingsOpen = false" />
+
     <div class="tool-dock" :class="{ 'tools-open': toolsOpen }">
       <WebToolLayer @setup-input="retryAudio" />
     </div>
@@ -251,7 +270,7 @@ onUnmounted(() => {
     <div class="confirmation-backdrop" :class="{ 'confirmation-in-lcd': confirmationInLcd }" @click.self="finishConfirmation(false)">
       <section role="alertdialog" aria-modal="true" aria-labelledby="audio-confirm-title" aria-describedby="audio-confirm-message"
         class="audio-confirmation" @keydown.esc.stop.prevent="finishConfirmation(false)" @keydown.tab="trapConfirmationFocus">
-        <h2 id="audio-confirm-title">{{ confirmationInLcd ? 'Confirm audio change' : t('Confirm audio change') }}</h2>
+        <h2 id="audio-confirm-title">{{ confirmation.startsWith('RESET APP SETUP?') ? 'Confirm reset' : confirmationInLcd ? 'Confirm audio change' : t('Confirm audio change') }}</h2>
         <p id="audio-confirm-message">{{ confirmationInLcd ? confirmation : t(confirmation) }}</p>
         <div class="confirmation-actions">
           <button ref="cancelConfirmationButton" type="button" @click="finishConfirmation(false)">{{ confirmationInLcd ? 'CANCEL' : t('CANCEL') }}</button>
@@ -264,6 +283,11 @@ onUnmounted(() => {
 </template>
 
 <style scoped>
+.standby-screen {
+  position: fixed; inset: 0; z-index: 10000;
+  width: 100%; height: 100%; border: none;
+  color: #abafb7; background: #060709; cursor: pointer;
+}
 .confirmation-backdrop { position: fixed; inset: 0; z-index: 6000; display: grid; place-items: center; padding: 20px; background: #000b; }
 .audio-confirmation { width: min(100%, 480px); padding: 24px; border: 1px solid #78818f; border-radius: 14px; background: #20242b; color: #f4f5f7; font: 16px/1.5 system-ui, sans-serif; }
 .audio-confirmation h2 { margin: 0 0 12px; font-size: 21px; }

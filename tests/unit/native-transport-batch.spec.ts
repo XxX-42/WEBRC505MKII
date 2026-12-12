@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { NativeBridgeClient, NativeTransportBatchOutcomeUnknownError, type NativeStatus } from '../../src/audio/NativeBridgeClient';
+import { defaultRc505Settings, packRc505Settings } from '../../src/audio/rc505Settings';
 import { NativeAudioEngine } from '../../src/audio/NativeAudioEngine';
 import { Transport } from '../../src/core/Transport';
 import { nativeRhythmStatus } from '../helpers/nativeRhythmStatus';
@@ -117,7 +118,7 @@ function mockBatch(action: 'play' | 'stop', loseScheduleResponse = false, hostRe
     }
     throw new Error(`Unexpected Native mock request: ${method} ${url.pathname}`);
   }));
-  return { posts, replaceCurrentTake: () => {
+  return { posts, initial: latest, replaceCurrentTake: () => {
     latest.nativeTracks![0] = { ...latest.nativeTracks![0]!, contentRevision: 999, state: 'Recording', stateCode: 1 };
     latest.nativeRecordPlay!.stopCommittedRevision![0] = 999;
   } };
@@ -129,6 +130,88 @@ afterEach(() => {
 });
 
 describe('Native ALL atomic transport batches', () => {
+  it.each(['play', 'stop'] as const)('ALL %s accepts one synchronized participant in one batch', async action => {
+    const { initial, posts } = mockBatch(action);
+    const settings = defaultRc505Settings();
+    settings.allStart = action === 'play' ? 2 : 1;
+    settings.allStop = action === 'stop' ? 2 : 1;
+    settings.tracks[1]!.loopSync = 1;
+    initial.nativeMemory!.loopSync![1] = true;
+    initial.rc505Settings = packRc505Settings(settings);
+    const result = await new NativeBridgeClient().scheduleNativeTransportBatch(action);
+    expect(posts.map(post => post.path)).toEqual(['/v1/transport/batch-schedule', '/v1/transport/batch-status']);
+    expect(result.nativeTransportBatchAcknowledgement).toMatchObject({ trackMask: 2, action });
+    expect(result.nativeTracks![0]!.state).toBe(action === 'play' ? 'Stopped' : 'Recording');
+    if (action === 'stop') {
+      const reloaded = new NativeBridgeClient().getPendingNativeTransportBatch();
+      expect(reloaded?.trackMask).toBe(2);
+      expect(reloaded?.tempoHandoff?.[1]?.contentRevision).toBe(2);
+    }
+  });
+
+  it('waits six seconds for the latest selected start frame and verifies the exact batch ACK', async () => {
+    vi.useFakeTimers();
+    try {
+      const { initial, posts } = mockBatch('play');
+      const settings = defaultRc505Settings();
+      settings.tracks[0]!.loopSync = settings.tracks[1]!.loopSync = 1;
+      initial.nativeMemory!.loopSync = [true, true, false, false, false];
+      initial.rc505Settings = packRc505Settings(settings);
+      initial.rc505NextStartFrame = [145000, 289000, 865000, 0, 0];
+      const start = Date.now();
+      const transport = vi.mocked(globalThis.fetch).getMockImplementation()!;
+      vi.mocked(globalThis.fetch).mockImplementation(async (url, init) => {
+        const response = await transport(url, init);
+        if (new URL(String(url)).pathname.endsWith('/batch-status') && Date.now() - start < 6000) {
+          return Response.json({ ...await response.json(), state: 1 });
+        }
+        return response;
+      });
+      const pending = new NativeBridgeClient().scheduleNativeTransportBatch('play');
+      const done = expect(pending).resolves.toMatchObject({
+        nativeTransportBatchAcknowledgement: { trackMask: 3, appliedAbsoluteFrame: 289000 },
+      });
+      await vi.advanceTimersByTimeAsync(6100);
+      await done;
+      expect(posts[0]!.body.absoluteFrame).toBe(289000);
+      expect(posts.filter(post => post.path.endsWith('/batch-schedule'))).toHaveLength(1);
+    } finally { vi.useRealTimers(); }
+  });
+
+  it('rejects a stale musical boundary without submitting an unsynchronized fallback', async () => {
+    const { initial, posts } = mockBatch('play');
+    initial.rc505NextStartFrame = [1001, 0, 0, 0, 0];
+    await expect(new NativeBridgeClient().scheduleNativeTransportBatch('play')).rejects.toThrow(/boundary is too close/);
+    expect(posts).toEqual([]);
+  });
+
+  it('does not defer ALL STOP to the next aligned playback frame', async () => {
+    const { initial, posts } = mockBatch('stop');
+    initial.rc505NextStartFrame = [145000, 289000, 0, 0, 0];
+    await new NativeBridgeClient().scheduleNativeTransportBatch('stop');
+    expect(posts[0]!.body.absoluteFrame).toBeLessThan(145000);
+  });
+
+  it('selects the first eligible SINGLE and keeps MULTI tracks in the same batch', async () => {
+    const { initial, posts } = mockBatch('play');
+    const settings = defaultRc505Settings();
+    settings.tracks[0]!.playMode = settings.tracks[1]!.playMode = 1;
+    initial.nativeTracks![2] = { ...initial.nativeTracks![0]!, trackId: 3 };
+    initial.rc505Settings = packRc505Settings(settings);
+    const result = await new NativeBridgeClient().scheduleNativeTransportBatch('play');
+    expect(posts[0]!.body.trackMask).toBe(5);
+    expect(result.nativeTransportBatchAcknowledgement?.trackMask).toBe(5);
+  });
+
+  it('treats zero eligible tracks as a no-op without a rejection or retained receipt', async () => {
+    const { initial, posts } = mockBatch('play');
+    initial.rc505Settings = packRc505Settings({ ...defaultRc505Settings(), allStart: 0 });
+    const bridge = new NativeBridgeClient();
+    expect((await bridge.scheduleNativeTransportBatch('play')).nativeTransportBatchNoTargets).toBe(true);
+    expect(posts).toEqual([]);
+    expect(bridge.getPendingNativeTransportBatch()).toBeNull();
+  });
+
   it.each(['play', 'stop'] as const)('ALL %s never falls back to individual requests on unsafe status', async (action) => {
     const cases = [
       { name: 'missing batch capability', change: (value: NativeStatus) => { value.nativeLoopFrameScheduling!.batchTransportAvailable = false; } },

@@ -15839,6 +15839,13 @@
       }
       this.applyOfficialControls(false);
     }
+    /** The selected controls retained by the DSP, including resolved official defaults. */
+    get officialControls() {
+      return this.official.values;
+    }
+    get renderedThroughFrame() {
+      return this.currentAudioFrame;
+    }
     /** Small read-only diagnostics for deterministic clock tests and host status. */
     get beatRepeatDiagnostics() {
       const dsp = this.beatRepeat;
@@ -17431,6 +17438,8 @@
   var FxProcessor = class extends FxProcessorBase {
     core;
     lastRobotModeRevision = -1;
+    lastRevision = 0;
+    pendingApplied = null;
     constructor(options = {}) {
       super();
       const supplied = options.processorOptions;
@@ -17448,15 +17457,31 @@
         if (message?.type === "configure") {
           const configureMessage = message;
           if (configureMessage.parameters && typeof configureMessage.parameters === "object") {
+            const revision = configureMessage.revision ?? (supplied?.reportApplied ? this.lastRevision + 1 : void 0);
+            if (revision !== void 0) {
+              if (!Number.isSafeInteger(revision) || revision <= this.lastRevision) return;
+              this.lastRevision = revision;
+            }
+            this.pendingApplied = null;
             try {
               this.core.setParameters(configureMessage.parameters);
+              if (revision !== void 0) this.pendingApplied = {
+                type: "configure-applied",
+                revision,
+                algorithm: this.core.algorithm,
+                frame: 0,
+                parameters: this.core.officialControls
+              };
               this.port.postMessage?.({
                 type: "configure-ack",
+                revision,
                 parameterKeys: Object.keys(configureMessage.parameters)
               });
             } catch (error) {
               this.port.postMessage?.({
                 type: "error",
+                revision,
+                rejected: true,
                 message: error instanceof Error ? error.message : String(error)
               });
             }
@@ -17513,6 +17538,11 @@
       if (leftOutput || rightOutput) {
         const inputIsMono = !inputChannels || inputChannels.length < 2;
         this.core.processBlock(leftInput, rightInput, leftOutput, rightOutput, frames, inputIsMono, inputs[1]?.[0] ?? null, inputs[1]?.[1] ?? null);
+        if (frames > 0 && this.pendingApplied) {
+          this.pendingApplied.frame = this.core.renderedThroughFrame;
+          this.port.postMessage?.(this.pendingApplied);
+          this.pendingApplied = null;
+        }
       }
       while (this.core.tryPopAutoRiffPitchChange()) {
         this.port.postMessage?.({

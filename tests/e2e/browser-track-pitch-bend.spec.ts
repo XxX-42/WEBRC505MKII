@@ -4,7 +4,7 @@ import { openEnhancedTools } from './uiHelpers';
 test('routes private Browser PITCH BEND to one track, leaves its neighbor untouched, and retriggers', async ({ page }) => {
   await page.goto('/?audio=browser');
   const result = await page.evaluate(async () => {
-    const context = new AudioContext({ sampleRate: 48_000, latencyHint: 'interactive' });
+    const context = new AudioContext({ sampleRate: 48_000, latencyHint: 'interactive', sinkId: { type: 'none' } } as AudioContextOptions);
     await context.resume();
     const { BrowserTrackFxChain } = await import('/src/audio/BrowserTrackFxChain.ts');
     const bent = new BrowserTrackFxChain(context, async () => undefined);
@@ -46,7 +46,11 @@ test('routes private Browser PITCH BEND to one track, leaves its neighbor untouc
     oscillatorA.start();
     oscillatorB.start();
 
-    const wait = (milliseconds: number) => new Promise((resolve) => setTimeout(resolve, milliseconds));
+    // Pitch ramps advance on the render clock, not the page timer.
+    const wait = async (milliseconds: number) => {
+      const end = context.currentTime + milliseconds / 1000;
+      while (context.currentTime < end) await new Promise(resolve => setTimeout(resolve, 10));
+    };
     const peakHz = (analyzer: AnalyserNode, lowHz: number, highHz: number) => {
       const spectrum = new Float32Array(analyzer.frequencyBinCount);
       analyzer.getFloatFrequencyData(spectrum);

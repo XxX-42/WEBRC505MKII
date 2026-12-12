@@ -148,6 +148,7 @@ export interface BrowserRecoverySnapshot {
     tracks: readonly WasmClosedTrack[];
     allocatedLoopBytes: number;
     trackFxApply: readonly boolean[];
+    rc505Settings?: number[];
     recordPlay: Readonly<BrowserMemoryConfiguration['recordPlay']>;
     autoRec: Readonly<BrowserAutoRecSettings>;
     bounce: Readonly<BrowserBounceSettings>;
@@ -169,6 +170,8 @@ export interface BrowserRecoverySnapshot {
   readonly outputGainValue: number;
   readonly mainGainValue: number;
   readonly trackMixGainValue: number;
+  readonly loopGainValue?: number;
+  readonly inputGainValue?: number;
   /** Recovery always starts stopped and muted; a closed-context DSP tail cannot be transferred. */
   readonly recoveryPolicy: Readonly<{
     playback: 'start-stopped';

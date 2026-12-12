@@ -5,14 +5,12 @@ import CenterMainPanel from '../../src/components/panel/CenterMainPanel.vue';
 import { useDevicePanel } from '../../src/composables/useDevicePanel';
 import { Transport } from '../../src/core/Transport';
 
-const fixture = vi.hoisted(() => ({ engine: null as any, memory: null as any, rhythm: null as any }));
+const fixture = vi.hoisted(() => ({ engine: null as any, memory: null as any, rhythm: null as any, editor: null as any }));
 vi.mock('../../src/audio/AudioEngine', () => ({ AudioEngine: { getInstance: () => fixture.engine } }));
 vi.mock('../../src/composables/useRc505Memory', () => ({ useRc505Memory: () => fixture.memory }));
 vi.mock('../../src/composables/useFxPanelState', () => ({ useFxPanelState: () => ({ slots: ref([]), activeSlot: ref('A') }) }));
 vi.mock('../../src/composables/useTrackFxTargetState', () => ({ useTrackFxTargetState: () => ({ activeFx: ref(null) }) }));
-vi.mock('../../src/composables/useDeviceScreenEditor', () => ({ useDeviceScreenEditor: () => ({
-  active: ref(false), fields: ref([]), selectedFieldIndex: ref(0),
-}) }));
+vi.mock('../../src/composables/useDeviceScreenEditor', () => ({ useDeviceScreenEditor: () => fixture.editor }));
 vi.mock('../../src/composables/rhythmUiState', () => ({ rhythmUiState: {}, useRhythmUiControls: () => fixture.rhythm }));
 
 const panel = useDevicePanel();
@@ -27,6 +25,10 @@ async function mixer(page: number) {
 beforeEach(() => {
   while (panel.classicState.value.returnStack.length) panel.classicDispatch({ type: 'EXIT' });
   panel.goHome();
+  fixture.editor = {
+    active: ref(false), fields: ref([]), selectedFieldIndex: ref(0), pageIndex: ref(0), pageCount: ref(1),
+    status: ref(''), pageTitle: ref('TRACK'), selectField: (index: number) => { fixture.editor.selectedFieldIndex.value = index; },
+  };
   fixture.memory = {
     state: reactive({ number: 23, name: 'Session 23', available: true, busy: false, reason: '', error: '' }),
     refresh: vi.fn(), load: vi.fn(async (slot: number) => { fixture.memory.state.number = slot; }),
@@ -47,6 +49,61 @@ beforeEach(() => {
   });
 });
 afterEach(() => { center.unmount(); vi.useRealTimers(); });
+
+async function switchPage(target: 'track' | 'memory', count: number, switches: number) {
+  fixture.editor.fields.value = Array.from({ length: switches }, (_, index) => ({
+    key: 'switch-' + index, label: 'SW ' + index, kind: 'boolean', value: 100,
+    setValue: vi.fn((n: number) => { fixture.editor.fields.value[index].value = n; }),
+  }));
+  fixture.editor.active.value = true;
+  fixture.editor.pageCount.value = count;
+  fixture.editor.pageIndex.value = count - 1;
+  panel.classicDispatch({ type: 'OPEN_EDITOR', target, category: target === 'track' ? 'track' : 'play' });
+  panel.classicDispatch({ type: 'EDITOR_PAGE_COUNT', count });
+  for (let i = 1; i < count; i++) panel.classicDispatch({ type: 'PAGE', direction: 1 });
+  await nextTick();
+  return () => fixture.editor.fields.value.map((f: { value: number }) => f.value);
+}
+
+it('uses K1 alone to select and toggle the input source', async () => {
+  const values = await switchPage('track', 5, 2);
+  knob(1).vm.$emit('rotate', 1);
+  knob(1).vm.$emit('press');
+  expect(values()).toEqual([100, 100]);
+  turn(1);
+  knob(0).vm.$emit('press');
+  expect(values()).toEqual([100, 0]);
+  turn(-1);
+  knob(0).vm.$emit('press');
+  expect(values()).toEqual([0, 0]);
+});
+
+it('shares selection within the two ALL knob pairs without coupling their masks', async () => {
+  const values = await switchPage('memory', 2, 10);
+  knob(0).vm.$emit('rotate', 1);
+  knob(1).vm.$emit('rotate', 1);
+  knob(0).vm.$emit('press');
+  knob(3).vm.$emit('rotate', 4);
+  knob(2).vm.$emit('press');
+  expect(values()).toEqual([100, 100, 0, 100, 100, 100, 100, 100, 100, 0]);
+  knob(1).vm.$emit('press');
+  knob(3).vm.$emit('press');
+  expect(values()).toEqual(Array(10).fill(100));
+});
+
+it('opens the MIDI settings directly from MENU page two', async () => {
+  const open = vi.fn();
+  window.addEventListener('rc505-open-midi-settings', open, { once: true });
+  try {
+    panel.classicDispatch({ type: 'OPEN_ROOT', root: 'menu' });
+    panel.classicDispatch({ type: 'PAGE', direction: 1 });
+    await nextTick();
+    knob(3).vm.$emit('press');
+    expect(open).toHaveBeenCalledOnce();
+  } finally {
+    window.removeEventListener('rc505-open-midi-settings', open);
+  }
+});
 
 it('previews the accumulated slot, recalls only on release and discards cancelled turns', async () => {
   turn(1); turn(5); turn(-2); await nextTick();

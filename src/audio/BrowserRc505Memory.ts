@@ -4,12 +4,17 @@ import type { BrowserAudioEngine } from './BrowserAudioEngine';
 import type { BrowserRecoverySnapshot, BrowserRecoveryTrack } from './BrowserRecoverySnapshot';
 import { Transport } from '../core/Transport';
 import { TrackState, TransportState } from '../core/types';
-import { decodeProjectArchive } from './projectArchive';
-import { rc505MemoryContentKey, type Rc505Json, type Rc505MemoryDocument, type Rc505MemoryRuntime } from './Rc505Memory';
+import { decodeProjectArchive, projectArchiveManifestSha256 } from './projectArchive';
+import { assertMemoryArchiveIdentity, rc505MemoryContentKey, type Rc505Json, type Rc505MemoryDocument, type Rc505MemoryRuntime } from './Rc505Memory';
+import { checkedMemorySettings, memoryPlaybackFields } from './Rc505MemorySettings';
+import { defaultRc505Settings, packRc505Settings, type Rc505Settings } from './rc505Settings';
+export { browserMemoryMeasure } from './Rc505MemorySettings';
 
 /** Authored configuration only: PCM lives exclusively in the legacy archive. */
 export interface BrowserMemoryConfiguration {
   version: 1;
+  /** Missing on legacy JS and pre-scheduler WASM envelopes. */
+  rc505Settings?: number[];
   /** Missing on older envelopes: disabled with SENS 50. */
   autoRec?: BrowserAutoRecSettings;
   /** Missing on older envelopes: all Bounce switches OFF. */
@@ -24,6 +29,27 @@ export interface BrowserMemoryConfiguration {
   recordPlay: { recAction: 'REC->PLAY' | 'REC->DUB'; quantize: 'MEASURE' | 'OFF' };
 }
 
+/** Old Browser files already carried a subset of the Track controls. Migrate
+ * those, independently of the current project or any guessed recording BPM. */
+export function browserMemoryRc505Settings(saved: Pick<BrowserMemoryConfiguration, 'tracks' | 'rc505Settings'>): Rc505Settings {
+  if (saved.rc505Settings !== undefined) return checkedMemorySettings(saved.rc505Settings);
+  const settings = defaultRc505Settings();
+  const notes: Record<string, number> = { '1/2': -2, '1/4': -3, '1/8': -4, '1/16': -5, '♪': -4 };
+  settings.tracks.forEach((track, index) => {
+    const old = saved.tracks[index]!.settings;
+    track.startMode = old.startMode === 'FADE' ? 1 : 0;
+    track.stopMode = old.stopMode === 'LOOP' ? 2 : old.stopMode === 'FADE' ? 1 : 0;
+    track.loopSync = old.loopSyncSw === 'ON' ? 1 : 0;
+    // The legacy Browser quantizer used the next bar, not immediate start.
+    if (track.loopSync) track.loopMode = 1;
+    track.tempoSync = old.tempoSyncSw === 'ON' ? 1 : 0;
+    const value = old.measure.value ?? '';
+    track.measure = old.measure.type === 'FREE' ? -1 : old.measure.type === 'AUTO' ? 0
+      : notes[value] ?? (/^[1-9]\d*$/.test(value) ? Number(value) : NaN);
+  });
+  return checkedMemorySettings(packRc505Settings(settings));
+}
+
 const runtimes = new WeakMap<BrowserAudioEngine, Rc505MemoryRuntime>();
 const trackSettingKeys = ['measure', 'loopSyncSw', 'tempoSyncSw', 'reverse', 'oneShot', 'pan', 'playLevel',
   'startMode', 'stopMode', 'dubMode', 'fxSw', 'filterEnabled', 'filterValue', 'filterResonance'] as const;
@@ -33,6 +59,15 @@ function supportedValues(configuration: BrowserMemoryConfiguration): Record<stri
   configuration.tracks.forEach((track, index) => {
     for (const key of trackSettingKeys) values[`track.${index + 1}.${key}`] = track.settings[key] as Rc505Json;
   });
+  if (configuration.rc505Settings !== undefined) {
+    const shared = memoryPlaybackFields(checkedMemorySettings(configuration.rc505Settings));
+    for (const [address, value] of Object.entries(shared)) {
+      if (address in values && !sameJson(values[address], value)) {
+        throw new Error(`Browser Memory RC-505 settings disagree with authored track settings: ${address}.`);
+      }
+      values[address] = value;
+    }
+  }
   values['record.recAction'] = configuration.recordPlay.recAction;
   values['record.quantize'] = configuration.recordPlay.quantize;
   // Legacy envelopes retain their original supported-field set.
@@ -122,11 +157,12 @@ export function createBrowserRc505MemoryRuntime(engine: BrowserAudioEngine): Rc5
   }
   observeMethods(engine, ['setFxType', 'setFxParam', 'setFxNamedParameters', 'setFxActive', 'setStepSlicerStep',
     'setStepSlicerControl', 'setTrackFxType', 'setTrackFxParameter', 'setTrackFxNamedParameters', 'setTrackFxActive',
-    'setTrackFxApply', 'setLoopTransport', 'clearLoopTransportOverride', 'setOutputDspFx', 'setOutputDspFxEnabled', 'configureOutputDspFx', 'setMixerLevel', 'setRecordPlaySettings', 'setBrowserAutoRecSettings', 'setBrowserBounceSettings'], changed);
+    'setTrackFxApply', 'setLoopTransport', 'clearLoopTransportOverride', 'setOutputDspFx', 'setOutputDspFxEnabled', 'configureOutputDspFx', 'setMixerLevel', 'setRecordPlaySettings', 'setBrowserAutoRecSettings', 'setBrowserBounceSettings', 'setRc505Settings'], changed);
   observeMethods(engine.rhythmEngine, ['setPattern', 'setCatalogPattern', 'setKit', 'setVariation', 'setSection',
     'setSwingPercent', 'setQuantizeGrid', 'setSettings', 'setVolume', 'start', 'stop', 'toggle'], changed);
   const revision = () => JSON.stringify([
     epoch.toString(), Transport.getInstance().projectMutationRevision,
+    engine.getRc505Settings?.(),
     engine.tracks.map((track) => [track.projectRevision, track.state, track.historyBusy]),
     engine.getTrackFxApply().map((gate) => [gate.semanticRevision, gate.requestedRevision, gate.pending]),
     engine.masterGainNode.gain.value, engine.mainGainNode.gain.value, engine.trackMixNode.gain.value,
@@ -156,6 +192,9 @@ export function createBrowserRc505MemoryRuntime(engine: BrowserAudioEngine): Rc5
       lastConfigurationKey]);
   };
   const readiness = (exportOnly = false) => {
+    if (engine.hasPendingRc505Settings?.()) {
+      return { allowed: false, reason: 'Wait for Browser RC-505 settings and scheduled track actions before switching Memory.' };
+    }
     const closed = engine.context.state === 'closed';
     const frozenExport = closed && exportOnly;
     const allowed = engine.tracks.length === 5
@@ -181,22 +220,24 @@ export function createBrowserRc505MemoryRuntime(engine: BrowserAudioEngine): Rc5
       const state = engine.captureMemoryConfiguration();
       state.bounce = normalizeBrowserBounceSettings(state.bounce);
       const archive = await engine.exportProjectArchive('Memory');
+      const pcmManifestSha256 = await projectArchiveManifestSha256(archive);
       assertStable(expected, exportOnly);
       const transport = Transport.getInstance();
       const fields: Rc505MemoryDocument['semantics']['fields'] = structuredClone(preservedFields);
       for (const [address, value] of Object.entries(supportedValues(state))) fields[address] = { availability: 'supported', value };
       return { version: 1, memoryNumber: null, name: '', archive,
         semantics: { tempo: transport.bpm, meter: [...transport.timeSignature], fields },
-        extensions: { WEBRC: { ...structuredClone(preservedExtensions), browserMemory: JSON.parse(JSON.stringify(state)) as Rc505Json } } };
+        extensions: { WEBRC: { ...structuredClone(preservedExtensions), pcmManifestSha256, browserMemory: JSON.parse(JSON.stringify(state)) as Rc505Json } } };
     },
     prepare: async (document, expectedRevision) => {
       assertStable(expectedRevision);
-      const state = document.extensions.WEBRC.browserMemory as unknown as BrowserMemoryConfiguration;
+      const state = structuredClone(document.extensions.WEBRC.browserMemory) as unknown as BrowserMemoryConfiguration;
       if (!state || state.version !== 1 || !Array.isArray(state.tracks) || state.tracks.length !== 5
         || !state.fx || !state.rhythm || !state.recordPlay || !Array.isArray(state.trackFxApply) || state.trackFxApply.length !== 5) {
         throw new Error('Memory lacks a complete supported Browser configuration.');
       }
       assertSemanticIntegrity(document, state);
+      await assertMemoryArchiveIdentity(document);
       state.bounce = normalizeBrowserBounceSettings(state.bounce);
       const project = await decodeProjectArchive(document.archive);
       if (project.bpm !== document.semantics.tempo || project.transport.timeSignatureNumerator !== document.semantics.meter[0]

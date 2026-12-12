@@ -10,6 +10,7 @@ function readQuickClear(): boolean {
 }
 const state = reactive({
   quickClear: readQuickClear(),
+  emptyRecordPress: 0,
   locateTrack: null as number | null,
   controlLayer: 'NORMAL' as Rc505ControlLayer,
   fxLayers: { input: 'NORMAL', track: 'NORMAL' } as Record<'input' | 'track', Rc505FxControlLayer>,
@@ -23,6 +24,7 @@ const state = reactive({
 export function useRc505Controls() {
   return {
     state: readonly(state),
+    signalEmptyRecordPress() { state.emptyRecordPress++; },
     setQuickClear(enabled: boolean) {
       try { globalThis.localStorage?.setItem(QUICK_CLEAR_KEY, enabled ? 'on' : 'off'); }
       catch { return false; }

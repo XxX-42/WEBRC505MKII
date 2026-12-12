@@ -2240,6 +2240,10 @@ export class BrowserFxDspCore {
     this.applyOfficialControls(false);
   }
 
+  /** The selected controls retained by the DSP, including resolved official defaults. */
+  get officialControls(): Readonly<Record<string, number>> { return this.official.values; }
+  get renderedThroughFrame(): number { return this.currentAudioFrame; }
+
   /** Small read-only diagnostics for deterministic clock tests and host status. */
   get beatRepeatDiagnostics(): Readonly<{
     boundaryCount: number;

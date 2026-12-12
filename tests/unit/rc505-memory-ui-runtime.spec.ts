@@ -1,3 +1,4 @@
+import { adoptPanelMemory, editAssignment, panelMemory, readPanelMemory } from '../../src/composables/useRc505PanelBindings';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { Rc505MemoryCommittedError, type Rc505MemoryDocument, type Rc505MemoryRuntime } from '../../src/audio/Rc505Memory';
 import { createFxPresetBankDocument, createEmptyFxPresetSlots, fxPresetBankStorageKey, type FxPresetLocation, type FxPresetRuntime } from '../../src/ui/rc505/Rc505FxBankStore';
@@ -31,6 +32,25 @@ function harness(mode: FxPresetRuntime = 'browser') {
 }
 
 describe('semantic Memory UI sidecars', () => {
+  it.each(['browser', 'native'] as const)('validates and publishes %s panel assignments only on successful commit', async mode => {
+    const h = harness(mode);
+    try {
+      editAssignment(mode, 4, { enabled: true });
+      const document = await h.runtime.capture();
+      const authored = h.runtime.contentRevision?.();
+      editAssignment(mode, 4, { enabled: false });
+      expect(h.runtime.contentRevision?.()).not.toBe(authored);
+      const candidate = await h.runtime.prepare(document, h.runtime.revision());
+      expect(panelMemory(mode).assignments[4]!.enabled).toBe(false);
+      await candidate.commit();
+      await candidate.dispose();
+      expect(panelMemory(mode).assignments[4]!.enabled).toBe(true);
+      const invalid = { ...document, extensions: { WEBRC: { ...document.extensions.WEBRC, rc505Panel: null } } };
+      await expect(h.runtime.prepare(invalid, h.runtime.revision())).rejects.toThrow(/Invalid Memory panel/);
+      expect(h.base.prepare).toHaveBeenCalledOnce();
+    } finally { adoptPanelMemory(mode, readPanelMemory()); }
+  });
+
   it.each(['browser', 'native'] as const)('captures and recalls all four banks and switch profiles for %s after audio publication', async (mode) => {
     const h = harness(mode);
     h.documents.input.activeBank = 'C'; h.documents.track.activeBank = 'D';

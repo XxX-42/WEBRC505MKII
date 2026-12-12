@@ -20,6 +20,8 @@ public:
     enum class Result { Rejected, Accepted, Budget, Allocation };
 
     void startRecording(unsigned int track);
+    Result reserveAutoFinish(unsigned int track, std::size_t frames);
+    void cancelAutoFinish(unsigned int track) { release(autoFinish_[track]); }
     Result reserveOverdub(unsigned int track, std::size_t frames);
     void finishRecording(unsigned int track, bool hasPhrase, bool enteringOverdub);
     void startOverdub(unsigned int track, LooperCore& loop);
@@ -96,6 +98,8 @@ private:
     static void beginJob(Track& track, Job job, std::size_t frames);
 
     std::array<Track, kTracks> tracks_;
+    // Stage while a future REC is armed, keeping the previous undo intact.
+    std::array<Pcm, kTracks> autoFinish_{};
     std::size_t retainedBytes_ = 0U;
 };
 

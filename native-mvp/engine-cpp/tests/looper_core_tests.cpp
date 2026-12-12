@@ -10,6 +10,171 @@ using namespace webrc::native;
 
 namespace {
 
+void testTempoEdgesAndOutputFrameFades() {
+    LooperCore core(48000U, 1U);
+    const std::array<float, 4> pcm{{0.125f, 0.25f, 0.375f, 0.5f}};
+    core.applyCommand({CommandType::Record});
+    (void)core.process(pcm.data(), nullptr, 4U, 1U, 1U);
+    core.applyCommand({CommandType::StopRecordOrPlayback});
+    assert(core.setTempoPlayback(0.5, false, true));
+    assert(core.tempoRatio() == 0.5 && !core.tempoPending());
+    core.setPlaybackModes(false, 2, 0, 0);
+    core.applyCommand({CommandType::Play});
+    (void)core.process(nullptr, nullptr, 3U, 0U, 1U);
+    assert(core.setTempoPlayback(2.0, false, true));
+    assert(!core.setTempoPlayback(0.0, false, false));
+    std::array<float, 7> preview{}, output{};
+    assert(core.previewPlayback(preview.data(), 7U, 1U, 7U));
+    assert(core.tempoRatio() == 0.5 && core.tempoPending());
+    (void)core.process(nullptr, output.data(), 5U, 0U, 1U);
+    assert(core.tempoRatio() == 2.0 && !core.tempoPending() && core.metadata().playhead == 0U);
+    core.applyCommand({CommandType::StopRecordOrPlayback});
+    (void)core.process(nullptr, output.data() + 5, 2U, 0U, 1U);
+    assert(output == preview && core.state() == LooperState::Stopped);
+    assert((output == std::array<float, 7>{{0.3125f, 0.375f, 0.4375f, 0.5f, 0.3125f, 0.125f, 0.375f}}));
+
+    // A three-output-frame fade spans more than one loop at double speed.
+    core.setPlaybackModes(false, 1, 0, 3);
+    core.applyCommand({CommandType::Play});
+    core.applyCommand({CommandType::StopRecordOrPlayback});
+    (void)core.process(nullptr, output.data(), 2U, 0U, 1U);
+    assert(output[0] == 0.125f && output[1] == 0.1875f && core.stopPending());
+    (void)core.process(nullptr, output.data(), 1U, 0U, 1U);
+    assert(output[0] == 0 && core.state() == LooperState::Stopped && !core.stopPending());
+    core.applyCommand({CommandType::Clear});
+    assert(core.tempoRatio() == 1.0 && !core.tempoPending());
+}
+
+void testPlaybackFadeAtFrameBoundary() {
+    LooperCore core(48000U, 1U, 2U);
+    core.setPlaybackModes(true, 1, 5U, 3U);
+    core.applyCommand({CommandType::SetMonitoring, true});
+    const std::array<float, 4> pcm{{0.5f, -0.25f, 0.5f, -0.25f}};
+    core.applyCommand({CommandType::Record});
+    (void)core.process(pcm.data(), nullptr, 2U, 2U, 2U);
+    core.applyCommand({CommandType::StopRecordOrPlayback});
+    assert(core.state() == LooperState::Stopped && !core.stopPending());
+    core.applyCommand({CommandType::Play});
+    const auto stop = [](void* context) noexcept {
+        static_cast<LooperCore*>(context)->applyCommand({CommandType::StopRecordOrPlayback});
+    };
+    std::array<float, 8> monitor{}, output{}, tap{}, preview{};
+    monitor.fill(0.125f);
+    // Fade in over more than one loop. Stop halfway through the ramp.
+    (void)core.process(nullptr, output.data(), 4U, 0U, 2U, tap.data(), true, monitor.data(), 2U,
+        stop, &core, 3U);
+    assert((tap == std::array<float, 8>{{0, 0, 0.125f, -0.0625f, 0.25f, -0.125f, 0.25f, -0.125f}}));
+    for (std::size_t i = 0; i < tap.size(); ++i) assert(output[i] == monitor[i] + tap[i]);
+    assert(core.pendingStopMode() == 1);
+    core.applyCommand({CommandType::ToggleOverdub});
+    assert(core.state() == LooperState::Playing);
+    core.setPlaybackModes(false, 2, 0U, 9999U);
+    assert(core.previewPlayback(preview.data(), 4U, 2U, 4U));
+    assert(core.pendingStopMode() == 1 && core.metadata().playhead == 0U);
+    (void)core.process(nullptr, output.data(), 4U, 0U, 2U, tap.data(), true, monitor.data(), 2U);
+    assert((tap == std::array<float, 8>{{0.125f, -0.0625f, 0, 0, 0, 0, 0, 0}}));
+    assert(tap == preview);
+    for (std::size_t i = 0; i < tap.size(); ++i) assert(output[i] == monitor[i] + tap[i]);
+    assert(core.state() == LooperState::Stopped && !core.stopPending());
+    std::array<float, 4> snapshot{};
+    assert(core.copyFinalizedStereoLoopSlice(snapshot.data(), 0U, 2U) && snapshot == pcm);
+}
+
+void testPendingStopsAndClear() {
+    const std::array<float, 4> pcm{{0.125f, 0.25f, 0.375f, 0.5f}};
+    for (const int mode : {1, 2}) {
+        LooperCore core(44100U, 1U);
+        core.setPlaybackModes(false, mode, 0U, 5U);
+        core.applyCommand({CommandType::Record});
+        (void)core.process(pcm.data(), nullptr, 4U, 1U, 1U);
+        core.applyCommand({CommandType::FinishRecording});
+        (void)core.process(nullptr, nullptr, 2U, 0U, 1U);
+        core.applyCommand({CommandType::StopRecordOrPlayback});
+        assert(core.pendingStopMode() == mode);
+        std::array<float, 6> preview{}, output{};
+        assert(core.previewPlayback(preview.data(), 6U, 1U, 6U));
+        core.applyCommand({CommandType::ToggleOverdub});
+        assert(core.state() == LooperState::Playing && core.pendingStopMode() == mode);
+        (void)core.process(nullptr, output.data(), 6U, 0U, 1U);
+        const std::array<float, 6> fade{{0.375f, 0.375f, 0.0625f, 0.0625f, 0, 0}};
+        const std::array<float, 6> tail{{0.375f, 0.5f, 0, 0, 0, 0}};
+        assert(output == preview && output == (mode == 1 ? fade : tail));
+        assert(core.state() == LooperState::Stopped && !core.stopPending());
+        core.applyCommand({CommandType::Play});
+        core.applyCommand({CommandType::StopRecordOrPlayback});
+        assert(core.stopPending());
+        core.applyCommand({CommandType::StopRecordOrPlayback});
+        assert(core.state() == LooperState::Stopped && !core.stopPending() && core.loopLengthSamples() == 4U);
+        core.applyCommand({CommandType::Play});
+        core.applyCommand({CommandType::StopRecordOrPlayback});
+        core.applyCommand({CommandType::Clear});
+        assert(!core.stopPending() && core.state() == LooperState::Empty);
+        core.applyCommand({CommandType::Record});
+        (void)core.process(pcm.data(), nullptr, 4U, 1U, 1U);
+        core.applyCommand({CommandType::FinishRecording});
+        (void)core.process(nullptr, output.data(), 6U, 0U, 1U);
+        assert(core.state() == LooperState::Playing && !core.stopPending());
+        assert((output == std::array<float, 6>{{0.125f, 0.25f, 0.375f, 0.5f, 0.125f, 0.25f}}));
+    }
+}
+
+void testFadeDoesNotChangeOverdubWrites() {
+    for (const auto mode : {NativeDubMode::Overdub, NativeDubMode::Replace1, NativeDubMode::Replace2}) {
+        LooperCore core(8000U, 1U);
+        core.setPlaybackModes(true, 2, 3U, 0U);
+        assert(core.setDubMode(mode));
+        const std::array<float, 4> pcm{{0.5f, 0.5f, 0.5f, 0.5f}};
+        const std::array<float, 2> live{{0.125f, 0.125f}};
+        core.applyCommand({CommandType::Record});
+        (void)core.process(pcm.data(), nullptr, 4U, 1U, 1U);
+        core.applyCommand({CommandType::FinishRecording, true});
+        assert(core.state() == LooperState::Overdubbing);
+        std::array<float, 2> preview{}, tap{}, output{};
+        assert(core.previewPlayback(preview.data(), 2U, 1U, 2U) == (mode != NativeDubMode::Replace2));
+        (void)core.process(live.data(), output.data(), 2U, 1U, 1U, tap.data());
+        assert(preview == tap && tap[0] == 0 && tap[1] == (mode == NativeDubMode::Replace2 ? 0 : 0.25f));
+        assert(output[0] == live[0] && output[1] == live[1] + tap[1]);
+        core.applyCommand({CommandType::StopRecordOrPlayback});
+        assert(core.state() == LooperState::Playing && core.pendingStopMode() == 2);
+        (void)core.process(live.data(), output.data(), 2U, 1U, 1U);
+        assert(core.state() == LooperState::Stopped);
+        assert(output[0] == 0.5f && output[1] == 0.5f);
+        std::array<float, 4> stored{};
+        std::size_t frames = 0;
+        assert(core.copyFinalizedLoopSnapshot(stored.data(), 4U, frames));
+        const float expected = mode == NativeDubMode::Overdub ? 0.625f : 0.125f;
+        assert((stored == std::array<float, 4>{{expected, expected, 0.5f, 0.5f}}));
+    }
+}
+
+void testReverseFinishAndOneShotRetrigger() {
+    for (const bool oneShot : {false, true}) {
+        LooperCore core(8000U, 1U);
+        LoopTransportConfig config;
+        config.reverse = true;
+        config.oneShot = oneShot;
+        assert(core.setLoopTransportConfig(config));
+        core.setPlaybackModes(true, 2, 3U, 0U);
+        const std::array<float, 4> pcm{{0.125f, 0.25f, 0.375f, 0.5f}};
+        core.applyCommand({CommandType::Record});
+        (void)core.process(pcm.data(), nullptr, 4U, 1U, 1U);
+        core.applyCommand({CommandType::FinishRecording, true});
+        assert(core.state() == LooperState::Playing);
+        (void)core.process(nullptr, nullptr, 2U, 0U, 1U);
+        core.applyCommand({CommandType::StopRecordOrPlayback});
+        if (oneShot) {
+            core.applyCommand({CommandType::Play});
+            assert(!core.stopPending());
+        }
+        std::array<float, 5> output{};
+        (void)core.process(nullptr, output.data(), 5U, 0U, 1U);
+        const std::array<float, 5> retrigger{{0, 0.1875f, 0.25f, 0.125f, 0}};
+        const std::array<float, 5> tail{{0.25f, 0.125f, 0, 0, 0}};
+        assert(output == (oneShot ? retrigger : tail));
+        assert(core.state() == LooperState::Stopped && !core.stopPending());
+    }
+}
+
 void testScheduledPlayAndStopPreserveCursorAcrossBlocks() {
     LooperCore core(8000U, 1U, 1U);
     const std::array<float, 8U> pcm{{0.1f, 0.2f, 0.3f, 0.4f, 0.5f, 0.6f, 0.7f, 0.8f}};
@@ -277,6 +442,11 @@ void testReadOnlyPlaybackPreview() {
 } // namespace
 
 int main() {
+    testTempoEdgesAndOutputFrameFades();
+    testPlaybackFadeAtFrameBoundary();
+    testPendingStopsAndClear();
+    testFadeDoesNotChangeOverdubWrites();
+    testReverseFinishAndOneShotRetrigger();
     testScheduledPlayAndStopPreserveCursorAcrossBlocks();
     testReversePlaybackUsesCanonicalPcmAndForbidsOverdub();
     testNativeDubModesReplacePcmAndKeepPlaybackTapSemantics();

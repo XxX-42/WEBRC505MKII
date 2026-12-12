@@ -17,9 +17,9 @@ type Columns = Header & (
   | { kind: 'editor'; fields: readonly Field[]; selected: number; layout?: 'fx' }
   | { kind: 'root'; rows: readonly Row[]; groupFx: boolean; track: number }
   | { kind: 'mixer'; rows: readonly Row[]; suffix: string }
-  | { kind: 'reset'; executable: boolean; scope: string }
+  | { kind: 'reset-setup'; executable: boolean }
   | { kind: 'bounce'; enabled: boolean | null; tracks: readonly boolean[]; focus: string }
-  | { kind: 'routing'; labels: readonly string[] }
+  | { kind: 'routing'; selected: number; inputs: readonly { label: string; enabled: boolean | null }[] }
   | { kind: 'play-track-groups'; groups: readonly { label: string; selected: number; values: readonly (boolean | null)[] }[] }
   | { kind: 'info'; heading: string; rows: readonly Row[] }
 );
@@ -441,11 +441,13 @@ function drawEditor(raster: LcdScenePainter, scene: Extract<Columns, { kind: 'ed
         columnText(raster, sub ?? field.label, shift ? left - 1 : left, sub ? 59 : 53);
       }
     };
+    // Keep the encoder caption and column even when the host has no value.
+    if (field.disabled && field.value === '--') {
+      caption();
+      return;
+    }
     if (field.kind === 'action') {
-      if (field.disabled && field.value === '--') {
-        text(raster, '--', left, 11, 32, 'center');
-        caption();
-      } else columnText(raster, field.label, left, 29);
+      caption();
       return;
     }
     if (field.unknown && first === 'usb-storage') {
@@ -465,7 +467,7 @@ function drawEditor(raster: LcdScenePainter, scene: Extract<Columns, { kind: 'ed
     if (field.kind === 'boolean') drawSwitch(raster, left + 16, field.unknown || field.value === '--' ? null : field.checked, 1, field.key === 'record-quantize' ? 26 : 25);
     else if (field.dial !== null) drawFxDial(raster, left + 15, (-135 + 270 * field.dial) * Math.PI / 180, 1, field.key === 'track-dub-mode' ? 26 : 25);
     else if (field.unknown) drawFxDial(raster, left + 15, null, 1);
-    else if (field.value !== '--') text(raster, '--', left, 30, 32, 'center');
+    else if (!field.disabled && field.value !== '--') text(raster, '--', left, 30, 32, 'center');
     caption();
   });
 }
@@ -647,7 +649,8 @@ export function drawRc505Lcd(frame: Rc505LcdRaster, scene: Rc505LcdScene, resolu
   if (scene.kind === 'tempo') { drawTempo(raster, scene.bpm); return; }
   if (scene.kind === 'detail' || scene.kind === 'confirm') {
     const confirm = scene.kind === 'confirm';
-    drawHeader(raster, { title: confirm ? 'CONFIRM AUDIO CHANGE' : scene.label });
+    const title = confirm ? (scene.prompt.startsWith('RESET APP SETUP?') ? 'CONFIRM RESET' : 'CONFIRM AUDIO CHANGE') : scene.label;
+    drawHeader(raster, { title });
     const lines = lcdTextLines(confirm ? scene.prompt : scene.text, 122);
     const max = confirm ? 5 : detailLinesPerPage;
     const first = confirm ? 0 : scene.page * max;
@@ -707,18 +710,11 @@ export function drawRc505Lcd(frame: Rc505LcdRaster, scene: Rc505LcdScene, resolu
         text(raster, 'TRACK', left, 59, 64, 'center');
       });
       break;
-    case 'reset':
-      if (scene.executable) {
-        text(raster, 'EXECUTE', 69, 10, 32);
-        text(raster, ':', 102, 10, 2);
-        text(raster, 'ENTER', 106, 10, 21);
-      } else text(raster, 'DISABLED', 1, 10, 124, 'right');
-      raster.fillRect(12, 28, 104, 13);
-      [...scene.scope.slice(0, 13)].forEach((char, index) => {
-        const glyph = lcdGlyphs.symbols['large-' + char];
-        if (glyph) paintLcdGlyph(raster, glyph, 12 + index * 8 - (index === scene.scope.length - 1 ? 1 : 0), 29, 0);
-        else text(raster, char, 12 + index * 8, 29, 8, 'center', 0, tempoTitle);
-      });
+    case 'reset-setup':
+      if (scene.executable) text(raster, 'ENTER', 1, 10, 124, 'right');
+      box(raster, 10, 26, 108, 17);
+      text(raster, 'APP SETUP', 13, 29, 102, 'center', 1, tempoTitle);
+      text(raster, 'KEEP LOOPS AND MEMORIES', 2, 53, 124, 'center');
       break;
     case 'bounce':
       text(raster, scene.enabled === null ? '--' : scene.enabled ? 'ON' : 'OFF', 0, 11, 32, 'center');
@@ -737,14 +733,18 @@ export function drawRc505Lcd(frame: Rc505LcdRaster, scene: Rc505LcdScene, resolu
     case 'routing':
       text(raster, 'ON', 2, 24, 17);
       text(raster, 'OFF', 2, 35, 17);
-      [23, 36, 50, 63, 84, 111].forEach((x, i) => {
-        drawSwitch(raster, x, null, 1);
-        if (i < 4) text(raster, '12LR'[i]!, x - 4, 43, 8, 'center');
+      scene.inputs.forEach(({ label, enabled }, i) => {
+        const width = Math.floor(108 / scene.inputs.length);
+        const left = 19 + i * width;
+        const x = left + Math.floor(width / 2);
+        drawSwitch(raster, x, enabled, 1);
+        if (i === scene.selected) {
+          raster.fillRect(x - 4, 41, 8, 2, 1);
+          text(raster, label + ' ' + (enabled === null ? '--' : enabled ? 'ON' : 'OFF'), 0, 13, 128, 'center');
+        }
+        const caption = label.replace('MIC ', 'M').replace('INST', 'I').replace('RHYTHM', width < 32 ? 'RHY' : 'RHYTHM');
+        columnText(raster, caption, left, 46, width);
       });
-      text(raster, 'MIC', 16, 51, 26, 'center');
-      text(raster, 'INST1', 43, 51, 27, 'center');
-      text(raster, 'INST2', 71, 51, 26, 'center');
-      columnText(raster, 'RHYTHM', 96, 51);
       text(raster, 'INPUT', 0, 59, 128, 'center');
       break;
     case 'info':

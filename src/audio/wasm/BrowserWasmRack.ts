@@ -60,6 +60,17 @@ export interface BrowserWasmTrackState {
   playhead: number;
   pending: number;
   pendingFrame: number;
+  /** 0 = no pending stop, 1 = fading out, 2 = waiting for loop end. */
+  stopPending: 0 | 1 | 2;
+  originalBpm: number;
+  /** Positive only for a newly measured, unconstrained first take. */
+  estimatedBpm: number;
+  tempoRatio: number;
+  tempoPending: boolean;
+  operationId: number;
+  operationStatus: 'idle' | 'scheduled' | 'applied' | 'cancelled' | 'rejected';
+  appliedFrame: number;
+  autoFinishFrame: number;
   autoRecArmed: boolean;
   recordingStart: number;
   recordingEnd: number;
@@ -109,9 +120,12 @@ export type WasmRecordingGrid =
   | { kind: 'master'; track: number; measures: number };
 
 export type BrowserWasmCommand =
+  | { type: 'rc505Settings'; values: readonly number[]; bpm: number; beatsPerBar?: number;
+      quantize?: boolean; recToDub?: boolean;
+      originalBpms?: readonly number[]; rhythmOrigin?: number; externalClock?: boolean }
   | { type: 'transport'; track: number; action: 'record' | 'stop' | 'play' | 'overdub' | 'clear' | 'finish';
-      sampleFrame?: number; overdub?: boolean; bounceMask?: number }
-  | { type: 'transportBatch'; tracks: number[]; action: 'stop' | 'play' }
+      sampleFrame?: number; overdub?: boolean; bounceMask?: number; forceImmediate?: boolean }
+  | { type: 'transportBatch'; tracks: number[]; action: 'stop' | 'play'; forceImmediate?: boolean; all?: boolean }
   | { type: 'history'; track: number; action: WasmHistoryAction }
   | { type: 'autoRecord'; track: number; threshold: number; bounceMask?: number }
   | { type: 'quantized'; track: number; action: 'record' | 'finish'; overdub: boolean; grid: WasmRecordingGrid; bounceMask?: number }
@@ -134,7 +148,11 @@ export type BrowserWasmCommand =
 
 interface RackReceipt {
   frame: number;
+  beat: number;
+  bpm: number;
   tracks: BrowserWasmTrackState[];
+  operationId?: number;
+  rc505Settings?: number[];
   pcm?: ArrayBuffer;
   appliedFrame?: number;
 }
@@ -153,7 +171,7 @@ export class BrowserWasmRack {
     resolve: (state: RackReceipt) => void;
     reject: (error: Error) => void;
   }>();
-  private state: RackReceipt = { frame: 0, tracks: [] };
+  private state: RackReceipt = { frame: 0, beat: 0, bpm: 120, tracks: [] };
   private error: Error | null = null;
   private readonly stateListeners = new Set<(state: RackReceipt) => void>();
   private readonly gridEpochs: Int32Array;
@@ -175,7 +193,7 @@ export class BrowserWasmRack {
     ]);
     const gridEpochBuffer = new SharedArrayBuffer(6 * Int32Array.BYTES_PER_ELEMENT);
     const node = new AudioWorkletNode(context, 'rc505-cpp-wasm-rack', {
-      numberOfInputs: split ? 2 : 1, numberOfOutputs: split ? 5 : 1, channelCount: 2, channelCountMode: 'explicit',
+      numberOfInputs: split ? 3 : 1, numberOfOutputs: split ? 5 : 1, channelCount: 2, channelCountMode: 'explicit',
       outputChannelCount: split ? [2, 2, 2, 2, 2] : [2],
       processorOptions: { module, capacitySeconds, split, staging, rhythmPhaseEpochBuffer, gridEpochBuffer, recover },
     });
@@ -215,6 +233,11 @@ export class BrowserWasmRack {
   public get isSettled(): boolean { return this.pending.size === 0 && this.error === null; }
 
   public getTrack(trackIndex: number): BrowserWasmTrackState | undefined { return this.state.tracks[trackIndex]; }
+
+  public getClock(): { frame: number; beat: number; bpm: number } {
+    const { frame, beat, bpm } = this.state;
+    return { frame, beat, bpm };
+  }
 
   public invalidateGrid(trackIndex?: number): void { Atomics.add(this.gridEpochs, trackIndex === undefined ? 0 : trackIndex + 1, 1); }
 
@@ -341,23 +364,29 @@ export class BrowserWasmRack {
     });
   }
 
-  public async importProjectPcm(context: BaseAudioContext, projectTracks: ProjectArchive['tracks'],
+  public async importProjectPcm(context: BaseAudioContext, projectTracks: ProjectArchive['tracks'] | readonly AudioBuffer[],
     assertCurrent: () => void): Promise<BrowserWasmTrackState[]> {
     let scratch = new ArrayBuffer(snapshotFrames * 2 * Float32Array.BYTES_PER_ELEMENT);
     for (const [index, track] of projectTracks.entries()) {
       if (!track) continue;
-      const converted = track.sampleRate === context.sampleRate ? null : await resampleProjectTrack(track, context.sampleRate);
-      const frames = converted?.length ?? track.frameCount;
+      const converted = !('pcm' in track) ? track :
+        track.sampleRate === context.sampleRate ? null : await resampleProjectTrack(track, context.sampleRate);
+      const frames = converted?.length ?? ('pcm' in track ? track.frameCount : track.length);
       const left = converted?.getChannelData(0);
-      const right = converted?.getChannelData(track.channels - 1);
+      const right = converted?.getChannelData(converted.numberOfChannels - 1);
       for (let firstFrame = 0; firstFrame < frames; firstFrame += snapshotFrames) {
         assertCurrent();
         const count = Math.min(snapshotFrames, frames - firstFrame);
         const data = new Float32Array(scratch);
         for (let i = 0; i < count; i++) {
           const frame = firstFrame + i;
-          data[i * 2] = left?.[frame] ?? track.pcm[frame * track.channels]!;
-          data[i * 2 + 1] = right?.[frame] ?? track.pcm[(frame + 1) * track.channels - 1]!;
+          if (left && right) {
+            data[i * 2] = left[frame]!;
+            data[i * 2 + 1] = right[frame]!;
+          } else if ('pcm' in track) {
+            data[i * 2] = track.pcm[frame * track.channels]!;
+            data[i * 2 + 1] = track.pcm[(frame + 1) * track.channels - 1]!;
+          }
         }
         const receipt = await this.command({ type: 'importSlice', track: index, firstFrame, frames: count, scratch });
         if (!receipt.pcm) throw new Error('Browser WASM did not acknowledge the project audio transfer.');
@@ -378,11 +407,12 @@ export class BrowserWasmRack {
   private accept(message: WorkletMessage): void {
     if (this.error) return;
     if (message.type === 'ready') this.recovery = message.recovery;
-    this.state = { frame: message.type === 'ready' ? 0 : message.frame, tracks: message.tracks };
+    this.state = { frame: message.type === 'ready' ? 0 : message.frame, beat: message.beat, bpm: message.bpm, tracks: message.tracks };
     if (message.type === 'ack') {
       const request = this.pending.get(message.id);
       this.pending.delete(message.id);
-      if (message.ok) request?.resolve({ ...this.state, pcm: message.pcm, appliedFrame: message.appliedFrame });
+      if (message.ok) request?.resolve({ ...this.state, pcm: message.pcm, appliedFrame: message.appliedFrame,
+        operationId: message.id, rc505Settings: message.rc505Settings });
       else request?.reject(new Error(message.error ?? 'Browser WASM rejected the audio command.'));
     }
     for (const listener of this.stateListeners) listener(this.state);

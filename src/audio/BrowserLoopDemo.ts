@@ -1,6 +1,5 @@
 import { Transport } from '../core/Transport';
 import { BrowserAudioEngine } from './BrowserAudioEngine';
-import { TrackAudio } from './TrackAudio';
 import { inspectBrowserAudioCapabilities } from './browserAudioCapabilities';
 
 function tone(frequency: number, seconds: number): number {
@@ -73,7 +72,7 @@ export class BrowserLoopDemo {
       graph.engine = engine;
       // init() resumes the private output in the trusted click handler. With no
       // device preferences loaded it cannot reconnect a saved input.
-      await engine.init();
+      await engine.init(() => createDemoLoops(context));
       if (this.graph !== graph) return false;
 
       // Use the production Master insert and wait for its Worklet configuration ACK.
@@ -81,9 +80,6 @@ export class BrowserLoopDemo {
       if (this.graph !== graph) return false;
       if (!fxReady) throw new Error('The demo FX processor did not become ready.');
 
-      const loops = createDemoLoops(context);
-      const loaded = TrackAudio.restoreProjectBuffersAtomically(engine.tracks, loops, undefined, 'memory-boundary');
-      if (!loaded.ok) throw new Error(loaded.reason);
       // Headroom is local to the demo. Project mixer settings stay untouched.
       engine.masterOutputGain.setValueAtTime(0.65, context.currentTime);
       await Promise.all(engine.tracks.map(track => track.play()));

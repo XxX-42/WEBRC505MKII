@@ -1,6 +1,6 @@
 import path from 'node:path';
 import { expect, test, type Locator } from '@playwright/test';
-import { startBrowserAudio } from './uiHelpers';
+import { openLegacyFx } from './legacyFxFixture';
 
 const initScriptPath = path.join(process.cwd(), 'tests', 'e2e', 'initMocks.js');
 
@@ -15,8 +15,7 @@ async function openInputNamedControls(panel: Locator): Promise<Locator> {
 
 test('routes Browser Input named controls to the selected worklet and restores them per slot and effect', async ({ page }) => {
   await page.addInitScript({ path: initScriptPath });
-  await page.goto('/?audio=browser&ui=tech');
-  await startBrowserAudio(page);
+  await openLegacyFx(page);
 
   const panel = page.locator('.top-panel [data-panel="input-fx"]');
   const selector = panel.locator('select.fx-select').first();
@@ -93,8 +92,7 @@ test('routes Browser Input named controls to the selected worklet and restores t
   await selector.selectOption('DSP LPF');
   await expect(panel.getByLabel('Input FX slot A cutoffHz')).toHaveValue('820');
 
-  await page.reload();
-  await startBrowserAudio(page);
+  await openLegacyFx(page, true);
   const restoredPanel = page.locator('.top-panel [data-panel="input-fx"]');
   await openInputNamedControls(restoredPanel);
   await expect(restoredPanel.locator('select.fx-select').first()).toHaveValue('DSP LPF');

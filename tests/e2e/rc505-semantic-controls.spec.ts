@@ -1,5 +1,5 @@
 import { expect, test, type Page } from '@playwright/test';
-import { startBrowserAudio } from './uiHelpers';
+import { selectLcdEnum, startBrowserAudio } from './uiHelpers';
 
 const lcd = (page: Page) => page.getByTestId('rc505-lcd-screen');
 const button = (page: Page, key: string) => page.locator(`[data-panel-control="${key}"]`);
@@ -10,14 +10,22 @@ async function writeChord(page: Page) {
   await button(page, 'exit').dispatchEvent('pointerup', { pointerId: 41, pointerType: 'touch', button: 0, isPrimary: true });
   await expect(lcd(page)).toHaveAttribute('data-classic-screen', 'memory-choose');
 }
-test.beforeEach(async ({ page }) => {
+async function startWithVirtualInput(page: Page, legacy = false) {
+  // Direct TrackAudio fixture for legacy PCM. WASM uses test-browser-wasm-project.mjs.
+  const route = legacy ? '&transport=js&dsp=js' : '';
+  await page.addInitScript(() => performance.setResourceTimingBufferSize(2000));
   await page.setViewportSize({ width: 1920, height: 1080 });
-  await page.goto('/?audio=browser&ui=classic');
+  await page.goto('/?audio=browser&ui=classic' + route);
   // This journey accepts virtual input. The app still resumes its actual
   // AudioContext from START AUDIO and warms the production capture worklet.
   // Permission rejection/timeout behavior is covered by the startup suite.
   await page.evaluate(async () => {
-    const { AudioEngine } = await (new Function('return import("/src/audio/AudioEngine.ts")'))();
+    const mounted = (path: string) => {
+      const url = performance.getEntriesByType('resource').find(entry => new URL(entry.name).pathname === path)?.name;
+      return import(url ?? path);
+    };
+    Object.assign(window, { mounted });
+    const { AudioEngine } = await mounted('/src/audio/AudioEngine.ts');
     const engine = AudioEngine.getInstance().tracks[0].engine;
     const source = engine.context.createOscillator(), gain = engine.context.createGain();
     const destination = engine.context.createMediaStreamDestination();
@@ -26,11 +34,12 @@ test.beforeEach(async ({ page }) => {
     Object.defineProperty(navigator.mediaDevices, 'getUserMedia', { configurable: true, value: async () => destination.stream });
   });
   await startBrowserAudio(page);
-});
+}
 
 test('Classic WRITE chord, NAME and encoder recall preserve real stereo PCM and recovery', async ({ page }) => {
+  await startWithVirtualInput(page, true);
   await page.evaluate(async () => {
-    const load = (path: string) => (new Function('path', 'return import(path)'))(path);
+    const load = Reflect.get(window, 'mounted');
     const { AudioEngine } = await load('/src/audio/AudioEngine.ts');
     const { TrackAudio } = await load('/src/audio/TrackAudio.ts');
     const engine = AudioEngine.getInstance().tracks[0].engine;
@@ -38,12 +47,14 @@ test('Classic WRITE chord, NAME and encoder recall preserve real stereo PCM and 
     buffer.getChannelData(0).fill(.25); buffer.getChannelData(1).fill(-.5);
     const result = TrackAudio.restoreProjectBuffersAtomically(engine.tracks, [buffer, null, null, null, null]);
     if (!result.ok) throw new Error(result.reason);
+    engine.tracks[0].track.playLevel = 137; // distinguish WRITE from the default and the recovery copy
   });
   await button(page, 'loop').click(); await button(page, 'page-next').click(); await button(page, 'screen-encoder-4').click();
   await expect(lcd(page)).toHaveAttribute('data-classic-screen', 'editor-name');
+  for (let i = 0; i < 'Memory01'.length; i++) await button(page, 'screen-encoder-1').click();
   await page.getByTestId('lcd-field-memory-name-group').focus(); await page.keyboard.press('ArrowLeft'); await page.keyboard.press('ArrowLeft');
   const memoryName = () => page.evaluate(async () => {
-    const { useRc505Memory } = await (new Function('return import("/src/composables/useRc505Memory.ts")'))();
+    const { useRc505Memory } = await Reflect.get(window, 'mounted')('/src/composables/useRc505Memory.ts');
     return useRc505Memory().state.name;
   });
   await expect.poll(memoryName).toBe('A');
@@ -65,38 +76,44 @@ test('Classic WRITE chord, NAME and encoder recall preserve real stereo PCM and 
   await expect(lcd(page)).toContainText('A');
   await writeChord(page); await button(page, 'screen-encoder-1').click(); await button(page, 'enter').click();
   await expect(lcd(page)).toHaveAttribute('data-classic-screen', 'memory-number');
-  await expect(lcd(page)).toContainText('SAVED');
+  await expect.poll(() => page.evaluate(async () => {
+    const { state } = (await Reflect.get(window, 'mounted')('/src/composables/useRc505Memory.ts')).useRc505Memory();
+    return [state.number, state.dirty, state.busy];
+  })).toEqual([1, false, false]);
   await page.evaluate(async () => {
-    const { AudioEngine } = await (new Function('return import("/src/audio/AudioEngine.ts")'))();
+    const { AudioEngine } = await Reflect.get(window, 'mounted')('/src/audio/AudioEngine.ts');
     AudioEngine.getInstance().tracks[0].track.playLevel = 23;
   });
-  await expect(lcd(page)).toContainText('EDITED');
-  // Turning below 01 recalls 01; wait for confirmed content, never an old SAVED label.
-  await button(page, 'screen-encoder-1').focus(); await page.keyboard.press('ArrowLeft');
-  await expect.poll(async () => page.evaluate(async () => {
-    const { AudioEngine } = await (new Function('return import("/src/audio/AudioEngine.ts")'))();
-    return AudioEngine.getInstance().tracks[0].track.playLevel;
-  })).toBe(100);
-  await expect(lcd(page)).toContainText('SAVED');
-  const result = await page.evaluate(async () => {
-    const load = (path: string) => (new Function('path', 'return import(path)'))(path);
-    const { AudioEngine } = await load('/src/audio/AudioEngine.ts');
+  // Read the recovery copy before the next switch replaces it.
+  await button(page, 'screen-encoder-1').press('ArrowRight');
+  await expect.poll(memoryName).toBe('Memory02');
+  const recoveryLevel = await page.evaluate(async () => {
+    const load = Reflect.get(window, 'mounted');
     const { Rc505MemoryStore } = await load('/src/audio/Rc505MemoryStore.ts');
     const { decodeRc505Memory } = await load('/src/audio/Rc505Memory.ts');
-    const facade = AudioEngine.getInstance(), pcm = facade.tracks[0].getProjectPcmSnapshot();
-    const recovery = await decodeRc505Memory(await new Rc505MemoryStore().readRecovery());
-    return { left: pcm.channelData[0][0], right: pcm.channelData[1][0], level: facade.tracks[0].track.playLevel,
-      recoveryLevel: recovery.extensions.WEBRC.browserMemory.tracks[0].settings.playLevel };
+    const recovery = await decodeRc505Memory(await new Rc505MemoryStore('browser').readRecovery());
+    return recovery.extensions.WEBRC.browserMemory.tracks[0].settings.playLevel;
   });
-  expect(result).toEqual({ left: .25, right: -.5, level: 100, recoveryLevel: 23 });
+  expect(recoveryLevel).toBe(23);
+  await button(page, 'screen-encoder-1').press('ArrowLeft');
+  await expect.poll(memoryName).toBe('A');
+  const result = await page.evaluate(async () => {
+    const load = Reflect.get(window, 'mounted');
+    const { AudioEngine } = await load('/src/audio/AudioEngine.ts');
+    const facade = AudioEngine.getInstance(), pcm = facade.tracks[0].getProjectPcmSnapshot();
+    return { left: pcm.channelData[0][0], right: pcm.channelData[1][0], level: facade.tracks[0].track.playLevel };
+  });
+  expect(result).toEqual({ left: .25, right: -.5, level: 137 });
 });
 
 test('MOMENT pointer, keyboard, cancel, capture loss and blur all release the original FX', async ({ page }) => {
-  await page.evaluate(async () => {
-    const { useRc505FxSwitchSettings } = await (new Function('return import("/src/composables/useRc505FxSwitchSettings.ts")'))();
-    const settings = useRc505FxSwitchSettings('browser', 'input', 'A');
-    if (!settings.update({ mode: 'MULTI', switchModes: { A: 'MOMENT', B: 'TOGGLE', C: 'TOGGLE', D: 'TOGGLE' } })) throw new Error(settings.state.error);
-  });
+  await startWithVirtualInput(page);
+  await page.getByTestId('input-fx-edit-button').click();
+  await expect(page.getByTestId('lcd-field-type')).toBeVisible();
+  await button(page, 'page-prev').click();
+  await expect(page.getByTestId('lcd-field-fx-switch-mode')).toBeVisible();
+  await selectLcdEnum(page, 'fx-switch-mode', 'MOMENT');
+  await button(page, 'exit').click();
   const a = page.getByTestId('input-fx-slot-a');
   for (const release of ['pointerup', 'pointercancel', 'lostpointercapture', 'blur']) {
     await a.dispatchEvent('pointerdown', { pointerId: 31, pointerType: 'touch', button: 0, isPrimary: true });

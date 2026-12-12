@@ -1,21 +1,14 @@
 import { expect, test } from '@playwright/test';
-import { startBrowserAudio } from './uiHelpers';
+import { startJsCapture } from './jsCaptureFixture';
 
 test('REPLACE2 mutes only the Browser loop reader while a real stereo Bounce/input render replaces PCM', async ({ page }) => {
-  await page.goto('/?audio=browser');
-  await startBrowserAudio(page);
+  await startJsCapture(page);
 
   const result = await page.evaluate(async () => {
-    const loadModule = (specifier: string) =>
-      (new Function('specifier', 'return import(specifier)') as (value: string) => Promise<any>)(specifier);
-    const [{ AudioEngine }, { DubMode }] = await Promise.all([
-      loadModule('/src/audio/AudioEngine.ts'),
-      loadModule('/src/core/types.ts'),
-    ]);
-    const appRoot = document.querySelector('.app-root') as (HTMLElement & { __vueParentComponent?: any }) | null;
-    const engine = appRoot?.__vueParentComponent?.setupState?.engine ?? AudioEngine.getInstance();
+    const { DubMode } = await import('/src/core/types.ts');
+    const { engine } = window.__rc505JsCapture;
     const [destinationTrack, bounceTrack] = engine.tracks as Array<any>;
-    const browserEngine = (AudioEngine.getInstance() as any).browser;
+    const browserEngine = (engine as any).browserEngine;
     const context = browserEngine.context as AudioContext;
     if (engine.getMode() !== 'browser' || context.state !== 'running') {
       throw new Error(`Expected the running Browser AudioContext; mode=${engine.getMode()} state=${context.state}`);
@@ -86,6 +79,10 @@ test('REPLACE2 mutes only the Browser loop reader while a real stereo Bounce/inp
       browserEngine.getProcessedInputNode = async () => inputSource;
 
       (destinationTrack as any).audioBuffer = makeConstantLoop(0.30, -0.40);
+      // Set the test reader to unity so the final assertion checks that
+      // REPLACE2 did not mute or alter its play fader, regardless of startup level.
+      destinationTrack.track.playLevel = 100;
+      destinationTrack.updateSettings();
       destinationTrack.track.dubMode = DubMode.REPLACE2;
       (bounceTrack as any).audioBuffer = makeConstantLoop(0.10, 0.20);
       browserEngine.setBrowserBounceSettings({
@@ -143,7 +140,7 @@ test('REPLACE2 mutes only the Browser loop reader while a real stereo Bounce/inp
         await sleep(50);
       }
       if (inputSource) { try { inputSource.stop(); } catch {} }
-      if (inputSource) { try { inputSource.disconnect(engine.inputFxChain.input); } catch {} }
+      if (inputSource) { try { inputSource.disconnect(browserEngine.inputFxChain.input); } catch {} }
       browserEngine.setMonitoring(false);
       bounceMix?.dispose();
       for (const meter of meters) meter.dispose();

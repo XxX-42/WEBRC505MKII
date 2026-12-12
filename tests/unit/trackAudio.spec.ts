@@ -1059,7 +1059,7 @@ describe('TrackAudio transport sync helpers', () => {
     expect(nodes.sources[1].playbackRate.value).toBe(-1);
     expect(nodes.sources[1].starts[0].offset).toBeCloseTo(0.75);
     expect(trackAudio.loopTransportActive).toBe(false);
-    expect(trackAudio.loopTransportUnavailableReason).toContain('forward BufferSource');
+    expect(trackAudio.loopTransportUnavailableReason).toContain('forward playback');
     expect(nodes.sources[0].stopTimes.at(-1)).toBe(0);
   });
 
@@ -1315,7 +1315,7 @@ describe('TrackAudio transport sync helpers', () => {
     trackAudio.isReverse = true;
     trackAudio.state = TrackState.PLAYING;
     expect(trackAudio.configureLoopTransportFx(0, 'BEAT SHIFT', { offset: 1 })).toBe(true);
-    expect(trackAudio.loopTransportUnavailableReason).toContain('forward BufferSource');
+    expect(trackAudio.loopTransportUnavailableReason).toContain('forward playback');
     expect(trackAudio.loopTransportActive).toBe(false);
     expect(nodes.sources).toHaveLength(0);
 

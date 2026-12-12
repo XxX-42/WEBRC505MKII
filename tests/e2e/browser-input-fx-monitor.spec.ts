@@ -1,5 +1,6 @@
 import { expect, test } from '@playwright/test';
-import { lcdScreen, selectLcdEnum, startBrowserAudio } from './uiHelpers';
+import { lcdScreen, selectLcdEnum } from './uiHelpers';
+import { startJsCapture } from './jsCaptureFixture';
 
 type InputMonitorProbe = {
   read: () => { inputRms: number; outputRms: number };
@@ -12,13 +13,10 @@ declare global {
 
 test('Browser Input FX uses one serial monitoring route and keeps new effects audible', async ({ page }) => {
   await page.setViewportSize({ width: 1600, height: 950 });
-  await page.goto('/?audio=browser&ui=classic');
-  await startBrowserAudio(page);
+  await startJsCapture(page);
 
   await page.evaluate(async () => {
-    const source = new URL('/src/audio/AudioEngine.ts', location.href).href;
-    const { AudioEngine } = await import(/* @vite-ignore */ source);
-    const engine = AudioEngine.getInstance().browserEngine;
+    const engine = (window.__rc505JsCapture.engine as any).browserEngine;
     await Promise.all(engine.inputFxInstances.map((effect: { ready?: Promise<void> } | null) => effect?.ready));
     const { context, inputFxChain, currentInputStream, masterGainNode } = engine;
     // Replace the test microphone's processed feed with a fixed-amplitude tone.
