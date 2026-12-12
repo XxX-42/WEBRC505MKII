@@ -102,6 +102,82 @@ describe('TrackStrip physical FX key', () => {
     vi.clearAllMocks();
   });
 
+  it('keeps track 2 lit and locked while track 1 commits its tempo, but goes dark on disconnect', async () => {
+    vi.useFakeTimers();
+    const { NativeAudioEngine } = await import('../../src/audio/NativeAudioEngine');
+    const native = NativeAudioEngine.getInstance();
+    let acknowledge!: () => void;
+    const pending = new Promise<void>(resolve => { acknowledge = resolve; });
+    // Drive the real confirmation lock and status listeners. Only the host I/O is deferred.
+    const host = Object.assign(native as any, {
+      bridgeAvailable: true, engineRunning: true,
+      latestStatus: { engineRunning: true, nativeTracks: [{ trackId: 2, loopProgress: 0.37 }] },
+      bridge: { getPendingNativeTransportBatch: () => null },
+      performCommittedTakeTempoConfirmation: vi.fn(() => pending),
+    });
+    const { engine, tracks } = createAudioEngine('native');
+    tracks[1]!.state = 'PLAYING';
+    const capability = engine.getTrackCapabilities(2);
+    engine.getTrackCapabilities.mockReturnValue({ ...capability, supportsTrackLevel: true, levelReason: '' });
+    Object.assign(engine, {
+      getUiStatus: () => ({ ...native.getUiStatus(), mode: 'native' }),
+      onStatusChange: native.onStatusChange.bind(native),
+      getTrackHasPhrase: () => true,
+      getTrackFxApply: () => [{ available: true, applied: true, pending: false, controlFaulted: false }],
+    });
+    vi.doMock('../../src/audio/AudioEngine', () => ({ AudioEngine: { getInstance: () => engine } }));
+    const component = (await import('../../src/components/panel/TrackStrip.vue')).default;
+    const halo = (await import('../../src/components/LoopHalo.vue')).default;
+    wrapper = mount(component, { props: { trackId: 2, preview: false }, global: { stubs: { LoopHalo: true } } });
+    const rec = wrapper.get('[data-panel-control="record-play"]');
+    const fx = wrapper.get('[data-track-control="fx"]');
+    const stop = wrapper.get('.stop-disc');
+    const level = wrapper.get('.hardware-fader');
+    const loop = wrapper.getComponent(halo);
+    const expectLit = () => {
+      expect(loop.props('status')).toBe('PLAYING');
+      expect(native.getReportedTrackPlaybackProgress(2)).toBe(0.37);
+      expect(rec.attributes('data-led-on')).toBe('true');
+      expect(fx.attributes('data-led-on')).toBe('true');
+      expect(rec.classes()).not.toContain('is-disabled');
+    };
+    expectLit();
+    const commit = host.confirmCommittedTakeTempo(1, { bpm: 120, revision: 1 }, 12);
+    await nextTick();
+    for (const delay of [0, 60]) {
+      await vi.advanceTimersByTimeAsync(delay);
+      expect(native.getUiStatus().ready).toBe(false);
+      expectLit();
+      for (const key of [rec, fx, stop]) {
+        expect(key.attributes('disabled')).toBeDefined();
+        expect(key.attributes('aria-busy')).toBe('true');
+      }
+      expect(stop.classes()).toContain('is-busy');
+      expect(level.get('input').attributes('disabled')).toBeDefined();
+      expect(level.attributes('aria-busy')).toBe('true');
+    }
+    acknowledge();
+    await commit;
+    await nextTick();
+    expectLit();
+    for (const key of [rec, fx, stop, level.get('input')]) expect(key.attributes('disabled')).toBeUndefined();
+    expect(level.attributes('aria-busy')).toBeUndefined();
+    host.nativeTransportBatchPending = true;
+    host.emitAll();
+    await nextTick();
+    expectLit();
+    host.bridgeAvailable = false;
+    host.engineRunning = false;
+    host.emitAll();
+    await nextTick();
+    expect(loop.props('status')).toBeNull();
+    expect(native.getReportedTrackPlaybackProgress(2)).toBeNull();
+    expect(rec.attributes('data-led-on')).toBe('false');
+    expect(fx.attributes('data-led-on')).toBe('false');
+    expect(level.attributes('aria-busy')).toBeUndefined();
+    expect(stop.classes()).not.toContain('is-busy');
+  });
+
   it('keeps available REC and STOP visually stable while FX is awaiting confirmation', async () => {
     const { engine } = createAudioEngine('native');
     let rejectFx!: (error: Error) => void;

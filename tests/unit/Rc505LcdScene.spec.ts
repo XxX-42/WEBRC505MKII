@@ -1,4 +1,6 @@
 import { describe, expect, it } from 'vitest';
+import { OFFICIAL_FX_EFFECTS } from '../../src/audio/fx/official/parameters';
+import { previewFxPlaySlot } from '../../src/ui/rc505/Rc505FxPlayDisplay';
 import { lcdGlyphs } from '../../src/ui/rc505/Rc505LcdGlyphs';
 import { Rc505LcdRaster } from '../../src/ui/rc505/Rc505LcdRaster';
 import { drawRc505Lcd, type Rc505LcdScene } from '../../src/ui/rc505/Rc505LcdScene';
@@ -56,6 +58,24 @@ describe('RC-505 Manual LCD scene', () => {
     drawRc505Lcd(frame, { ...selected, operation: 'clear' });
     expect(frame.pixels).not.toEqual(write);
     expect(ink(frame, 0, 54, 18, 55)).toBe(18);
+  });
+
+  it('renders distinguishable FX labels inside a 30-pixel column and centers LPF on a single line', () => {
+    const frame = new Rc505LcdRaster();
+    const rendered = new Set<string>();
+    for (const { name } of OFFICIAL_FX_EFFECTS) {
+      const label = previewFxPlaySlot('A', name, false).displayType;
+      drawRc505Lcd(frame, { kind: 'play', screen: 'track-fx', bpm: '120', number: '01', name: 'Memory01',
+        current: 1, trackState: 'PLAY', tracks: [], meters: [], slots: [{ label, active: false }] });
+      expect(ink(frame, 1, 31, 31, 48)).toBeGreaterThan(0);
+      expect(ink(frame, 31, 31, 128, 48)).toBe(0);
+      if (name === 'LPF') {
+        expect(ink(frame, 1, 31, 31, 36)).toBe(0);
+        expect(ink(frame, 1, 43, 31, 48)).toBe(0);
+      }
+      rendered.add(frame.pixels.slice(31 * frame.width, 48 * frame.width).join(''));
+    }
+    expect(rendered.size).toBe(OFFICIAL_FX_EFFECTS.length);
   });
 
   it('draws LOOP LEVEL from separate stereo peaks or the available aggregate', () => {

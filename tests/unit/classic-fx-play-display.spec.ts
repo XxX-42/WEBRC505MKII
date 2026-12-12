@@ -83,6 +83,42 @@ describe('Classic FX Play component', () => {
     expect(center.get('[data-fx-knob-label="1"]').text()).toBe('MEMORY');
     expect(center.get('[data-fx-knob-label="4"]').text()).toBe('');
   });
+  it.each([5, 6])('renders four horizontal type columns with real Memory/tempo on Play %s', async index => {
+    const center = await render(index);
+    expect(center.get('[data-classic-fx-display]').attributes('data-classic-fx-display')).toBe(index === 5 ? 'input' : 'track');
+    expect(slots().map(slot => slot.attributes('data-fx-slot'))).toEqual(['A', 'B', 'C', 'D']);
+    expect(slots().map(slot => slot.find('.fx-play-type').text())).toEqual(['FLT', 'DLY', 'REV', 'SLC']);
+    expect(slots().map(slot => slot.classes().includes('is-on'))).toEqual([true, false, true, false]);
+    expect(slots().every(slot => slot.attributes('data-confirmed') === 'true')).toBe(true);
+    expect(center.get('[data-fx-memory-number]').text()).toBe('23');
+    expect(center.get('[data-fx-memory-name]').text()).toBe('Session 23');
+    expect(center.get('[data-fx-tempo]').text()).toBe('=137.5');
+    expect(center.get('[data-fx-tempo] svg[data-lcd-glyph="tempo-note"]').exists()).toBe(true);
+    expect(center.find('.lcd-row.top').exists()).toBe(false);
+    expect(center.find('.lcd-name').exists()).toBe(false);
+    expect(center.find('.lcd-status').exists()).toBe(false);
+    expect(center.get('[data-fx-knob-label="1"]').text()).toBe('MEMORY');
+    expect(center.get('[data-fx-knob-label="4"]').text()).toBe('');
+  });
+  it.each([5, 6])('keeps processor names out of all four Play %s slots after audio starts', async index => {
+    fixture.engine.getBrowserSharedFxSnapshot = () => ['DSP LPF', 'DSP BPF', 'DSP HPF', 'FDN8 REVERB']
+      .map(type => ({ type, active: false, state: 'ready', error: null }));
+    await render(index);
+    const labels = () => slots().map(slot => slot.find('.fx-play-type').text());
+    expect(labels()).toEqual(['LPF', 'BPF', 'HPF', 'REV']);
+    fixture.engine.getMode = () => 'native';
+    fixture.engine.getNativeCatalogFxSlotStatus = (_location: string, i: number) => ({
+      acknowledged: true, acknowledgedEffectId: ['filter.lpf', 'filter.bpf', 'filter.hpf', 'reverb'][i],
+      appliedBypassed: true, pendingApply: false, error: '',
+    });
+    notify(); await nextTick();
+    expect(labels()).toEqual(['LPF', 'BPF', 'HPF', 'REV']);
+    for (const slot of slots()) {
+      expect(slot.attributes('data-state')).toBe('ACK');
+      expect(slot.attributes('title')).not.toMatch(/DSP|FDN/);
+    }
+  });
+
   it('uses only Native acknowledged bypass and hides pending, faulted and missing results', async () => {
     fixture.engine.getMode = () => 'native';
     fixture.engine.getNativeCatalogFxSlotStatus = (_location: string, index: number) => index === 3 ? null : ({
@@ -252,9 +288,11 @@ describe('Classic FX Play component', () => {
     const center = await render(0);
     const output = () => center.findAllComponents({ name: 'HardwareKnob' }).find(item => item.attributes('data-panel-control') === 'output-level')!;
     output().vm.$emit('update:modelValue', 0); await vi.advanceTimersByTimeAsync(0); await nextTick();
-    expect(output().props('modelValue')).toBe(100);
+    expect(output().props('modelValue')).toBe(0);
     applied = 0; await vi.advanceTimersByTimeAsync(150); await nextTick();
     expect(output().props('modelValue')).toBe(0);
+    applied = 60; await vi.advanceTimersByTimeAsync(150); await nextTick();
+    expect(output().props('modelValue')).toBe(60);
     vi.useRealTimers();
   });
 

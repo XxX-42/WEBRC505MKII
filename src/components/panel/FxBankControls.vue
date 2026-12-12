@@ -18,11 +18,12 @@
         class="fx-bank-knob"
         appearance="classic"
         :model-value="displayedKnobValue"
+        :confirmed-revision="knobResetRevision"
         :confirmed-only="!preview && activeFx?.type === 'FLANGER' && !legacyFlanger"
         :label="inputFilterCutoff !== null ? `${activeFxName} · CUTOFF` : activeFx?.type === 'FLANGER' && preview ? 'FLANGER · E.LEVEL' : legacyFlanger ? 'FLANGER · LEGACY AMOUNT' : activeFxName"
         :color="color"
         :size="140"
-        :disabled="!preview && valueDisabled"
+        :disabled="panelLocked || (!preview && valueDisabled)"
         :disabled-reason="valueDisabledReason"
         :interaction-context-key="interactionContextKey"
         :aria-label="`${title} selected effect value`"
@@ -125,6 +126,7 @@ const memory = useRc505Memory();
 const trackTarget = useTrackFxTargetState();
 const revision = ref(0);
 const knobError = ref('');
+const knobResetRevision = ref(0);
 const poll = window.setInterval(() => revision.value++, 100);
 const previewFx = useClassicPanelPreview().fx[props.location];
 const slots = computed(() => props.preview ? previewFx.slots.value : sharedBank.slots.value);
@@ -163,12 +165,18 @@ const activeFxName = computed(() => {
 // depth, while entering official mode currently applies additional defaults.
 // Do not silently change either depth or other controls until an isolated
 // official-parameter transition is available.
+// Browser processors expose plain snapshots. Re-read after the bank watcher
+// applies an edit from either the LCD or this knob, before the next paint.
+watch(() => !props.preview && engine.getMode() === 'browser' && activeFx.value?.type === 'FLANGER'
+  ? activeFx.value.namedParametersByType?.FLANGER?.official_e_level : undefined,
+  () => { revision.value++; }, { flush: 'post' });
 const flangerKnobValue = computed<number | null>(() => {
   revision.value;
   if (props.preview || activeFx.value?.type !== 'FLANGER') return null;
   const index = slots.value.findIndex(slot => slot.id === activeSlot.value);
   if (index < 0) return null;
   if (engine.getMode() === 'native') {
+    sharedBank.runtimeStatus?.value;
     const runtime = engine.getNativeCatalogFxSlotStatus(props.location, index);
     if (resolveNativeFxReadback(runtime).disabled || runtime?.acknowledgedEffectId !== 'flanger') return null;
     const value = runtime.acknowledgedParameters?.official_e_level;
@@ -194,17 +202,28 @@ const valueDisabled = computed(() => memory.state.busy || fxDisabled.value || ba
 const nativeKnobReadbackReason = computed(() => {
   if (activeFx.value?.type !== 'FLANGER' || engine.getMode() !== 'native') return '';
   const index = slots.value.findIndex(slot => slot.id === activeSlot.value);
+  sharedBank.runtimeStatus?.value;
   const readback = resolveNativeFxReadback(index < 0 ? null : engine.getNativeCatalogFxSlotStatus(props.location, index));
   return readback.disabled ? readback.reason : '';
 });
 const valueDisabledReason = computed(() => fxUnavailableReason.value || knobError.value || (nativeKnobPending.value ? 'Waiting for Native E.LEVEL acknowledgement.' : nativeKnobReadbackReason.value || (flangerKnobUnavailable.value
   ? 'E.LEVEL unavailable until official FLANGER parameters are applied; legacy mix preserved.'
   : 'Select an effect before editing its value.')));
-const interactionContextKey = computed(() => {
+// Even a same-slot Memory recall replaces the row. Keep an epoch so a rapid
+// A -> B -> A switch within one Vue flush still cancels the first gesture.
+const knobEpoch = ref(0);
+watch([activeFx, () => activeFx.value?.type, panelLocked, () => memory.state.busy, () => banks.state.busy,
+  () => banks.state.requestedBank, shownBank, () => activeFx.value?.namedParametersByType?.[activeFx.value.type]?.official_variant],
+  () => { knobEpoch.value++; }, { flush: 'sync' });
+function currentKnobContext() {
   revision.value;
   return [props.location, displayedSlot.value, activeFx.value?.type, props.preview, shownBank.value, banks.state.requestedBank,
-    banks.state.appliedBank, engine.getMode(), engine.getMixerControlIdentity(), trackTarget.target.value].join(':');
-});
+    banks.state.appliedBank, engine.getMode(), engine.getMixerControlIdentity(), trackTarget.target.value, knobEpoch.value].join(':');
+}
+const interactionContextKey = computed(currentKnobContext);
+// Window pointer events can arrive before Vue propagates the new key.
+let renderedKnobContext = interactionContextKey.value;
+watch(interactionContextKey, context => { renderedKnobContext = context; }, { flush: 'post' });
 const lastConfirmed = ref<{ context: string; value: number } | null>(null);
 watch([interactionContextKey, flangerKnobValue], ([context, value]) => {
   if (value !== null) lastConfirmed.value = { context, value };
@@ -225,6 +244,7 @@ const displayedKnobValue = computed(() => {
     ?? (lastConfirmed.value?.context === interactionContextKey.value ? lastConfirmed.value.value : props.modelValue);
 });
 function updateKnobValue(value: number): void {
+  if (!Number.isFinite(value) || panelLocked.value || renderedKnobContext !== currentKnobContext()) return;
   if (inputFilterCutoff.value !== null) {
     const slot = activeFx.value;
     if (!slot || (!props.preview && valueDisabled.value)) return;
@@ -255,14 +275,18 @@ function updateKnobValue(value: number): void {
   if (index < 0) return;
   const bounded = Math.max(0, Math.min(100, Math.round(value)));
   const slot = activeFx.value;
-  const named = { ...slot.namedParametersByType?.FLANGER, ...nativeFlangerTarget.value, official_e_level: bounded };
+  const pending = nativeFlangerTarget.value;
+  if (engine.getMode() === 'native' && bounded === (pending?.official_e_level ?? flangerKnobValue.value)) return;
+  const named = { ...slot.namedParametersByType?.FLANGER, ...pending, official_e_level: bounded };
   if (engine.getMode() === 'native') {
-    knobError.value = sharedBank.setNativeNamedParameters(index, named) ? '' : 'Native did not accept the E.LEVEL request.';
+    const accepted = sharedBank.setNativeNamedParameters(index, named);
+    knobError.value = accepted ? '' : 'Native did not accept the E.LEVEL request.';
+    if (!accepted) knobResetRevision.value++;
   } else {
     slot.namedParametersByType = { ...slot.namedParametersByType, FLANGER: named };
   }
 }
-watch(interactionContextKey, () => { knobError.value = ''; });
+watch(interactionContextKey, () => { knobError.value = ''; knobResetRevision.value++; });
 const slotStates = computed(() => {
   revision.value;
   // Subscribe to Native reports as they arrive, including callback ACKs

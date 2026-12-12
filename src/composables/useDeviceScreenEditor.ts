@@ -643,7 +643,7 @@ export function useDeviceScreenEditor(options: DeviceScreenEditorOptions = {}) {
     const overrides = slot.namedParametersByType?.[type] ?? {};
     // Keep persisted values and the live encoder target separate. Subsequent
     // detents build on the latest submitted value, not the last host poll.
-    const target = classic ? bank.nativeNamedParameterTarget(slotIndex) : undefined;
+    const target = bank.nativeNamedParameterTarget(slotIndex);
     const officialEffect = classic ? resolveOfficialEffect(slot.type, overrides) : undefined;
     const macro = nativeCatalogMacroParameters(slot.type, slot.value);
     const runtime = location === 'input' ? input.runtimeStatus.value : trackFx.runtimeStatus.value;
@@ -656,8 +656,10 @@ export function useDeviceScreenEditor(options: DeviceScreenEditorOptions = {}) {
       : waitForAck ? 'Wait for the current Native ACK or status reconciliation before editing again.' : '';
     const fields: DeviceScreenField[] = [];
     for (const descriptor of schema.parameters) {
-      const currentValue = nativeFxDisplayValue(overrides[descriptor.id] ?? macro[descriptor.id] ?? descriptor.defaultValue);
-      const encoderValue = nativeFxDisplayValue(target?.[descriptor.id] ?? currentValue);
+      const confirmed = nativeFxDisplayValue(overrides[descriptor.id] ?? macro[descriptor.id] ?? descriptor.defaultValue);
+      const encoderValue = nativeFxDisplayValue(target?.[descriptor.id] ?? confirmed);
+      // Enhanced inputs bind directly to value. Classic projects encoderValue onto the LCD.
+      const currentValue = classic ? confirmed : encoderValue;
       if (!Number.isFinite(currentValue)) continue;
       const setParameter = (next: number) => {
         if (next < descriptor.minimum || next > descriptor.maximum ||
@@ -737,7 +739,8 @@ export function useDeviceScreenEditor(options: DeviceScreenEditorOptions = {}) {
       const useInputFilterMacro = location === 'input' && control.key === 'official_cutoff' && isBrowserInputFilter(type);
       const value = current[control.key] ?? (useInputFilterMacro ? slot.value : control.defaultValue);
       const setter = (next: number): boolean => {
-        if (slot.type !== type) return false;
+        const selected = location === 'input' ? currentInputSlot.value : currentTrackFx.value;
+        if (selected !== slot || slot.type !== type || inPreview() !== previewEditable) return false;
         const latest = slot.namedParametersByType?.[type] ?? {};
         const values = sanitizeBrowserTrackFxParameters(browserType, mergeOfficialParameterEdit(latest, control.key, next));
         if (values[control.key] !== next) return false;
@@ -1898,10 +1901,16 @@ export function useDeviceScreenEditor(options: DeviceScreenEditorOptions = {}) {
       default: return [[]];
     }
   });
+  function classicFieldText(field: DeviceScreenField) {
+    // Keep fractional detents visible in both the short LCD label and its detail text.
+    const format = field.format ?? (field.kind === 'number' && (field.step ?? 1) < 1 ? String : undefined);
+    return { format, ...rc505LcdFieldText({ ...field, format, value: field.encoderValue ?? field.value }) };
+  }
+
   const fxChangeBlocked = () => (device.state.page === 'input-fx' && controls.state.fxBusy.input) || (device.state.page === 'track-fx' && controls.state.fxBusy.track);
   const fields = computed<readonly DeviceScreenField[]>(() => (pages.value[Math.min(pageIndex.value, pages.value.length - 1)] ?? []).map((field) => ({
     ...field,
-    ...(classic ? rc505LcdFieldText({ ...field, value: field.encoderValue ?? field.value }) : {}),
+    ...(classic ? classicFieldText(field) : {}),
     ...(semanticMemory.state.busy ? { disabled: true, reason: 'Wait for the Memory transaction to finish.' } : {}),
     ...(!inPreview() && fxChangeBlocked()
       ? { disabled: true, reason: 'Wait for the current FX bank application.' } : {}),

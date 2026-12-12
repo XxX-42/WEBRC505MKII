@@ -64,6 +64,8 @@ export interface LatencyInfo {
 }
 
 export interface AudioUiStatus {
+  /** Native transport is locked for an ACK, but live telemetry is still valid. */
+  nativeTransportPending?: boolean;
   mode: AudioMode;
   bridgeAvailable: boolean;
   engineRunning: boolean;
@@ -1068,7 +1070,8 @@ export class AudioEngine {
       return { available, ...meter, reason: available ? '' : 'Start Browser audio to read the track meter.' };
     }
     const gate = this.nativeEngine.getTrackFxApply(trackId)[0];
-    const available = this.nativeEngine.getUiStatus().ready && gate?.available === true;
+    const status = this.nativeEngine.getUiStatus();
+    const available = (status.ready || status.nativeTransportPending === true) && gate?.available === true;
     return { available, peak: available ? gate.peak : 0, rms: available ? gate.rms : 0,
       reason: available ? '' : gate?.error || 'Native host does not publish post-fader track meters.' };
   }

@@ -87,6 +87,8 @@ export interface LatencyInfo {
 }
 
 export interface NativeUiStatus {
+  /** Read-only telemetry remains valid during a live transport acknowledgement. */
+  nativeTransportPending?: boolean;
   bridgeAvailable: boolean;
   engineRunning: boolean;
   ready: boolean;
@@ -303,12 +305,8 @@ export class NativeAudioEngine {
       bridgeAvailable: () => this.bridgeAvailable,
       applyStatus: (status, synchronizeRhythmBpm = true) => this.applyStatus(status, synchronizeRhythmBpm),
       reportError: (error) => {
-        if (error instanceof NativeBridgeRequestTimeoutError && error.reconciledStatus) this.handleBridgeFailure(error, false);
-        else if (/Native bridge is unreachable/i.test(String(error))) this.handleBridgeFailure(error);
-        else {
-          this.lastError = error instanceof Error ? error.message : String(error);
-          this.syncNativeRhythmBpm();
-        }
+        this.reportCommandFailure(error);
+        this.syncNativeRhythmBpm();
       },
       notify: () => this.emitAll(),
     });
@@ -543,7 +541,7 @@ export class NativeAudioEngine {
       this.deviceConfigStaged = true;
       return;
     }
-    await this.applyAndStart();
+    await this.applyAndStart(undefined, this.engineRunning);
   }
 
   public async setMonitoring(enabled: boolean) {
@@ -798,9 +796,13 @@ export class NativeAudioEngine {
   }
 
   public getUiStatus(): NativeUiStatus {
+    const liveTransport = this.bridgeAvailable && this.engineRunning && !this.initInFlight && !this.restartInFlight &&
+      !this.nativeReceiptRecoveryInFlight && !this.tempoHostChangeDetected && !this.recoveryTempoAdoptionBlocked &&
+      !this.nativeTempoRecoveryError && !this.nativeProjectTempoCleanupError && !this.nativeRhythmScheduleRecoveryBlocked;
     if (this.localTempoIntent) {
       const failed = this.localTempoIntent.state === 'failed';
       return { bridgeAvailable: this.bridgeAvailable, engineRunning: this.engineRunning, ready: false,
+        nativeTransportPending: liveTransport && !failed,
         message: failed ? 'NATIVE BPM OUTCOME UNKNOWN' : 'NATIVE BPM PENDING',
         lastError: failed ? (this.localTempoError || 'Native BPM outcome is unknown; the local intent is retained.')
           : 'Waiting for the exact Native BPM callback acknowledgement.' };
@@ -850,6 +852,7 @@ export class NativeAudioEngine {
         bridgeAvailable: true,
         engineRunning: this.engineRunning,
         ready: false,
+        nativeTransportPending: liveTransport,
         message: 'NATIVE ALL TRANSPORT WAITING FOR CALLBACK ACK',
         lastError: this.lastError || 'Native is applying the ALL request at one shared audio frame.',
       };
@@ -877,6 +880,7 @@ export class NativeAudioEngine {
 
     if (this.initInFlight || this.restartInFlight || this.nativeReceiptRecoveryInFlight || this.nativeTrackTempoConfirmationInFlight) {
       return { bridgeAvailable: true, engineRunning: this.engineRunning, ready: false,
+        nativeTransportPending: liveTransport && !!this.nativeTrackTempoConfirmationInFlight,
         message: 'NATIVE AUDIO RECOVERING', lastError: this.lastError };
     }
 
@@ -2333,6 +2337,12 @@ export class NativeAudioEngine {
   }
 
   public playAllTracks() {
+    // An empty panel has nothing to start. Don't publish a pending state for
+    // all five strips or submit a batch that cannot contain any track.
+    const tracks = this.latestStatus?.nativeTracks;
+    if (tracks?.length === 5 && this.isNativeReady() &&
+        tracks.every((track, i) => track?.trackId === i + 1 && track.state === 'Empty' &&
+          track.stateCode === 0 && track.loopLengthSamples === 0)) return;
     this.nativeAllRejectedNotice = '';
     if (this.nativeProjectTempoCleanupError) { this.lastError = this.nativeProjectTempoCleanupError; this.emitAll(); return; }
     if (this.nativeTempoRecoveryError) { this.lastError = this.nativeTempoRecoveryError; this.emitAll(); return; }
@@ -2952,7 +2962,8 @@ export class NativeAudioEngine {
   public setLatency(_latencyMs: number) { return; }
 
   public getReportedTrackPlaybackProgress(trackId: number): number | null {
-    if (!this.getUiStatus().ready) return null;
+    const status = this.getUiStatus();
+    if (!status.ready && !status.nativeTransportPending) return null;
     const track = this.latestStatus?.nativeTracks?.find(entry => entry.trackId === trackId);
     const progress = track?.loopProgress;
     return typeof progress === 'number' && Number.isFinite(progress) && progress >= 0 && progress <= 1
@@ -3251,7 +3262,7 @@ export class NativeAudioEngine {
     return { ...route, monitoringEnabled: this.inputThruForRoute(this.latestStatus, route) };
   }
 
-  private async applyAndStart(route?: NativeConfig) {
+  private async applyAndStart(route?: NativeConfig, liveDeviceEdit = false) {
     if (!this.deviceCatalog) {
       await this.refreshCatalog();
     }
@@ -3268,7 +3279,10 @@ export class NativeAudioEngine {
       this.hydrateNativeCatalogFromStatus(started);
       this.savePreferences();
     } catch (error) {
-      this.handleBridgeFailure(error, false);
+      if (liveDeviceEdit) {
+        this.reportCommandFailure(error);
+        if (this.pollHandle !== null) void this.pollStatus(this.pollHandle);
+      } else this.handleBridgeFailure(error, false);
       throw error;
     }
   }
@@ -3513,8 +3527,8 @@ export class NativeAudioEngine {
                     : error.reconciledStatus.nativeFx?.catalogSlots?.find((item) => item.slot === slot);
                 runtime.requestedRevision = reported?.requestedRevision ?? null;
                 statusToApplyAfterSave = error.reconciledStatus;
-              } else {
-                void this.refreshStatus();
+              } else if (this.pollHandle !== null) {
+                void this.pollStatus(this.pollHandle);
               }
             } else {
               runtime.error = message;
@@ -3892,6 +3906,7 @@ export class NativeAudioEngine {
         (tempo.tempoRequestedRevision! < this.confirmedTempoRevision ||
           (tempo.tempoRequestedRevision === this.confirmedTempoRevision && tempo.tempoAppliedRevision! < this.confirmedTempoRevision))) return;
     this.observeConfirmedTempo(status);
+    this.statusPollFailures = 0;
     this.latestStatus = status;
     if (mixerState(status.mixerLevels).available) this.tracks.forEach((track, index) => { track.track.playLevel = status.mixerLevels![index + 2]!; });
     this.nativeOscVocFrameObservedAtMs = performance.now();

@@ -7,6 +7,7 @@
     :data-boot-frame="bootFrame"
     :data-preview="preview ? 'true' : undefined"
     aria-label="BOSS RC-505mkII top control panel"
+    @pointerdown.capture="setPointerModality"
     @pointermove.passive="updatePointerLight"
     @pointerleave="resetPointerLight"
     @pointercancel="resetPointerLight"
@@ -196,7 +197,13 @@ function resetPointerLight(): void {
   faceplate.value?.style.removeProperty('--face-light-y');
 }
 
+// Explicit focus in pointerdown can inherit :focus-visible from the last Tab.
+// Keep focus for editor return, but only draw the outline for keyboard users.
+function setPointerModality() { faceplate.value?.setAttribute('data-pointer-focus', ''); }
+function setKeyboardModality() { faceplate.value?.removeAttribute('data-pointer-focus'); }
+
 onMounted(() => {
+  window.addEventListener('keydown', setKeyboardModality, true);
   unsubscribeStatus = engine.onStatusChange(status => { audioStatus.value = status; });
   reducedMotion = window.matchMedia?.('(prefers-reduced-motion: reduce)');
   reducedMotion?.addEventListener('change', resetPointerLight);
@@ -204,6 +211,7 @@ onMounted(() => {
 });
 
 onUnmounted(() => {
+  window.removeEventListener('keydown', setKeyboardModality, true);
   unsubscribeStatus?.();
   reducedMotion?.removeEventListener('change', resetPointerLight);
   window.removeEventListener('blur', resetPointerLight);
@@ -338,6 +346,10 @@ function setTrackFxParameter(group: string, key: string, value: number): void {
 .rc505-face :deep(:is(.hardware-interactive, .stop-disc, .rear-power):focus-visible),
 .rc505-face :deep(.fader-input:focus-visible + .fader-cap) {
   outline: 2px dotted #e5e5e5;
+}
+.rc505-face[data-pointer-focus] :deep(:is(.hardware-interactive, .stop-disc, .rear-power):focus),
+.rc505-face[data-pointer-focus] :deep(.fader-input:focus + .fader-cap) {
+  outline: none;
 }
 
 /* The cap reflection leaves the edge, lettering and indicator light alone. */

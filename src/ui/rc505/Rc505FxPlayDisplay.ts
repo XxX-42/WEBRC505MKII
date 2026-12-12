@@ -1,3 +1,4 @@
+import { resolveOfficialEffect } from '../../audio/fx/official/parameters';
 import type { NativeFxReadback } from './Rc505FxReadback';
 
 export interface FxPlaySlot {
@@ -17,22 +18,39 @@ const officialExamples: Record<string, string> = {
   LPF: 'LPF', G2B: 'G2B', 'PATTERN SLICER': 'PTN\nSL', DELAY: 'DLY',
   'BEAT SCATTER': 'BT\nSCT', FLANGER: 'FLN\nGER', TRANSPOSE: 'TR\nNS', 'GRANULAR DELAY': 'GRN\nDLY',
 };
-const engineeringLabels: Record<string, string> = { FILTER: 'FLT', REVERB: 'REV', SLICER: 'SLC' };
+// Each Play column has 30 pixels for up to two lines of three wide glyphs.
+// Keep the family and variant distinguishable even when a name does not fit.
+const engineeringLabels: Record<string, string> = {
+  BPF: 'BPF', HPF: 'HPF', PHASER: 'PHA\nSER', SYNTH: 'SYN\nTH', 'LO-FI': 'LO\nFI',
+  RADIO: 'RAD\nIO', 'RING.MOD': 'RNG\nMOD', SUSTAINER: 'SUS', 'AUTO RIFF': 'AUT\nRIF',
+  'SLOW GEAR': 'SLW\nGR', 'PITCH BEND': 'PIT\nBND', ROBOT: 'ROB\nOT', ELECTRIC: 'ELC',
+  'HRM MANUAL': 'HRM\nMAN', 'HRM AUTO (M)': 'HRM\nAUT', VOCODER: 'VOC',
+  'OSC VOC (M)': 'OSC\nVOC', 'OSC BOT': 'OSC\nBOT', PREAMP: 'PRE\nAMP', DIST: 'DST',
+  DYNAMICS: 'DYN', EQ: 'EQ', ISOLATOR: 'ISO', OCTAVE: 'OCT', 'AUTO PAN': 'AUT\nPAN',
+  'MANUAL PAN': 'MAN\nPAN', 'STEREO ENHANCE': 'ST\nENH', TREMOLO: 'TRM', VIBRATO: 'VIB',
+  'STEP SLICER': 'STP\nSL', 'PANNING DELAY': 'PAN\nDLY', 'REVERSE DELAY': 'REV\nDLY',
+  'MOD DELAY': 'MOD\nDLY', 'TAPE ECHO1': 'TAP\nEC1', 'TAPE ECHO2': 'TAP\nEC2',
+  WARP: 'WRP', TWIST: 'TWT', ROLL1: 'ROL\nL1', ROLL2: 'ROL\nL2', FREEZE: 'FRZ',
+  CHORUS: 'CHO\nRUS', REVERB: 'REV', 'GATE REVERB': 'GAT\nREV', 'REVERSE REVERB': 'REV\nRVB',
+  'BEAT REPEAT': 'BT\nRPT', 'BEAT SHIFT': 'BT\nSHF', 'VINYL FLICK': 'VNL\nFLK',
+  // Older projects may not have a numbered variant.
+  'TAPE ECHO': 'TAP\nECH', ROLL: 'ROL\nL', FILTER: 'FLT', SLICER: 'SLC', EMPTY: 'EMPTY',
+};
 
-function engineeringLabel(type: string): string {
-  if (engineeringLabels[type]) return engineeringLabels[type];
-  const words = type.split(/\s+/);
-  // Two short lines remain readable at the existing LCD size. The complete
-  // identity stays in type/title/ARIA; these are explicitly engineering labels.
-  return words.length > 1 ? words.slice(0, 2).map(word => word.slice(0, 3)).join('\n')
-    : type.length > 5 ? `${type.slice(0, 3)}\n${type.slice(3, 6)}` : type;
+export function fxPlayTypeName(raw: string, variant?: unknown): string {
+  const name = raw.trim().toUpperCase().replace(/_/g, ' ').replace(/\s+/g, ' ');
+  const effect = resolveOfficialEffect(name, variant === 1 || variant === 2 ? { official_variant: variant } : {});
+  // Older snapshots may have hyphenated names such as BEAT-SCATTER.
+  return effect?.name ?? resolveOfficialEffect(name.replace(/-/g, ' '))?.name ?? name;
 }
 
-function createSlot(slot: string, type: string, active: FxPlaySlot['active'], state: string, reason = ''): FxPlaySlot {
-  const normalized = type.replace(/[_-]+/g, ' ').trim().toUpperCase();
+function createSlot(slot: string, raw: string, active: FxPlaySlot['active'], state: string, reason = '', variant?: unknown): FxPlaySlot {
+  const type = fxPlayTypeName(raw, variant);
+  const example = officialExamples[type];
+  const label = example ?? engineeringLabels[type] ?? type.slice(0, 6).match(/.{1,3}/g)?.join('\n');
   return {
-    slot, type, displayType: active === 'UNKNOWN' ? '--' : officialExamples[normalized] ?? engineeringLabel(normalized),
-    labelSource: officialExamples[normalized] ? 'official-example' : 'engineering',
+    slot, type, displayType: active === 'UNKNOWN' ? '--' : label || '--',
+    labelSource: example ? 'official-example' : 'engineering',
     confirmed: active !== 'UNKNOWN', active, state, reason,
   };
 }
@@ -41,20 +59,21 @@ export function unavailableFxPlaySlot(slot: string, state: string, reason: strin
   return createSlot(slot, '--', 'UNKNOWN', state, reason);
 }
 
-export function previewFxPlaySlot(slot: string, type: string, active: boolean): FxPlaySlot {
+export function previewFxPlaySlot(slot: string, type: string, active: boolean, variant?: number): FxPlaySlot {
   const empty = !type || type === 'NONE';
-  return { ...createSlot(slot, empty ? 'EMPTY' : type.replace(/^DSP (?=[LBH]PF$)/, ''), !empty && active ? 'ON' : 'OFF', 'PREVIEW'),
+  return { ...createSlot(slot, empty ? 'EMPTY' : type, !empty && active ? 'ON' : 'OFF', 'PREVIEW', '', variant),
     confirmed: false };
 }
 
-export function nativeFxPlaySlot(slot: string, readback: NativeFxReadback): FxPlaySlot {
+export function nativeFxPlaySlot(slot: string, readback: NativeFxReadback, variant?: number): FxPlaySlot {
   return readback.disabled || readback.activeLabel === '—'
     ? unavailableFxPlaySlot(slot, readback.state, readback.reason)
-    : createSlot(slot, readback.type, readback.activeLabel, readback.state);
+    : createSlot(slot, readback.type, readback.activeLabel, readback.state, '', variant);
 }
 
 export function browserFxPlaySlot(slot: string, runtime: {
   type: string | null; active: boolean; state: string; error: string | null;
+  parameters?: Readonly<Record<string, unknown>>;
 } | null | undefined): FxPlaySlot {
   if (!runtime) return unavailableFxPlaySlot(slot, 'UNAVAILABLE', 'Browser FX runtime status is unavailable.');
   if (runtime.error || !['ready', 'empty'].includes(runtime.state)) {
@@ -65,5 +84,5 @@ export function browserFxPlaySlot(slot: string, runtime: {
     return unavailableFxPlaySlot(slot, 'UNKNOWN', 'The running Browser FX type is unavailable.');
   }
   return createSlot(slot, runtime.state === 'empty' ? 'EMPTY' : runtime.type!,
-    runtime.state === 'empty' || !runtime.active ? 'OFF' : 'ON', runtime.state.toUpperCase());
+    runtime.state === 'empty' || !runtime.active ? 'OFF' : 'ON', runtime.state.toUpperCase(), '', runtime.parameters?.official_variant);
 }

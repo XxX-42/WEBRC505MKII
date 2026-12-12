@@ -355,6 +355,12 @@ export function useTrackStripState(trackId: number, memoryBusy: () => boolean = 
       : nativeHqRendererEngines.value[0] ?? 'R3';
   };
 
+  const syncTransportAvailability = () => {
+    const audioStatus = engine.getUiStatus();
+    trackTransportEnabled.value = trackAudio.transportEnabled && audioStatus.ready;
+    disabledReason.value = trackCapabilities.value.availabilityReason || trackAudio.disabledReason || (!audioStatus.ready ? audioStatus.message : '');
+  };
+
   const syncTrackUi = () => {
     trackState.value = trackAudio.state;
     autoRecArmed.value = isAutoRecArmed();
@@ -374,9 +380,7 @@ export function useTrackStripState(trackId: number, memoryBusy: () => boolean = 
     playLevel.value = engine.getMixerState?.().tracks[trackId - 1] ?? trackAudio.track.playLevel;
     if (!levelWritePending.value) levelTarget.value = playLevel.value;
     trackAvailable.value = trackAudio.isAvailable;
-    const audioStatus = engine.getUiStatus();
-    trackTransportEnabled.value = trackAudio.transportEnabled && audioStatus.ready;
-    disabledReason.value = trackCapabilities.value.availabilityReason || trackAudio.disabledReason || (!audioStatus.ready ? audioStatus.message : '');
+    syncTransportAvailability();
     overdubDiagnostic.value = getOverdubDiagnostic();
     recordingDiagnostic.value = getRecordingDiagnostic();
     restorePersistedLivePitchWhenReady();
@@ -733,6 +737,7 @@ export function useTrackStripState(trackId: number, memoryBusy: () => boolean = 
     playLevel,
     trackAvailable,
     trackTransportEnabled,
+    syncTransportAvailability,
     recordActionPending,
     disabledReason,
     overdubDiagnostic,

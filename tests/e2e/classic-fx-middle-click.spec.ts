@@ -28,7 +28,7 @@ for (const location of ['input', 'track'] as const) {
       await expect(edit).toHaveAttribute('data-fx-layer', 'EDIT');
       await expect(slot).toHaveAttribute('data-middle-pointerdown', 'true');
       await expect(slot).toHaveAttribute('data-middle-auxclick', 'true');
-      await expect(screen.getByTestId('lcd-field-type')).toHaveAttribute('aria-valuetext', 'DELAY');
+      await expect(screen.getByTestId('lcd-field-type')).toHaveAttribute('aria-valuetext', 'LPF');
 
       await page.getByRole('button', { name: 'Exit current page', exact: true }).click();
       await expect(screen).toHaveAttribute('data-classic-screen', 'memory-number');

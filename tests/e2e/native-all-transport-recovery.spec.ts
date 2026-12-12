@@ -126,7 +126,7 @@ test('Classic ALL controls recover one exact five-track batch without replay', a
     expect(retained.revisions.every((revision: number) => Number.isSafeInteger(revision) && revision > 0)).toBe(true);
     await expect.poll(() => blockedReceiptQueries).toBeGreaterThan(0);
     await expect(page.getByTestId('start-audio')).toBeEnabled();
-    await expect(page.getByTestId('start-audio')).toHaveText('RETRY AUDIO');
+    await expect(page.getByTestId('start-audio')).toHaveText('CONNECT NATIVE');
     blockReceipt = false;
     await page.getByTestId('start-audio').click();
     await expect.poll(() => page.evaluate(() => sessionStorage.getItem('webrc.nativeTransportBatchReceipt.v1'))).toBeNull();

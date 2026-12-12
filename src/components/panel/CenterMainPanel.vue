@@ -50,6 +50,7 @@
           class="transport-key"
           data-panel-control="all-transport"
           :disabled="(!preview && !audioReady) || memory.state.busy"
+          :busy="transportPending"
           :disabled-reason="transportDisabledReason"
           data-hardware-control="button"
           @press="toggleAllTransport"
@@ -66,6 +67,7 @@
           :led-on="undoLayerActive"
           :data-preview-light="preview && undoLayerActive"
           :disabled="!preview && historyButtonDisabled"
+          :busy="transportPending"
           :disabled-reason="historyButtonDisabledReason"
           class="transport-key"
           data-panel-control="undo-redo"
@@ -85,7 +87,7 @@
           </div>
           <div v-if="!lcdDetail && isPlayOverview" class="play-overview" :data-play-screen="playScreenId">
             <div class="play-tempo" :aria-label="'Tempo ' + bpm.toFixed(1)"><ClassicLcdEditorGlyph kind="tempo-note" />={{ bpm.toFixed(1) }}</div>
-            <template v-if="playScreenId === 'memory-number'"><div class="play-memory-large">{{ playMemoryNumber }}</div><div class="play-memory-name" :title="memory.state.name">{{ memory.state.name || '—' }}</div></template>
+            <template v-if="playScreenId === 'memory-number'"><div class="play-memory-large">{{ playMemoryNumber }}</div><div class="play-memory-name" :title="playMemoryName">{{ playMemoryName || '—' }}</div></template>
             <template v-else><div class="play-memory-header"><b>{{ playMemoryNumber }}</b> {{ memory.state.name || '—' }}</div>
               <div v-if="playScreenId === 'track-status' || playScreenId === 'loop-tracks'" class="play-track-icons">
                 <div v-for="track in playTracks" :key="track.id" class="play-track" :data-track="track.id" :title="track.description">
@@ -111,7 +113,7 @@
           </div>
           <div v-else-if="!lcdDetail && isFxPlayScreen" class="fx-play-display" :data-classic-fx-display="fxPlayLocation" :aria-label="`${pageTitle} status`">
             <div class="fx-play-tempo" data-fx-tempo :aria-label="'Tempo ' + fxPlayTempo"><ClassicLcdEditorGlyph kind="tempo-note" />={{ fxPlayTempo }}</div>
-            <div class="fx-play-memory"><span data-fx-memory-number>{{ fxPlayMemoryNumber }}</span> <span data-fx-memory-name :title="memory.state.name">{{ memory.state.name || '--' }}</span></div>
+            <div class="fx-play-memory"><span data-fx-memory-number>{{ fxPlayMemoryNumber }}</span> <span data-fx-memory-name :title="playMemoryName">{{ playMemoryName || '--' }}</span></div>
             <div class="fx-play-heading">{{ pageTitle }}</div>
             <div class="fx-play-slots" aria-label="FX A through D">
               <div v-for="slot in fxPlaySlots" :key="slot.slot" class="fx-play-slot" :class="{ 'is-on': slot.active === 'ON', 'is-unconfirmed': slot.active === 'UNKNOWN' }"
@@ -197,9 +199,11 @@
             :aria-label="`${control.label} screen control`"
             data-hardware-control="knob"
             :data-panel-control="`screen-encoder-${index + 1}`"
-            @rotate="rotateScreenControl(index, $event)"
+            @rotate="(delta, detail) => rotateScreenControl(index, delta, false, detail?.source)"
             @press="pressScreenControl(index)"
-            @press-rotate="pressRotateScreenControl(index, $event)"
+            @press-rotate="(delta, detail) => rotateScreenControl(index, delta, true, detail?.source)"
+            @release="finishScreenRotation(index)"
+            @cancel="cancelScreenRotation(index)"
           />
         </div>
       </div>
@@ -277,13 +281,14 @@
         <div class="engraved-label output-caption"><span>OUTPUT</span><span>LEVEL</span></div>
         <HardwareKnob
           :model-value="displayedOutputLevel"
+          :interaction-context-key="engine.getMixerControlIdentity()"
           :confirmed-only="uiStatus.mode === 'native'"
           :confirmed-revision="outputSyncRevision"
           appearance="classic"
           color="red"
           :size="55"
           :max="200"
-          :disabled="!preview && outputDisabled"
+          :disabled="!preview && (outputDisabled || memory.state.busy)"
           :preview-only="preview"
           :disabled-reason="outputDisabledReason"
           aria-label="Master output level"
@@ -322,6 +327,7 @@
           :data-preview-light="rhythmLedOn"
           :data-rhythm-state="rhythmState"
           :disabled="!preview && rhythmControlDisabled"
+          :busy="transportPending && !rhythmDisabled"
           :disabled-reason="rhythmControlDisabledReason"
           :label="'START/\nSTOP'"
           aria-label="Toggle rhythm playback"
@@ -382,7 +388,7 @@ import { useClassicRhythmPreview } from '../../composables/useClassicRhythmPrevi
 import { useTrackFxTargetState } from '../../composables/useTrackFxTargetState';
 import { advanceRc505EncoderField } from '../../ui/rc505/Rc505EncoderFields';
 import { resolveNativeFxReadback } from '../../ui/rc505/Rc505FxReadback';
-import { browserFxPlaySlot, nativeFxPlaySlot, previewFxPlaySlot, unavailableFxPlaySlot } from '../../ui/rc505/Rc505FxPlayDisplay';
+import { browserFxPlaySlot, fxPlayTypeName, nativeFxPlaySlot, previewFxPlaySlot, unavailableFxPlaySlot } from '../../ui/rc505/Rc505FxPlayDisplay';
 import { MixerPeakHold } from '../../audio/MixerSignal';
 import { formatRc505TrackMeter } from '../../ui/rc505/Rc505TrackMeter';
 import { assertTrackFxApplyConfirmed } from '../../audio/TrackFxApplyStatus';
@@ -457,25 +463,27 @@ const screenEditor = useDeviceScreenEditor({
 });
 const confirmedBpm = ref(transport.bpm);
 const previewBpm = ref<number | null>(null);
-const bpm = computed(() => (props.preview ? previewBpm.value : null) ?? confirmedBpm.value);
+const dialBpm = ref<number | null>(null);
+const bpm = computed(() => (props.preview ? previewBpm.value : dialBpm.value) ?? confirmedBpm.value);
 const tapLedColor = ref<'off' | 'red' | 'green'>('off');
 const tapActive = computed(() => !panelLocked.value && tapLedColor.value !== 'off');
 const TEMPO_SCREEN_IDLE_MS = 5000;
 const TAP_LED_PULSE_MS = 100;
 const isPlaying = ref(false);
-const allTransportActive = computed(() => !panelLocked.value && (props.preview ? panelPreview.isAnyTrackPlaying.value : audioReady.value && isPlaying.value));
+const allTransportActive = computed(() => !panelLocked.value && (props.preview ? panelPreview.isAnyTrackPlaying.value : (audioReady.value || transportPending.value) && isPlaying.value));
 let locateTrackTimer: number | null = null;
 const outputLevel = ref(engine.getOutputLevel());
-function mixerTarget(channel: 'MAIN' | 'MASTER' | number, confirmed: number) {
+function mixerTarget(channel: 'MAIN' | 'MASTER' | 'RHYTHM' | number, confirmed: number) {
+  capabilityRevision.value;
   return latestMixerWrites.target(`${engine.getMixerControlIdentity()}:${channel}`, confirmed);
 }
 const displayedOutputLevel = computed(() => mixerTarget('MASTER', outputLevel.value));
 const trackLevel = ref(engine.tracks[focusState.currentTrackId - 1]?.track.playLevel ?? 100);
 const pageActionHint = ref('');
 const capabilityRevision = ref(0);
-const mixerPending = ref(false);
 const outputSyncRevision = ref(0);
-const { isPlaying: isRhythmPlaying, volume: rhythmVolume, disabled: rhythmDisabled, pending: rhythmPending, message: rhythmMessage, toggleRhythm, updateVolume, updateSelection } = useRhythmUiControls({ initializeOnMount: false });
+const { isPlaying: isRhythmPlaying, volume: sharedRhythmVolume, disabled: rhythmDisabled, pending: rhythmPending, message: rhythmMessage, toggleRhythm, updateVolume, updateSelection } = useRhythmUiControls({ initializeOnMount: false });
+const rhythmVolume = computed(() => mixerTarget('RHYTHM', sharedRhythmVolume.value));
 const rhythmPreview = useClassicRhythmPreview({
   getBpm: () => bpm.value,
   getVolume: () => rhythmVolume.value,
@@ -505,7 +513,10 @@ const tapTimes: number[] = [];
 const tempoScreen = ref(false);
 const playScreenId = computed(() => classicView.value.kind === 'play' ? RC505_PLAY_SCREENS[classicView.value.pageIndex]?.id : undefined);
 const isPlayOverview = computed(() => classicView.value.kind === 'play' && classicView.value.pageIndex < 5);
-const playMemoryNumber = computed(() => memory.state.number === null ? '--' : String(memory.state.number).padStart(2, '0'));
+const memoryTarget = ref<number | null>(null);
+const playSlot = computed(() => memoryTarget.value ?? memory.state.number);
+const playMemoryNumber = computed(() => playSlot.value === null ? '--' : String(playSlot.value).padStart(2, '0'));
+const playMemoryName = computed(() => playSlot.value === memory.state.number ? memory.state.name : '…');
 const playMemoryStatus = computed(() => {
   if (memory.state.busy) return 'PLEASE WAIT';
   if (memory.state.dirty) return 'EDITED · PARTIAL';
@@ -565,18 +576,22 @@ const fxPlayLocation = computed(() => classicView.value.kind === 'play'
   ? classicScreenId.value === 'input-fx' ? 'input' : classicScreenId.value === 'track-fx' ? 'track' : null
   : null);
 const isFxPlayScreen = computed(() => fxPlayLocation.value !== null);
-const fxPlayMemoryNumber = computed(() => memory.state.number === null ? '--' : String(memory.state.number).padStart(2, '0'));
+const fxPlayMemoryNumber = playMemoryNumber;
 const fxPlayTempo = computed(() => Number.isFinite(bpm.value) ? bpm.value.toFixed(1) : '--');
 const fxPlaySlots = computed(() => {
   capabilityRevision.value;
   const location = fxPlayLocation.value;
   if (!location) return [];
-  if (props.preview) return panelPreview.fx[location].slots.value.map(row => previewFxPlaySlot(row.id, row.type, row.active));
+  if (props.preview) return panelPreview.fx[location].slots.value.map(row => previewFxPlaySlot(
+    row.id, row.type, row.active, row.namedParametersByType?.[row.type]?.official_variant,
+  ));
   const supported = location === 'input' ? capabilities.value.supportsInputFx : capabilities.value.supportsTrackFx;
   const snapshot = engine.getBrowserSharedFxSnapshot(location);
   return ['A', 'B', 'C', 'D'].map((slot, index) => {
     if (engine.getMode() === 'native') {
-      const readback = nativeFxPlaySlot(slot, resolveNativeFxReadback(engine.getNativeCatalogFxSlotStatus(location, index), id => NATIVE_CATALOG_FX_LABELS[id] ?? id));
+      const status = engine.getNativeCatalogFxSlotStatus(location, index);
+      const readback = nativeFxPlaySlot(slot, resolveNativeFxReadback(status, id => NATIVE_CATALOG_FX_LABELS[id] ?? id),
+        status?.acknowledgedParameters?.official_variant);
       // Preserve an explicit restart/error/pending diagnosis even if the engine
       // is not ready. Only an ACK could otherwise falsely advertise audible ON.
       if (!readback.confirmed) return readback;
@@ -729,6 +744,7 @@ const uiStatus = computed(() => {
   return engine.getUiStatus();
 });
 const audioReady = computed(() => uiStatus.value.ready);
+const transportPending = computed(() => !props.preview && uiStatus.value.nativeTransportPending === true);
 const transportDisabledReason = computed(() => audioReady.value ? '' : uiStatus.value.message || 'Start audio from the audio settings before using transport.');
 const outputDisabled = computed(() => capabilities.value.supportsOutputLevel === false);
 const outputDisabledReason = computed(() => outputDisabled.value
@@ -852,8 +868,8 @@ const screenFields = computed<ScreenField[]>(() => {
     color: 'red', disabled: props.trackFxDisabled, reason: props.trackFxReason,
   });
   const levelReason = engine.getTrackCapabilities(currentTrackId.value).levelReason || 'Track level is unavailable on this audio runtime.';
-  const levelField = () => field('track-level', `TR ${currentTrackId.value} LEVEL`, trackLevel.value, setTrackLevel, {
-    color: 'green', max: 200, disabled: mixerPending.value || !engine.getTrackCapabilities(currentTrackId.value).supportsTrackLevel,
+  const levelField = () => field('track-level', `TR ${currentTrackId.value} LEVEL`, mixerTarget(currentTrackId.value, trackLevel.value), setTrackLevel, {
+    color: 'green', max: 200, disabled: memory.state.busy || !engine.getTrackCapabilities(currentTrackId.value).supportsTrackLevel,
     reason: engine.getTrackCapabilities(currentTrackId.value).supportsTrackLevel ? '' : levelReason,
   });
   const route = engine.getTrackFxApply?.(currentTrackId.value)[0];
@@ -862,7 +878,7 @@ const screenFields = computed<ScreenField[]>(() => {
     reason: route?.pending ? 'Waiting for both FX routes.' : route?.error || 'Start audio to switch both FX routes.',
     format: (value) => value >= 50 ? 'ON' : 'OFF',
   });
-  const outputField = () => field('master-out', 'MASTER OUT', outputLevel.value, setOutputLevel, {
+  const outputField = () => field('master-out', 'MASTER OUT', displayedOutputLevel.value, setOutputLevel, {
     color: 'red', max: 200, disabled: outputDisabled.value, reason: outputDisabledReason.value,
     format: outputDisabled.value ? () => '—' : (value) => `${Math.round(value)}%`,
   });
@@ -945,8 +961,9 @@ function fxDisplayRows(location: 'input' | 'track'): LcdDataRow[] {
   const snapshot = engine.getBrowserSharedFxSnapshot(location);
   return slots.slice(0, 4).map((slot, index) => {
     if (engine.getMode() === 'native') {
-      const confirmed = resolveNativeFxReadback(engine.getNativeCatalogFxSlotStatus(location, index),
-        (id) => NATIVE_CATALOG_FX_LABELS[id] ?? id);
+      const status = engine.getNativeCatalogFxSlotStatus(location, index);
+      const confirmed = resolveNativeFxReadback(status,
+        (id) => fxPlayTypeName(NATIVE_CATALOG_FX_LABELS[id] ?? id, status?.acknowledgedParameters?.official_variant));
       return {
         key: `${location}-${slot.id}`, label: `${slot.id} ${confirmed.type}`,
         value: `${confirmed.activeLabel} · ${confirmed.state}`,
@@ -954,7 +971,7 @@ function fxDisplayRows(location: 'input' | 'track'): LcdDataRow[] {
       };
     }
     const runtime = snapshot?.[index];
-    const type = (runtime?.type ?? slot.type) || 'EMPTY';
+    const type = fxPlayTypeName((runtime?.type ?? slot.type) || 'EMPTY', runtime?.parameters?.official_variant);
     const active = runtime?.active ?? slot.active;
     const state = runtime?.state ?? 'PARTIAL';
     return {
@@ -1117,7 +1134,7 @@ const lcdScene = computed<Rc505LcdScene>(() => {
     const fx = screen === 'input-fx' || screen === 'track-fx';
     const bank = fxPlayLocation.value && controls.state.fxConfirmedBank[fxPlayLocation.value];
     return {
-      kind: 'play', screen, bpm: bpm.value.toFixed(1), number: playMemoryNumber.value, name: memory.state.name || '--',
+      kind: 'play', screen, bpm: bpm.value.toFixed(1), number: playMemoryNumber.value, name: playMemoryName.value || '--',
       current: currentTrackId.value, trackState: state,
       tracks: playTracks.value.map(({ id, state, progress, progressUnavailable }) => ({ id, state, progress, progressUnavailable })),
       meters: playMeters.value.map(({ segments, stereo }) => ({ segments, stereo })),
@@ -1328,7 +1345,7 @@ const screenControls = computed<ScreenControl[]>(() => {
       }
       if (page.id === 'master' && channel === 'RHYTHM') return {
         key: 'mixer-rhythm', label: channel, value: rhythmVolume.value, min: 0, max: 100, step: 1, color: 'green',
-        disabled: rhythmDisabled.value, reason: rhythmReason.value, display: `${Math.round(rhythmVolume.value)}%`, canRotate: !rhythmDisabled.value,
+        disabled: rhythmDisabled.value || memory.state.busy, reason: rhythmReason.value, display: `${Math.round(rhythmVolume.value)}%`, canRotate: !rhythmDisabled.value,
         onRotate: (delta, accelerated) => setRhythmVolume(rhythmVolume.value + delta * (accelerated ? 5 : 1)),
       };
       if (page.id === 'master' && channel === 'MASTER') return {
@@ -1350,10 +1367,9 @@ const screenControls = computed<ScreenControl[]>(() => {
   if (view.kind === 'play') {
     // Play functions are independent of the five-track status display.
     return [
-      { key: 'play-memory', label: 'MEMORY', value: memory.state.number ?? 1, min: 1, max: 99, step: 1, color: 'white',
+      { key: 'play-memory', label: 'MEMORY', value: playSlot.value ?? 1, min: 1, max: 99, step: 1, color: 'white',
         disabled: !memory.state.available || memory.state.busy, reason: memory.state.reason,
-        display: memory.state.number === null ? '--' : String(memory.state.number).padStart(2, '0'), canRotate: true,
-        onRotate: delta => { void loadMemory(Math.max(1, Math.min(99, (memory.state.number ?? 1) + Math.trunc(delta)))); } },
+        display: playMemoryNumber.value, canRotate: true },
       infoControl('play-off-2', '', '', 'No function assigned.'),
       infoControl('play-off-3', '', '', 'No function assigned.'),
       infoControl('play-master-reverb', 'MFX REVERB', 'UNAVAILABLE', 'Master reverb control is not available in this runtime.'),
@@ -1427,9 +1443,9 @@ function openClassicRoot(root: Rc505DisplayRoot): void {
   dispatchClassic({ type: 'OPEN_ROOT', root });
 }
 
-function rotateScreenControl(index: number, delta: number, accelerated = false): void {
+function rotateScreenControl(index: number, delta: number, accelerated = false, source?: string): void {
   const control = screenControls.value[index];
-  if (!control) return;
+  if (!control || !Number.isFinite(delta)) return;
   if (!tempoScreen.value && (classicView.value.kind === 'loop-root' || classicView.value.kind === 'menu-root')) {
     // On LOOP page 1 only K1 rotates the track selector. Press still opens TRACK.
     if (classicView.value.kind === 'loop-root' && classicView.value.pageIndex === 0 && index === 0
@@ -1439,15 +1455,37 @@ function rotateScreenControl(index: number, delta: number, accelerated = false):
     return;
   }
   if (control.disabled || (props.preview && !control.previewEditable && classicView.value.kind !== 'memory-write')) return;
-  if (!tempoScreen.value && isClassicEditor.value) {
-    if (control.canRotate) control.onRotate?.(delta, accelerated);
+  if (control.key === 'play-memory') {
+    // Recall replaces the session. Never open a slot crossed mid-drag.
+    memoryTarget.value = Math.max(1, Math.min(99, control.value + Math.trunc(delta)));
+    if (memoryKeyTimer !== null) window.clearTimeout(memoryKeyTimer);
+    if (source === 'keyboard') memoryKeyTimer = window.setTimeout(commitMemoryTarget, 100);
+    else if (source !== 'pointer') commitMemoryTarget();
     return;
   }
   if (control.canRotate) control.onRotate?.(delta, accelerated);
 }
 
-function pressRotateScreenControl(index: number, delta: number): void {
-  rotateScreenControl(index, delta, true);
+let memoryKeyTimer: number | null = null;
+function cancelScreenRotation(index: number): void {
+  if (index !== 0) return;
+  if (memoryKeyTimer !== null) window.clearTimeout(memoryKeyTimer);
+  memoryKeyTimer = null;
+  memoryTarget.value = null;
+}
+function finishScreenRotation(index: number): void {
+  if (index === 0) commitMemoryTarget();
+}
+function commitMemoryTarget(): void {
+  const slot = memoryTarget.value;
+  if (memoryKeyTimer !== null) window.clearTimeout(memoryKeyTimer);
+  memoryKeyTimer = null;
+  if (slot === null) return;
+  if (screenControls.value[0]?.key !== 'play-memory' || !memory.state.available) {
+    memoryTarget.value = null;
+    return;
+  }
+  void loadMemory(slot).finally(() => { memoryTarget.value = null; });
 }
 
 function pressScreenControl(index: number): void {
@@ -1503,15 +1541,9 @@ async function loadMemory(slot: number): Promise<void> {
   catch (error) { pageActionHint.value = error instanceof Error ? error.message : String(error); }
   finally { capabilityRevision.value += 1; }
 }
-async function setTrackLevel(value: number): Promise<void> {
+function setTrackLevel(value: number): void {
   const trackId = currentTrackId.value as 1 | 2 | 3 | 4 | 5;
-  if (!Number.isFinite(value) || !engine.getTrackCapabilities(trackId).supportsTrackLevel || memory.state.busy || mixerPending.value) return;
-  mixerPending.value = true;
-  try {
-    await engine.setMixerLevel(trackId, Math.max(0, Math.min(200, Math.round(value))));
-    trackLevel.value = engine.getMixerState().tracks[trackId - 1] ?? trackLevel.value;
-  } catch (error) { controls.reportError('LEVEL FAILED', error instanceof Error ? error.message : String(error)); }
-  finally { mixerPending.value = false; capabilityRevision.value += 1; }
+  if (engine.getTrackCapabilities(trackId).supportsTrackLevel) setMixerLevel(trackId, value);
 }
 async function setTrackFxApply(value: number): Promise<void> {
   const target = currentTrackId.value;
@@ -1540,18 +1572,24 @@ function syncPlaybackState(): void {
   startArmedRhythmOnLoop();
 }
 
-function syncBpm(): void { confirmedBpm.value = transport.bpm; }
+function syncBpm(): void { confirmedBpm.value = transport.bpm; dialBpm.value = null; }
 function setBpm(value: number): void {
   if (props.preview) {
     previewBpm.value = value;
     return;
   }
+  // The transport may defer bpm-change while a tempo commit barrier is held.
+  dialBpm.value = value;
   transport.setBpm(value);
-  syncBpm();
 }
 function setRhythmVolume(value: number): void {
-  rhythmVolume.value = Math.max(0, Math.min(100, Math.round(value)));
-  void updateVolume();
+  if (props.preview || rhythmDisabled.value || memory.state.busy || !Number.isFinite(value)) return;
+  const identity = engine.getMixerControlIdentity();
+  latestMixerWrites.submit(`${identity}:RHYTHM`, Math.max(0, Math.min(100, Math.round(value))), async target => {
+    sharedRhythmVolume.value = target;
+    if (!await updateVolume()) throw new Error(rhythmMessage.value || 'Rhythm volume was rejected.');
+  }, () => engine.getMixerControlIdentity() === identity && !memory.state.busy && !rhythmDisabled.value,
+  error => controls.reportError('RHYTHM FAILED', error instanceof Error ? error.message : String(error)));
 }
 function setOutputLevel(value: number): void {
   if (props.preview || outputDisabled.value || memory.state.busy) return;
@@ -1562,7 +1600,19 @@ function setMixerLevel(channel: 'MAIN' | 'MASTER' | 1 | 2 | 3 | 4 | 5, value: nu
   const identity = engine.getMixerControlIdentity();
   latestMixerWrites.submit(`${identity}:${channel}`, Math.max(0, Math.min(200, Math.round(value))), async target => {
     await engine.setMixerLevel(channel, target);
-    if (engine.getMixerControlIdentity() === identity) { outputLevel.value = engine.getOutputLevel(); capabilityRevision.value += 1; }
+    // Web Audio applies scheduled gain changes on a later render quantum.
+    // Keep the draft until readback catches up, without delaying a newer write.
+    if (engine.getMode() === 'browser' && typeof channel === 'string') {
+      for (let i = 0; i < 12 && engine.getMixerControlIdentity() === identity && mixerTarget(channel, target) === target; i++) {
+        if ((channel === 'MAIN' ? engine.getMixerState().main : engine.getOutputLevel()) === target) break;
+        await new Promise(resolve => window.setTimeout(resolve, 4));
+      }
+    }
+    if (engine.getMixerControlIdentity() === identity) {
+      outputLevel.value = engine.getOutputLevel();
+      if (channel === currentTrackId.value) trackLevel.value = engine.getMixerState().tracks[channel - 1] ?? trackLevel.value;
+      capabilityRevision.value += 1;
+    }
   }, () => engine.getMixerControlIdentity() === identity && !memory.state.busy, async error => {
     let unknown = false;
     try { if (engine.getMixerControlIdentity() === identity) await engine.refreshMixerState(); else unknown = true; } catch { unknown = true; }
@@ -1754,7 +1804,14 @@ watch([isRhythmPlaying, audioReady, rhythmDisabled, () => memory.state.busy], ([
 }, { flush: 'sync' });
 watch([classicView, currentTrackId, () => focusState.activeInputFxSlot, () => focusState.activeTrackFxSlot], () => { tempoScreen.value = false; }, { flush: 'sync' });
 watch([() => uiStatus.value.mode, () => engine.getMixerControlIdentity(), currentTrackId, classicScreenId, () => 'pageIndex' in classicView.value ? classicView.value.pageIndex : 0, () => memory.state.busy], () => { resetTapSession(); if (lcdDetail.value) closeLcdDetails(); }, { flush: 'sync' });
-watch(() => memory.state.busy, busy => { if (busy) latestMixerWrites.invalidate(); }, { flush: 'sync' });
+watch([classicScreenId, tempoScreen, () => props.preview, () => uiStatus.value.mode, () => engine.getMixerControlIdentity()],
+  () => cancelScreenRotation(0), { flush: 'sync' });
+watch(() => memory.state.busy, busy => {
+  if (!busy) return;
+  latestMixerWrites.invalidate();
+  dialBpm.value = null;
+  if (memoryKeyTimer !== null) cancelScreenRotation(0);
+}, { flush: 'sync' });
 
 function syncTrackLevel(): void {
   // AudioParam automation becomes observable after the render quantum.
@@ -1785,6 +1842,7 @@ onMounted(() => {
 });
 
 onUnmounted(() => {
+  cancelScreenRotation(0);
   rhythmPreview.stop();
   clearTrackLocate();
   navigationChord.cancel();

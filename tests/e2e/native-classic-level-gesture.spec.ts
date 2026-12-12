@@ -13,6 +13,13 @@ test('TRACK LEVEL retains encoder deltas through a delayed Native ACK', async ({
     await expect.poll(async () => { try { return (await fetch('http://127.0.0.1:18755/health')).ok; } catch { return false; } }).toBe(true);
     await page.goto('/?audio=native&ui=classic');
     await expect(page.locator('.status-pill')).toContainText('NATIVE AUDIO READY', { timeout: 20_000 });
+    // Repeated empty ALL must not blank the panel or poison the next gesture.
+    const all = page.locator('[data-panel-control="all-transport"]');
+    const baseline = await all.boundingBox();
+    await all.click({ clickCount: 8 });
+    await expect(page.getByTestId('audio-status-footer')).not.toContainText(/ALL PLAY failed/i);
+    await expect(page.locator('.status-pill')).toContainText('NATIVE AUDIO READY');
+    expect(await all.boundingBox()).toEqual(baseline);
     await page.locator('[data-track-id="1"] [data-track-control="select"]').click();
     const field = await findLcdField(page, 'track-level');
     await expect(field.locator('input')).toHaveValue('100');

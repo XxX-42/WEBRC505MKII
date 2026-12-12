@@ -101,10 +101,15 @@ function pan(left: number, top: number): void {
   viewportRef.value?.scrollBy({ left, top, behavior: 'smooth' });
 }
 
-const fitStyle = computed(() => ({
-  width: `${1520 * zoom.value}px`,
-  height: `${(wiringPreview ? wiringStageHeight.value : (stageRef.value?.scrollHeight ?? 984)) * zoom.value}px`,
-}));
+const fitStyle = computed(() => {
+  const width = 1520 * zoom.value;
+  const height = (wiringPreview ? wiringStageHeight.value : (stageRef.value?.scrollHeight ?? 984)) * zoom.value;
+  return {
+    width: `${width}px`, height: `${height}px`,
+    marginLeft: `${Math.max(0, (availableSize.value.width - width) / 2)}px`,
+    marginTop: `${Math.max(0, (availableSize.value.height - height) / 2)}px`,
+  };
+});
 
 const stageStyle = computed(() => ({ transform: `scale(${zoom.value})` }));
 
@@ -116,8 +121,11 @@ async function measureInitialScale(): Promise<void> {
 
 onMounted(() => {
   void measureInitialScale();
-  resizeObserver = new ResizeObserver(() => { void measureInitialScale(); });
-  if (viewportRef.value) resizeObserver.observe(viewportRef.value);
+  resizeObserver = new ResizeObserver(entries => {
+    // A wrapping status message changes only the available height. Keep the
+    // keys under the pointer. Window resize and explicit Fit still refit.
+    if (entries.some(entry => entry.target === stageRef.value)) void measureInitialScale();
+  });
   if (stageRef.value) resizeObserver.observe(stageRef.value);
   window.addEventListener('resize', measureInitialScale);
 });
@@ -223,7 +231,7 @@ onBeforeUnmount(() => {
 }
 .lcd-scale-tools button[aria-pressed="true"] { border-color: #b9d4ef; background: #364b63; }
 .lcd-scale-tools button:focus-visible { outline: 2px solid #b9d4ef; outline-offset: 1px; }
-.classic-fit { position: relative; flex: 0 0 auto; overflow: clip; margin: auto; }
+.classic-fit { position: relative; flex: 0 0 auto; overflow: clip; }
 .classic-stage { position: absolute; top: 0; left: 0; transform-origin: top left; }
 
 @media (max-height: 800px) {

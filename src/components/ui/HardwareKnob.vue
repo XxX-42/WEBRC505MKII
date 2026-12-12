@@ -214,6 +214,7 @@ const gripSurface = computed(() => {
   return { top: `M${top.join('L')}Z`, walls };
 });
 const liveValue = ref(props.modelValue);
+let pendingValue = false;
 // Relative gestures express intent; only parent readback is evidence of a value.
 const displayedValue = computed(() => !props.previewOnly && (props.interactionMode === 'relative' || props.confirmedOnly) ? props.modelValue : liveValue.value);
 const displayValue = computed(() => Number.isInteger(displayedValue.value)
@@ -222,16 +223,19 @@ const displayValue = computed(() => Number.isInteger(displayedValue.value)
 const normalizedValue = computed(() => {
   const range = props.max - props.min;
   if (!(range > 0)) return 0;
-  return Math.max(0, Math.min(1, (displayedValue.value - props.min) / range));
+  // Absolute caps follow the hand even when ARIA reports confirmed values only.
+  const visualValue = props.interactionMode === 'value' ? liveValue.value : displayedValue.value;
+  return Math.max(0, Math.min(1, (visualValue - props.min) / range));
 });
 
-watch(() => props.interactionMode, () => { liveValue.value = props.modelValue; });
-watch(() => props.confirmedRevision, () => { if (!isDragging.value) liveValue.value = props.modelValue; });
-
-watch(() => props.modelValue, (value) => {
-  if (props.interactionMode === 'relative' || !isDragging.value) {
-    liveValue.value = value;
-  }
+function resetValue() {
+  pendingValue = false;
+  liveValue.value = props.modelValue;
+}
+watch(() => props.interactionMode, resetValue);
+watch([() => props.modelValue, () => props.confirmedRevision], () => {
+  if (isDragging.value && props.interactionMode === 'value') pendingValue = false;
+  else resetValue();
 });
 
 const rotation = computed(() => startAngle + normalizedValue.value * rotationRange);
@@ -268,9 +272,6 @@ const dashArray = computed(() => {
 // ========================================
 // INTERACTION (Vertical Drag)
 // ========================================
-
-const startY = ref(0);
-const startValue = ref(0);
 
 const interactionDetail = (
   source: EncoderSource,
@@ -310,13 +311,11 @@ const startDrag = (e: PointerEvent) => {
   pointerGesture = props.interactionMode === 'value' ? 'value' : 'pending';
   pointerStartX = e.clientX;
   pointerStartY = e.clientY;
-  startY.value = e.clientY;
-  pointerLastAxis = 0;
+  pointerLastAxis = e.clientY;
   pointerAxis = null;
   pointerRemainder = 0;
   pointerShiftHeld = Boolean(e.shiftKey);
   pointerTouchPushArmed = false;
-  startValue.value = liveValue.value;
 
   try {
     (e.currentTarget as HTMLElement | null)?.setPointerCapture?.(e.pointerId);
@@ -337,19 +336,14 @@ const startDrag = (e: PointerEvent) => {
   }
 };
 
-const updateLegacyValueFromPointer = (e: PointerEvent) => {
-  const currentY = e.clientY;
-  const dy = startY.value - currentY; // Up is positive
-  const sensitivity = 0.5; // Pixels to Value ratio
-
-  const rawDelta = dy * sensitivity;
-  let newValue = startValue.value + rawDelta;
-
-  if (newValue < props.min) newValue = props.min;
-  if (newValue > props.max) newValue = props.max;
-
-  liveValue.value = newValue;
-  if (!props.previewOnly) emit('update:modelValue', newValue);
+const setValue = (value: number) => {
+  const nextValue = Math.max(props.min, Math.min(props.max, value));
+  if (nextValue === liveValue.value) return;
+  liveValue.value = nextValue;
+  if (!props.previewOnly) {
+    pendingValue = true;
+    emit('update:modelValue', nextValue);
+  }
 };
 
 function previewRelativeTurn(delta: number) {
@@ -377,7 +371,10 @@ const onPointerMove = (e: PointerEvent) => {
   pointerShiftHeld = pointerShiftHeld || Boolean(e.shiftKey);
 
   if (pointerGesture === 'value') {
-    updateLegacyValueFromPointer(e);
+    // Rebase at each move so reversing at either stop responds immediately.
+    const dy = pointerLastAxis - e.clientY;
+    pointerLastAxis = e.clientY;
+    setValue(liveValue.value + dy * 0.5);
     return;
   }
 
@@ -441,7 +438,8 @@ const finishPointerGesture = (cancelReason?: EncoderCancelReason) => {
   pointerTarget.value = null;
 
   if (pointerInteractionMode !== 'relative') {
-    if (!props.previewOnly) liveValue.value = props.modelValue;
+    // A release can arrive before the parent renders the last requested value.
+    if (!props.previewOnly && (cancelReason || !pendingValue)) resetValue();
     return;
   }
   if (cancelReason) {
@@ -467,13 +465,6 @@ const onPointerCancel = (e: PointerEvent) => {
 const handleLostPointerCapture = (e: PointerEvent) => {
   if (activePointerId.value === null || e.pointerId !== activePointerId.value) return;
   cancelPointerGesture('lostpointercapture');
-};
-
-const setKeyboardValue = (value: number) => {
-  const nextValue = Math.max(props.min, Math.min(props.max, value));
-  if (nextValue === liveValue.value) return;
-  liveValue.value = nextValue;
-  if (!props.previewOnly) emit('update:modelValue', nextValue);
 };
 
 const handleKeyDown = (event: KeyboardEvent) => {
@@ -561,7 +552,7 @@ const handleKeyDown = (event: KeyboardEvent) => {
       return;
   }
   event.preventDefault();
-  setKeyboardValue(nextValue);
+  setValue(nextValue);
 };
 
 const emitKeyboardSteps = (delta: number, gesture: 'rotate' | 'pressRotate') => {
@@ -612,19 +603,20 @@ const handleWindowBlur = () => handleBlur();
 
 watch(() => props.disabled, (disabled) => {
   if (disabled) {
+    if (!props.previewOnly) resetValue();
     if (activePointerId.value !== null) cancelPointerGesture('disabled');
     if (keyboardPushHeld) cancelKeyboardGesture('disabled');
   }
 });
 
 watch(() => props.previewOnly, () => {
-  liveValue.value = props.modelValue;
+  resetValue();
   if (activePointerId.value !== null) cancelPointerGesture('context-change');
   if (keyboardPushHeld) cancelKeyboardGesture('context-change');
 }, { flush: 'sync' });
 watch(() => props.interactionContextKey, (next, previous) => {
   if (next === previous) return;
-  if (props.previewOnly) liveValue.value = props.modelValue;
+  resetValue();
   if (activePointerId.value !== null) cancelPointerGesture('context-change');
   if (keyboardPushHeld) cancelKeyboardGesture('context-change');
 });

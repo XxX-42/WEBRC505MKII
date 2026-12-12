@@ -26,9 +26,10 @@
         <HardwareButton
           shape="rect"
           size="sm"
-          :led-color="panelReady ? resolvedControls.fx.ledColor : 'off'"
-          :led-on="panelReady && resolvedControls.fx.ledOn"
+          :led-color="lightsAvailable ? resolvedControls.fx.ledColor : 'off'"
+          :led-on="lightsAvailable && resolvedControls.fx.ledOn"
           :disabled="!preview && !resolvedControls.fx.enabled"
+          :busy="waitControls?.fx && !resolvedControls.fx.enabled"
           :disabled-reason="resolvedControls.fx.unavailableReason"
           label="FX"
           class="track-function-button"
@@ -42,9 +43,9 @@
         <HardwareButton
           shape="rect"
           size="sm"
-          :led-color="panelReady ? resolvedControls.track.ledColor : 'off'"
-          :led-on="panelReady && resolvedControls.track.ledOn"
-          :selected="panelReady && resolvedControls.track.selected"
+          :led-color="lightsAvailable ? resolvedControls.track.ledColor : 'off'"
+          :led-on="lightsAvailable && resolvedControls.track.ledOn"
+          :selected="lightsAvailable && resolvedControls.track.selected"
           :disabled="!preview && !resolvedControls.track.enabled"
           :disabled-reason="resolvedControls.track.unavailableReason"
           label="TRACK"
@@ -90,6 +91,7 @@
           appearance="classic"
           :model-value="playLevel"
           :confirmed-only="nativeLevelDisplay"
+          :aria-busy="waitControls?.level ? 'true' : undefined"
           :led-color="faderLedColor"
           :disabled="(!preview && !levelControlEnabled) || semanticMemory.state.busy"
           :preview-only="preview"
@@ -145,9 +147,9 @@
         </HardwareButton>
       </div>
       <div class="loop-indicator-row">
-        <span class="indicator-chip" :class="{ active: panelReady && trackState === TrackState.RECORDING }">REC</span>
-        <span class="indicator-chip" :class="{ active: panelReady && trackState === TrackState.PLAYING }">PLAY</span>
-        <span class="indicator-chip" :class="{ active: panelReady && trackState === TrackState.OVERDUBBING }">DUB</span>
+        <span class="indicator-chip" :class="{ active: lightsAvailable && trackState === TrackState.RECORDING }">REC</span>
+        <span class="indicator-chip" :class="{ active: lightsAvailable && trackState === TrackState.PLAYING }">PLAY</span>
+        <span class="indicator-chip" :class="{ active: lightsAvailable && trackState === TrackState.OVERDUBBING }">DUB</span>
       </div>
     </div>
 
@@ -219,10 +221,13 @@ function startClearFlash(request: symbol): void {
 }
 const nativeLevelDisplay = computed(() => { audioStatusRevision.value; return audioEngine.getMode() === 'native'; });
 const controlOperationPending = ref(false);
-const audioReady = computed(() => {
+const audioStatus = computed(() => {
   audioStatusRevision.value;
-  return audioEngine.getUiStatus().ready;
+  return audioEngine.getUiStatus();
 });
+const audioReady = computed(() => audioStatus.value.ready);
+const waitingForTransport = computed(() => !props.preview && !audioReady.value && audioStatus.value.nativeTransportPending === true);
+const lightsAvailable = computed(() => panelReady.value && (props.preview || audioReady.value || waitingForTransport.value));
 const trackDrawerOpen = computed(() => device.state.page === 'track' && device.currentTrackId.value === props.trackId);
 
 watch(() => semanticMemory.state.busy, busy => { if (busy) latestMixerWrites.invalidate(); }, { flush: 'sync' });
@@ -294,7 +299,7 @@ function handleStopClick(event: MouseEvent): void {
 
 const trackTransportReady = computed(() => trackTransportEnabled.value && audioReady.value);
 const displayedTrackState = computed(() => props.preview ? previewTrack.value.state : trackState.value);
-const indicatorState = computed(() => props.preview || (audioReady.value && trackAvailable.value) ? displayedTrackState.value : null);
+const indicatorState = computed(() => lightsAvailable.value && (props.preview || trackAvailable.value) ? displayedTrackState.value : null);
 const hasDisplayedPhrase = computed(() => {
   runtimeRevision.value;
   return props.preview ? previewTrack.value.hasPhrase : audioEngine.getTrackHasPhrase?.(props.trackId) ?? null;
@@ -362,15 +367,19 @@ function resolveControls(operationPending: boolean) {
 }
 const resolvedControls = computed(() => resolveControls(controlOperationPending.value || semanticMemory.state.busy));
 const recordLed = computed(() => {
-  if (!panelReady.value) return { ledColor: 'off', ledOn: false, ledBlinkPeriodMs: 0 } as const;
+  if (!lightsAvailable.value) return { ledColor: 'off', ledOn: false, ledBlinkPeriodMs: 0 } as const;
   if (startupPulse.value) return { ledColor: 'red', ledOn: true, ledBlinkPeriodMs: 0 } as const;
   if (clearFlashPhase.value === null) return resolvedControls.value.record;
   const red = clearFlashPhase.value === 1;
   return { ledColor: red ? 'red' : 'off', ledOn: red, ledBlinkPeriodMs: 0 } as const;
 });
 const controlsWithoutOperation = computed(() => resolveControls(semanticMemory.state.busy));
-const recordOperationBusy = computed(() => controlOperationPending.value && !resolvedControls.value.record.enabled && controlsWithoutOperation.value.record.enabled);
-const stopOperationBusy = computed(() => controlOperationPending.value && !resolvedControls.value.stop.enabled && controlsWithoutOperation.value.stop.enabled);
+// Snapshot only appearance at the lock boundary. All actions still use the live resolver.
+const waitControls = ref<{ record: boolean; stop: boolean; fx: boolean; level: boolean } | null>(null);
+const recordOperationBusy = computed(() => !resolvedControls.value.record.enabled &&
+  (waitControls.value?.record === true || (controlOperationPending.value && controlsWithoutOperation.value.record.enabled)));
+const stopOperationBusy = computed(() => !resolvedControls.value.stop.enabled &&
+  (waitControls.value?.stop === true || (controlOperationPending.value && controlsWithoutOperation.value.stop.enabled)));
 const trackFxDisabledReason = computed(() => resolvedControls.value.fx.unavailableReason);
 watch(() => resolvedControls.value.stop.enabled, (enabled) => { if (!enabled && !props.preview) cancelStopPress(); }, { flush: 'sync' });
 watch([() => props.preview, undoLayer, displayedTrackState], () => cancelStopPress(), { flush: 'sync' });
@@ -445,7 +454,18 @@ let unsubscribeAudioStatus: (() => void) | undefined;
 let unregisterTrackController: (() => void) | undefined;
 onMounted(() => {
   unregisterTrackController = registerDeviceTrackController(props.trackId, trackController);
-  unsubscribeAudioStatus = audioEngine.onStatusChange(() => { audioStatusRevision.value += 1; });
+  unsubscribeAudioStatus = audioEngine.onStatusChange(() => {
+    const before = audioReady.value;
+    if (before && !props.preview && audioEngine.getUiStatus().nativeTransportPending) {
+      const { record, stop, fx } = resolvedControls.value;
+      waitControls.value = { record: record.enabled || recordOperationBusy.value, stop: stop.enabled || stopOperationBusy.value,
+        fx: fx.enabled, level: levelControlEnabled.value };
+    }
+    audioStatusRevision.value += 1;
+    // Do not leave a disabled frame between the ACK and the next 50 ms track poll.
+    if (before !== audioReady.value) trackController.syncTransportAvailability();
+    if (!waitingForTransport.value) waitControls.value = null;
+  });
 });
 onUnmounted(() => { cancelClearFlash(); unsubscribeAudioStatus?.(); unregisterTrackController?.(); });
 
@@ -509,8 +529,12 @@ const stateLabel = computed(() => {
 }
 */
 
-.track-strip.disabled :deep(.hardware-fader.is-disabled) {
+.track-strip.disabled :deep(.hardware-fader.is-disabled:not([aria-busy="true"])) {
   opacity: 0.84;
+}
+.track-strip :deep(.hardware-fader.appearance-classic.is-disabled[aria-busy="true"] .fader-cap) {
+  opacity: 1;
+  filter: none;
 }
 
 .track-warning {
