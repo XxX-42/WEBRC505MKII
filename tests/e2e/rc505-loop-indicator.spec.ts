@@ -149,7 +149,11 @@ test('SETUP previews all five REC/PLAY colors locally, restores saved colors at 
   await expect(start).toHaveText('START AUDIO');
   await expect(rec).toHaveAttribute('data-led-color', 'cyan');
   await nextPage.click();
-  await expect(page.locator('[data-field-key="auto-off"]')).toHaveClass(/is-disabled/);
+  const autoOff = page.getByTestId('lcd-field-auto-off');
+  await expect(autoOff).toHaveAttribute('aria-pressed', 'true');
+  await page.locator('[data-panel-control="screen-encoder-1"]').press('ArrowLeft');
+  await expect(autoOff).toHaveAttribute('aria-pressed', 'false');
+  expect(await page.evaluate(() => localStorage.getItem('webrc505_classic_setup_v1'))).toBeNull();
   await nextPage.click();
   await expect(field('rec')).toHaveAttribute('data-option-labels', JSON.stringify(['OFF', 'RED', 'GREEN', 'AMBER', 'BLUE', 'PURPLE', 'CYAN', 'WHITE']));
   await expect(field('play')).toHaveAttribute('aria-valuetext', 'AMBER');
@@ -221,4 +225,30 @@ test('Classic keeps overdub on the playback arc and uses a red stopped lamp', as
   await strip.locator('.stop-disc').click();
   await expect(rec).toHaveAttribute('data-led-color', 'red');
   await expect(ring).toHaveAttribute('data-indicator-pattern', 'steady');
+});
+
+test('FACTORY RESET needs confirmation and resets only local SETUP', async ({ page }) => {
+  await page.setViewportSize({ width: 1920, height: 1080 });
+  const key = 'webrc505_classic_setup_v1';
+  const stored = JSON.stringify({ contrast: 6, displayMode: 0, memoryMin: 2, memoryMax: 98, autoOff: false });
+  await page.addInitScript(({ key, stored }) => {
+    localStorage.setItem(key, stored);
+    localStorage.setItem('other-project', 'preserve');
+  }, { key, stored });
+  await page.goto('/?audio=browser&ui=classic');
+  await startBrowserAudio(page);
+  const control = (name: string) => page.locator('[data-panel-control="' + name + '"]');
+  await control('menu').click();
+  await control('page-next').click();
+  await control('page-next').click();
+  await control('screen-encoder-2').press('Enter');
+  await control('enter').click();
+  await expect(page.locator('#audio-confirm-message')).toContainText('KEEP LOOPS AND MEMORIES');
+  await control('exit').click();
+  expect(await page.evaluate(key => localStorage.getItem(key), key)).toBe(stored);
+  await control('enter').click();
+  await control('confirm').click();
+  await expect(lcd(page)).toHaveAttribute('data-classic-screen', 'memory-number');
+  expect(await page.evaluate(key => localStorage.getItem(key), key)).toBeNull();
+  expect(await page.evaluate(() => localStorage.getItem('other-project'))).toBe('preserve');
 });

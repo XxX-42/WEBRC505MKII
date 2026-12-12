@@ -16,7 +16,7 @@ type Columns = Header & (
   | { kind: 'editor'; fields: readonly Field[]; selected: number; layout?: 'fx' }
   | { kind: 'root'; rows: readonly Row[]; groupFx: boolean; track: number }
   | { kind: 'mixer'; rows: readonly Row[]; suffix: string }
-  | { kind: 'reset-disabled' }
+  | { kind: 'reset-setup'; executable: boolean }
   | { kind: 'bounce'; enabled: boolean | null; tracks: readonly boolean[]; focus: string }
   | { kind: 'routing'; selected: number; inputs: readonly { label: string; enabled: boolean | null }[] }
   | { kind: 'play-track-groups'; groups: readonly { label: string; selected: number; values: readonly (boolean | null)[] }[] }
@@ -385,11 +385,13 @@ function drawEditor(raster: LcdScenePainter, scene: Extract<Columns, { kind: 'ed
         columnText(raster, sub ?? field.label, shift ? left - 1 : left, sub ? 59 : 53);
       }
     };
+    // Keep the encoder caption and column even when the host has no value.
+    if (field.disabled && field.value === '--') {
+      caption();
+      return;
+    }
     if (field.kind === 'action') {
-      if (field.disabled && field.value === '--') {
-        text(raster, '--', left, 11, 32, 'center');
-        caption();
-      } else columnText(raster, field.label, left, 29);
+      caption();
       return;
     }
     if (fx) drawFxValue(raster, field.value, left, 1);
@@ -402,7 +404,7 @@ function drawEditor(raster: LcdScenePainter, scene: Extract<Columns, { kind: 'ed
     } else columnText(raster, field.value, left, 11);
     if (field.kind === 'boolean') drawSwitch(raster, left + 16, field.disabled ? null : field.checked, 1);
     else if (field.dial !== null) drawFxDial(raster, left + 15, (-135 + 270 * field.dial) * Math.PI / 180, 1);
-    else if (field.value !== '--') text(raster, '--', left, 30, 32, 'center');
+    else if (!field.disabled && field.value !== '--') text(raster, '--', left, 30, 32, 'center');
     caption();
   });
 }
@@ -556,7 +558,8 @@ export function drawRc505Lcd(frame: Rc505LcdRaster, scene: Rc505LcdScene, resolu
   if (scene.kind === 'tempo') { drawTempo(raster, scene.bpm); return; }
   if (scene.kind === 'detail' || scene.kind === 'confirm') {
     const confirm = scene.kind === 'confirm';
-    drawHeader(raster, { title: confirm ? 'CONFIRM AUDIO CHANGE' : scene.label });
+    const title = confirm ? (scene.prompt.startsWith('RESET APP SETUP?') ? 'CONFIRM RESET' : 'CONFIRM AUDIO CHANGE') : scene.label;
+    drawHeader(raster, { title });
     const lines = lcdTextLines(confirm ? scene.prompt : scene.text, 122);
     const max = confirm ? 5 : detailLinesPerPage;
     const first = confirm ? 0 : scene.page * max;
@@ -616,10 +619,11 @@ export function drawRc505Lcd(frame: Rc505LcdRaster, scene: Rc505LcdScene, resolu
         text(raster, 'TRACK', left, 59, 64, 'center');
       });
       break;
-    case 'reset-disabled':
-      text(raster, 'DISABLED', 1, 10, 124, 'right');
+    case 'reset-setup':
+      if (scene.executable) text(raster, 'ENTER', 1, 10, 124, 'right');
       box(raster, 10, 26, 108, 17);
-      text(raster, 'MEMORY+SYSTEM', 13, 29, 102, 'center', 1, tempoTitle);
+      text(raster, 'APP SETUP', 13, 29, 102, 'center', 1, tempoTitle);
+      text(raster, 'KEEP LOOPS AND MEMORIES', 2, 53, 124, 'center');
       break;
     case 'bounce':
       text(raster, scene.enabled === null ? '--' : scene.enabled ? 'ON' : 'OFF', 0, 11, 32, 'center');

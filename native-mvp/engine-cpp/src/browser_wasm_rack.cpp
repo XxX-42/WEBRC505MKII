@@ -280,6 +280,10 @@ struct Rack {
             const auto frames = loop.loopLengthSamples();
             if (frames) {
                 clock.recordFinished(settings, track, frame);
+                if (externalClock) {
+                    const auto captured = clock.capturedBpm(track, frames, frame);
+                    if (captured > 0) originals[track] = captured;
+                }
                 if (time.freeFirstTake && !time.phaseLost && independentFirstTake(track) &&
                     frames < loop.capacityFrames() && time.recordingStart && frame - *time.recordingStart == frames) {
                     const auto estimated = rc505EstimateFirstBpm(frames, sampleRate, beatsPerBar);

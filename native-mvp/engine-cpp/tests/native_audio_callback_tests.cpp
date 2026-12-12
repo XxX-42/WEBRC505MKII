@@ -3258,7 +3258,13 @@ void testMixerIndependentPcmGains() {
     assert(core.getStatus().mixerLevels[1U] == 50U);
     assert(core.setMixerLevel(3U, 0U, error));
     assert(std::fabs(peak() - baseline * 0.125f) < 0.001f);
-    assert(!core.setMixerLevel(7U, 100U, error));
+    assert(core.setMixerLevel(7U, 50U, error));
+    assert(std::fabs(peak() - baseline * 0.0625f) < 0.001f);
+    assert(core.getStatus().mixerLoopLevel == 50U);
+    assert(core.setMixerLevel(8U, 0U, error));
+    assert(std::fabs(peak() - baseline * 0.0625f) < 0.001f); // INPUT cannot mute playback.
+    assert(!core.setMixerLevel(9U, 100U, error));
+    assert(!core.setMixerLevel(8U, 201U, error));
     assert(!core.setMixerLevel(0U, 201U, error));
 
     NativeAudioCore monitor;
@@ -3268,6 +3274,12 @@ void testMixerIndependentPcmGains() {
     std::vector<float> input(256U, 0.2f);
     assert(NativeAudioCoreTestAccess::callback(monitor, input.data(), output.data(), 256U) == 0);
     assert(std::fabs(output[0U] - 0.2f) < 0.001f); // MAIN does not mute monitoring.
+    assert(monitor.setMixerLevel(7U, 0U, error));
+    assert(monitor.setMixerLevel(8U, 50U, error));
+    assert(NativeAudioCoreTestAccess::callback(monitor, input.data(), output.data(), 256U) == 0);
+    assert(std::fabs(output[0U] - 0.1f) < 0.001f);
+    assert(monitor.getStatus().mixerInputLevel == 50U);
+    assert(input[0] == 0.2f); // Driver input remains untouched.
     assert(monitor.setMixerLevel(1U, 0U, error));
     assert(NativeAudioCoreTestAccess::callback(monitor, input.data(), output.data(), 256U) == 0);
     for (float sample : output) assert(sample == 0.0f); // MASTER mutes the final sum.
@@ -4739,6 +4751,56 @@ void testRc505CallbackTransportAndRecordAction() {
     NativeAudioCoreTestAccess::setRunningForQueueTest(core, false);
 }
 
+void testMidiTakeUsesRecordedClock() {
+    using namespace webrc::native;
+    for (const bool fixed : {false, true}) {
+        auto owner = std::make_unique<NativeAudioCore>();
+        auto& core = *owner;
+        NativeAudioCoreTestAccess::prepareWithoutDevice(core);
+        NativeAudioCoreTestAccess::prepareLongFirstTake(core);
+        NativeAudioCoreTestAccess::setRunningForQueueTest(core, true);
+        std::string error;
+        Rc505Settings settings{};
+        auto& track = settings.tracks[0];
+        track.loopSync = track.tempoSync = track.loopMode = 1;
+        track.measure = fixed ? 1 : -1;
+        assert(core.setRc505Settings(settings, error));
+        assert(core.setMidiTempo(128.0));
+        std::array<float, 512U> in{}, out{};
+        in.fill(0.125f);
+        const auto render = [&](unsigned total) {
+            const auto before = trackedAllocations;
+            trackAllocations = true;
+            while (total) {
+                const auto frames = std::min(256U, total);
+                assert(NativeAudioCoreTestAccess::callback(core, in.data(), out.data(), frames) == 0);
+                total -= frames;
+            }
+            trackAllocations = false;
+            assert(trackedAllocations == before);
+        };
+        render(48);
+        assert(core.recordTrack(0U, error, 120.0, 8U));
+        render(90000);
+        if (!fixed) assert(core.finishRecordingTrack(0U, error, 120.0, 8U));
+        render(48);
+        auto status = core.getStatus();
+        assert(status.nativeTrackStates[0] == LooperState::Playing);
+        assert(status.nativeTrackLoopLengthSamples[0] == 90000);
+        if (!fixed) {
+            assert(!NativeAudioCoreTestAccess::originalTempo(core, 0U));
+            assert(core.confirmTrackTempoProvenance(0U, status.nativeTrackContentRevision[0], 120.0, 8U, error));
+            render(48);
+        }
+        assert(std::abs(NativeAudioCoreTestAccess::originalTempo(core, 0U).value_or(0.0) - 128.) < 1e-8);
+        assert(core.getStatus().nativeRhythmBpm == 120.);
+        const auto start = NativeAudioCoreTestAccess::trackMetadata(core, 0U).playhead;
+        render(90000 * 4);
+        assert(NativeAudioCoreTestAccess::trackMetadata(core, 0U).playhead == start);
+        NativeAudioCoreTestAccess::setRunningForQueueTest(core, false);
+    }
+}
+
 void testRc505FirstTakeBpmConfirmation() {
     using namespace webrc::native;
     for (const bool clockOnly : {false, true}) {
@@ -5496,6 +5558,7 @@ int main() {
     testNativeRhythmPhaseStatusIsReadOnlyAndSchedulingUnavailable();
     testRc505CallbackTransportAndRecordAction();
     testRc505FirstTakeBpmConfirmation();
+    testMidiTakeUsesRecordedClock();
     testRc505SingleMemberBatchAndMidi();
     testNativeRhythmPhaseIsProtectedAndEmergencyStopRetainsPcm();
     testNativeScheduledRequestIsSettledAfterStreamStop();

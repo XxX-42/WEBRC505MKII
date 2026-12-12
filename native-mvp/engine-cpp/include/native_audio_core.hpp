@@ -13,6 +13,7 @@
 #include "project_archive_codec.hpp"
 
 #include <array>
+#include "rc505_panel_dsp.hpp"
 #include <atomic>
 #include <chrono>
 #include <cstdint>
@@ -231,6 +232,8 @@ struct EngineStatus {
     std::array<std::uint64_t, kNativeTrackCount> nativeRecordingTempoTokenRevision{};
     std::array<NativeScheduledLoopStatus, kNativeTrackCount> nativeScheduledLoop{};
     std::array<unsigned int, 7> mixerLevels{100U, 100U, 100U, 100U, 100U, 100U, 100U};
+    unsigned int mixerLoopLevel = 100U;
+    unsigned int mixerInputLevel = 100U;
     bool bridgeHealthy = true;
     bool engineRunning = false;
     Backend backend = Backend::Wasapi;
@@ -401,6 +404,8 @@ struct EngineStatus {
     double roundTripEstimateMs = 0.0;
     // Aggregate capture, loop bus, program (loop + rhythm), rhythm, output and five strips.
     std::array<std::array<float, 2>, 10> mixerPeaks{};
+    rc505panel::Values panelValues = rc505panel::defaults;
+    std::uint64_t panelRevision = 0, panelRequested = 0;
     bool mixerInputMuted = false;
     bool mixerInputMuteRequested = false;
     float inputPeak = 0.0f;
@@ -437,6 +442,7 @@ struct EngineStatus {
     double streamTimeSeconds = 0.0;
     unsigned long long callbackTicks = 0;
     std::uint64_t nativeSampleFrame = 0U;
+    double midiTempoBpm = 0.0;
     struct NativeOscVocSlotStatus {
         bool selected = false;
         std::uint64_t currentFrame = 0U;
@@ -647,6 +653,7 @@ public:
     bool setMidiTempo(double bpm) noexcept;
     bool applyMidiTransport(bool start, bool withTracks) noexcept;
     // Channels 0 MAIN, 1 MASTER, 2..6 track playback. Software buses only.
+    bool setPanelValue(unsigned int index, int value, std::uint64_t expected, std::string& error);
     bool setMixerInputMute(bool muted, std::string& error);
     bool setMixerLevel(unsigned int channel, unsigned int percent, std::string& error);
 
@@ -1109,6 +1116,8 @@ private:
     std::atomic<bool> projectImportCancelledByCallback_{false};
     std::array<float, kMaxCallbackFrames * 2U> nativeTrackMixScratch_{};
     struct NativeSegmentBuffers {
+        std::array<float, kMaxCallbackFrames * 2U> panelInput{};
+        std::array<float, kMaxCallbackFrames * 2U> trimmedInput{};
         std::array<std::array<float, kMaxCallbackFrames * 2U>, kNativeTrackCount> mix{};
         std::array<std::array<float, kMaxCallbackFrames * 2U>, kNativeTrackCount> playback{};
     };
@@ -1361,6 +1370,9 @@ private:
     std::array<unsigned int, NativeEffectBank::kSlotCount> nativeTrackOfficialVariants_{};
     std::array<std::array<unsigned int, NativeEffectBank::kSlotCount>, kNativeTrackCount> nativePerTrackOfficialVariants_{};
     std::array<bool, NativeEffectBank::kSlotCount> nativeInputCatalogSlotBypassed_{};
+    // Extra bus trims are session controls, outside the v1 Memory seven-level array.
+    std::atomic<unsigned int> mixerLoopLevel_{100U};
+    std::atomic<unsigned int> mixerInputLevel_{100U};
     std::array<std::atomic<unsigned int>, 7> mixerLevels_{{100U, 100U, 100U, 100U, 100U, 100U, 100U}};
     NativeRhythmConfig nativeRhythmConfig_{};
     std::uint64_t nativeTempoRequestedRevision_ = 0U;
@@ -1439,6 +1451,8 @@ private:
     std::array<std::atomic<std::uint64_t>, kNativeTrackCount> nativeRecordingTempoTokenBpmBits_{};
     std::array<std::atomic<std::uint64_t>, kNativeTrackCount> nativeRecordingTempoTokenRevision_{};
     std::array<std::uint64_t, kNativeTrackCount> recordingTempoCandidateBpmBits_{};
+    std::array<bool, kNativeTrackCount> recordingMidiClock_{};
+    std::array<double, kNativeTrackCount> capturedMidiTempo_{};
     std::array<std::uint64_t, kNativeTrackCount> recordingTempoCandidateRevision_{};
     std::array<std::uint64_t, kNativeTrackCount> recordingTempoCandidateNativeRevision_{};
     std::array<std::uint64_t, kNativeTrackCount> recordingTempoCandidateStopRevision_{};
@@ -1452,6 +1466,11 @@ private:
         LoopTransportStatus::Disabled, LoopTransportStatus::Disabled
     }};
     std::array<std::array<std::atomic<float>, 2>, 10> mixerPeaks_{};
+    // Single pending snapshot. controlMutex_ serializes writers, the callback
+    // releases the slot only after the block has actually rendered.
+    rc505panel::Processor panelProcessor_;
+    rc505panel::Values panelPrevious_ = rc505panel::defaults, panelNext_ = rc505panel::defaults;
+    std::atomic<std::uint64_t> panelRequested_{0}, panelApplied_{0};
     std::atomic<bool> mixerInputMuteRequested_{false}, mixerInputMuted_{false};
     std::atomic<float> inputPeak_{0.0f};
     std::atomic<float> outputPeak_{0.0f};

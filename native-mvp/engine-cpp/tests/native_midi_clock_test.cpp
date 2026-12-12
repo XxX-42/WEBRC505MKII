@@ -43,6 +43,37 @@ int main() {
     for (int i = 0; i < 48; ++i) phase.pulse(i * step, (i + .25) / 24.);
     check(phase.command() < 120. && phase.command() > 118., "phase should nudge, not seek");
 
+    Follower slip;
+    double local = 0.;
+    for (int i = 0; i < 28800; ++i) {
+        slip.pulse(i * step, local / pulsesPerQuarter);
+        if (i == 256) local -= 2.;
+        local += slip.bpm() ? slip.command() / 120. : 1.;
+    }
+    check(std::abs(local - 28800.) < .01, "recover whole pulse drift without a new MIDI Start");
+    slip.resetPhase();
+    slip.pulse(28800. * step, 0.);
+    check(std::abs(slip.command() - 120.) < .01, "new stream must not inherit the old cursor");
+
+    // The sender delivered every clock. Five late timestamps followed by
+    // short intervals must not accumulate five imaginary pulses of phase.
+    Follower jitter;
+    double rendered = 0., previous = 0.;
+    constexpr double period = pulseMsBpm / 128.;
+    for (int i = 0; i <= 30720; ++i) {
+        const double delay = i >= 100 && i <= 500 && i % 100 == 0 ? 15. :
+                             i == 600 ? period : 0.;
+        const double arrival = std::round(i * period + delay);
+        const double rate = jitter.bpm() ? jitter.command() : 128.;
+        rendered += (arrival - previous) * rate / 60000.;
+        if (i == 3000) rendered -= 2.; // ASIO cursor paused while F8 continued
+        jitter.pulse(arrival, rendered);
+        previous = arrival;
+    }
+    check(jitter.missing >= 5 && jitter.duplicates > 0, "exercise both interval outliers");
+    check(std::abs(rendered * pulsesPerQuarter - 30720.) < .1,
+          "batched F8 delivery must not add or discard phase ticks");
+
     Transmitter tx;
     std::vector<std::uint8_t> messages;
     auto send = [&](std::uint8_t byte) { messages.push_back(byte); };

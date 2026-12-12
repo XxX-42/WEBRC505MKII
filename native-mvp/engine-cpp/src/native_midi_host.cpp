@@ -228,6 +228,7 @@ struct NativeMidiHost::Impl {
         const auto snapshot = engine.midiSnapshot();
         const auto now = nowMs();
         if (snapshot.audioRunning != audioRunning) {
+            follower.resetPhase();
             appliedTempo = 0.;
             audioRunning = snapshot.audioRunning;
             lastTransport = 0;

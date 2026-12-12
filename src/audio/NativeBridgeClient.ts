@@ -306,7 +306,10 @@ export interface NativeStatus extends NativeAudioRouteFields {
   nativeAutoRec?: NativeAutoRecStatus;
   nativeBounce?: { version: 1; bounceSw: boolean; bounceIn: boolean[]; bounceTrack: boolean[]; requestedRevision: number; appliedRevision: number; acceptedRevision?: number; sourceTap: 'pre-track-insert'; hardwareFxPlacementVerified: false };
   callbackTelemetry?: NativeCallbackTelemetry;
+  panelDsp?: { version: number; values: number[]; revision: number; requested: number };
   mixerLevels?: number[];
+  mixerLoopLevel?: number;
+  mixerInputLevel?: number;
   mixerMeters?: {
     version: number;
     peaks: [number, number][];
@@ -343,6 +346,7 @@ export interface NativeStatus extends NativeAudioRouteFields {
   bufferFrames: number;
   /** Absolute frame cursor used for Native sample-clocked MIDI events. */
   nativeSampleFrame?: number;
+  midiTempoBpm?: number;
   monitoringEnabled: boolean;
   state: NativeLooperState;
   inputLatencyMs: number;
@@ -2456,6 +2460,12 @@ export class NativeBridgeClient {
     globalThis.sessionStorage.removeItem(`${key}.releasePending`);
   }
 
+  public async setPanelValue(index: number, value: number, revision: number, hostIncarnationId: string): Promise<NativeStatus> {
+    return this.request<NativeStatus>('/v1/panel-dsp', {
+      method: 'POST', body: JSON.stringify({ index, value, revision, hostIncarnationId }),
+    });
+  }
+
   public async setMixerInputMute(muted: boolean, hostIncarnationId: string): Promise<NativeStatus> {
     return this.request<NativeStatus>('/v1/mixer/input-mute', {
       method: 'POST', body: JSON.stringify({ muted, hostIncarnationId }),
@@ -2463,7 +2473,7 @@ export class NativeBridgeClient {
   }
 
   public async setMixerLevel(channel: number, percent: number): Promise<NativeStatus> {
-    if (!Number.isInteger(channel) || channel < 0 || channel > 6 || !Number.isInteger(percent) || percent < 0 || percent > 200) throw new RangeError("Invalid mixer channel or level");
+    if (!Number.isInteger(channel) || channel < 0 || channel > 8 || !Number.isInteger(percent) || percent < 0 || percent > 200) throw new RangeError("Invalid mixer channel or level");
     return this.request<NativeStatus>('/v1/mixer/level', { method: 'POST', body: JSON.stringify({ channel, percent }) });
   }
 

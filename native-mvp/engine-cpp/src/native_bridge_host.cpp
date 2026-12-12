@@ -113,11 +113,13 @@ public:
     template<typename Operation>
     auto call(Operation&& operation) {
         std::lock_guard<std::mutex> submission(submissionMutex_);
-        std::packaged_task<std::invoke_result_t<Operation>()> command(std::forward<Operation>(operation));
-        auto result = command.get_future();
+        // MSVC 2019 needs a copyable callable for the type-erased control task.
+        using Command = std::packaged_task<std::invoke_result_t<Operation>()>;
+        auto command = std::make_shared<Command>(std::forward<Operation>(operation));
+        auto result = command->get_future();
         {
             std::lock_guard<std::mutex> lock(mutex_);
-            operation_ = std::packaged_task<void()>(std::move(command));
+            operation_ = std::packaged_task<void()>([command] { (*command)(); });
         }
         condition_.notify_one();
         return result.get();
@@ -1225,7 +1227,11 @@ json statusToJson(const EngineStatus& status) {
     }
     return json{
         {"ok", true},
+        {"panelDsp", {{"version", 1}, {"values", status.panelValues}, {"revision", status.panelRevision},
+                      {"requested", status.panelRequested}}},
         {"mixerLevels", status.mixerLevels},
+        {"mixerLoopLevel", status.mixerLoopLevel},
+        {"mixerInputLevel", status.mixerInputLevel},
         {"rc505Settings", rc505Pack(status.rc505Settings)},
         {"rc505SettingsRequestedRevision", status.rc505SettingsRequestedRevision},
         {"rc505SettingsAppliedRevision", status.rc505SettingsAppliedRevision},
@@ -1513,6 +1519,7 @@ json statusToJson(const EngineStatus& status) {
         }},
 #endif
         {"nativeSampleFrame", status.nativeSampleFrame},
+        {"midiTempoBpm", status.midiTempoBpm},
     };
 }
 
@@ -4862,6 +4869,30 @@ int main() {
         }
     });
 
+    server.Post("/v1/panel-dsp", [&engine](const httplib::Request& request, httplib::Response& response) {
+        try {
+            const auto body = json::parse(request.body);
+            if (body.at("hostIncarnationId").get<std::string>() != hostIncarnationId()) {
+                response.status = 409; writeError(response, "Panel DSP host changed."); return;
+            }
+            std::uint64_t index{};
+            const auto& value = body.at("value");
+            if (!readUnsignedJsonInteger(body.at("index"), 16U, index) ||
+                !value.is_number_integer() ||
+                (value.is_number_unsigned() ? value.get<std::uint64_t>() > 12500U
+                                            : value.get<std::int64_t>() < -20 || value.get<std::int64_t>() > 12500)) {
+                response.status = 400; writeError(response, "Invalid panel DSP index or value."); return;
+            }
+            if (!body.at("revision").is_number_unsigned()) {
+                response.status = 400; writeError(response, "Invalid panel DSP revision."); return;
+            }
+            std::string error;
+            if (!engine.setPanelValue(static_cast<unsigned int>(index), value.get<int>(), body.at("revision").get<std::uint64_t>(), error)) {
+                response.status = 409; writeError(response, error); return;
+            }
+            writeJson(response, statusToJson(engine.getStatus()));
+        } catch (const std::exception& error) { response.status = 400; writeError(response, error.what()); }
+    });
     server.Post("/v1/mixer/input-mute", [&engine](const httplib::Request& request, httplib::Response& response) {
         try {
             const auto body = json::parse(request.body);
@@ -4883,8 +4914,8 @@ int main() {
             const auto body = json::parse(request.body);
             if (!body.is_object() || !body.contains("channel") || !body.contains("percent") ||
                 !body["channel"].is_number_unsigned() || !body["percent"].is_number_unsigned() ||
-                body["channel"].get<std::uint64_t>() > 6U || body["percent"].get<std::uint64_t>() > 200U) {
-                response.status = 400; writeError(response, "Expected channel 0..6 and percent 0..200."); return;
+                body["channel"].get<std::uint64_t>() > 8U || body["percent"].get<std::uint64_t>() > 200U) {
+                response.status = 400; writeError(response, "Expected channel 0..8 and percent 0..200."); return;
             }
             std::string error;
             if (!engine.setMixerLevel(body["channel"].get<unsigned int>(), body["percent"].get<unsigned int>(), error)) {

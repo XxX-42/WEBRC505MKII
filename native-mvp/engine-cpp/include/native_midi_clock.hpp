@@ -18,12 +18,13 @@ constexpr double pulseMsBpm = 60000. / pulsesPerQuarter;
 // downbeat. F8 alone can discipline tempo and the nearest pulse, never a bar.
 class Follower {
 public:
+    void resetPhase() noexcept { anchored_ = false; phase_ = 0.; }
     void poll(double now) noexcept {
         if (last_ < 0. || now - last_ < std::max(250., 6. * period_)) return;
         size_ = 0;
         last_ = -1.;
         hold_ = bpm_ > 0.;
-        phase_ = 0.;
+        resetPhase();
         correcting_ = false;
     }
 
@@ -31,8 +32,15 @@ public:
         poll(now);
         const auto dt = now - last_;
         if (last_ < 0.) { last_ = now; return; }
+        // WinMM can deliver several F8s together after a scheduling stall.
+        // Phase follows the actual message count. Interval diagnostics are
+        // estimates only: synthesizing a clock for a long interval and then
+        // accepting its delayed F8 would permanently advance the loop.
+        if (anchored_) expectedPulse_ += 1.;
         if (dt < 4.) { ++duplicates; return; }
         last_ = now;
+        if (anchored_ && period_ > 0. && dt > 1.7 * period_)
+            missing += static_cast<std::uint64_t>(std::round(dt / period_) - 1.);
         intervals_[size_++ % intervals_.size()] = dt;
         if (size_ < 6) return;
 
@@ -52,8 +60,6 @@ public:
         if (accepted * 4 < count * 3) return;
         const auto measured = sum / static_cast<double>(accepted);
         if (measured < pulseMsBpm / 300. - .5 || measured > pulseMsBpm / 40. + .5) return;
-        if (!hold_ && period_ > 0. && dt > 1.7 * period_)
-            missing += static_cast<std::uint64_t>(std::round(dt / period_)) - 1;
         const auto target = std::clamp(pulseMsBpm / measured, 40., 300.);
         if (bpm_ == 0.) bpm_ = target;
         else bpm_ += std::clamp((target - bpm_) * .25, -.75, .75);
@@ -61,7 +67,10 @@ public:
         hold_ = false;
         correcting_ = std::abs(target - bpm_) > 1.;
         const auto pulses = localQuarters * pulsesPerQuarter;
-        phase_ += .15 * (std::round(pulses) - pulses - phase_);
+        // Rounding every time loses whole pulses after even a brief callback
+        // stall. Anchor once per lock, then correct the accumulated offset.
+        if (!anchored_) { expectedPulse_ = std::round(pulses); anchored_ = true; }
+        phase_ += .15 * (std::clamp(expectedPulse_ - pulses, -1., 1.) - phase_);
     }
 
     const char* state() const noexcept {
@@ -82,6 +91,8 @@ private:
     std::size_t size_ = 0;
     double last_ = -1., bpm_ = 0., period_ = 0., phase_ = 0.;
     bool hold_ = false, correcting_ = false;
+    bool anchored_ = false;
+    double expectedPulse_ = 0.;
 };
 
 // Clock position comes from the callback. Between callbacks, project the last

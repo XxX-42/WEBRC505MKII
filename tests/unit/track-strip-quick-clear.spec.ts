@@ -1,3 +1,5 @@
+import { adoptPanelMemory, editAssignment, editMapping, readPanelMemory, setPanelScope } from '../../src/composables/useRc505PanelBindings';
+import { usePanelFocus } from '../../src/composables/usePanelFocus';
 import { mount, type DOMWrapper, type VueWrapper } from '@vue/test-utils';
 import { nextTick } from 'vue';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -83,6 +85,27 @@ afterEach(() => {
 });
 
 describe.each(['native', 'browser'] as const)('%s STOP priority', mode => {
+  it('dispatches panel bindings on actual TRACK/FX presses and releases PANEL MODE after the source layer changes', async () => {
+    const { first, controls } = await panel(mode);
+    setPanelScope(mode, 'play', 'MEMORY');
+    try {
+      editMapping(mode, 'play', 0, { action: 'TRACK EDIT', track: 2 });
+      editMapping(mode, 'play', 5, { action: 'OFF' });
+      editAssignment(mode, 0, { enabled: true, source: 5, target: 'PANEL MODE', min: 0, max: 1 });
+      await nextTick();
+      await click(first.get('[data-track-control="select"]'));
+      expect(usePanelFocus().state.currentTrackId).toBe(2);
+      const fx = first.get('[data-track-control="fx"]');
+      const pointer = { pointerId: 4, button: 0, isPrimary: true };
+      await fx.trigger('pointerdown', pointer);
+      expect(controls.state.controlLayer).toBe('UNDO_REDO');
+      await fx.trigger('pointercancel', pointer);
+      expect(controls.state.controlLayer).toBe('NORMAL');
+    } finally {
+      adoptPanelMemory(mode, readPanelMemory());
+      setPanelScope(mode, 'play', 'SYSTEM');
+    }
+  });
   it.each(['FADE', 'LOOP', null] as const)('clears once on double-click while STOP ACK is late (%s)', async wait => {
     const { a, b, stop, rec, first } = await panel(mode);
     const ack = deferred();

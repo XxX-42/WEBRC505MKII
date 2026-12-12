@@ -272,8 +272,10 @@ bool NativeAudioCore::setMixerLevel(unsigned int channel, unsigned int percent, 
     if (projectImportState_.load(std::memory_order_acquire) != NativeProjectImportState::Idle) {
         error = "Wait for pending Memory/project transaction before mixer changes."; return false;
     }
-    if (channel >= mixerLevels_.size() || percent > 200U) { error = "Mixer channel must be 0..6 and level 0..200."; return false; }
-    mixerLevels_[channel].store(percent, std::memory_order_release);
+    if (channel > 8U || percent > 200U) { error = "Mixer channel must be 0..8 and level 0..200."; return false; }
+    if (channel == 7U) mixerLoopLevel_.store(percent, std::memory_order_release);
+    else if (channel == 8U) mixerInputLevel_.store(percent, std::memory_order_release);
+    else mixerLevels_[channel].store(percent, std::memory_order_release);
     advanceProjectRevision(projectContentRevision_);
     return true;
 }
@@ -393,6 +395,8 @@ EngineStatus NativeAudioCore::getStatus() const {
         status.nativeRecordingTempoTokenRevision[i] = nativeRecordingTempoTokenRevision_[i].load(std::memory_order_acquire);
         status.nativeScheduledLoop[i] = nativeLoopFrameScheduler_.status(i);
     }
+    status.mixerLoopLevel = mixerLoopLevel_.load(std::memory_order_acquire);
+    status.mixerInputLevel = mixerInputLevel_.load(std::memory_order_acquire);
     for (std::size_t i = 0U; i < mixerLevels_.size(); ++i) status.mixerLevels[i] = mixerLevels_[i].load(std::memory_order_acquire);
     status.engineRunning = engineRunning_.load(std::memory_order_acquire);
     if (currentConfig_) {
@@ -620,6 +624,9 @@ EngineStatus NativeAudioCore::getStatus() const {
     for (std::size_t i = 0; i < mixerPeaks_.size(); ++i)
         for (std::size_t side = 0; side < 2U; ++side)
             status.mixerPeaks[i][side] = mixerPeaks_[i][side].load(std::memory_order_relaxed);
+    status.panelRequested = panelRequested_.load(std::memory_order_acquire);
+    status.panelRevision = panelApplied_.load(std::memory_order_acquire);
+    status.panelValues = status.panelRevision == status.panelRequested ? panelNext_ : panelPrevious_;
     status.mixerInputMuted = mixerInputMuted_.load(std::memory_order_acquire);
     status.mixerInputMuteRequested = mixerInputMuteRequested_.load(std::memory_order_acquire);
     status.inputPeak = inputPeak_.load(std::memory_order_acquire);
@@ -665,6 +672,7 @@ EngineStatus NativeAudioCore::getStatus() const {
     telemetry.p999UpperBoundNs=quantileUpperBound(1000U);
     status.callbackTicks = callbackTicks_.load(std::memory_order_acquire);
     status.nativeSampleFrame = publishedCallbackFrameCursor_.load(std::memory_order_acquire);
+    status.midiTempoBpm = midiTempo_.load(std::memory_order_acquire);
     status.nativeRhythmPhase = readNativeRhythmPhase(status.nativeRhythmPhaseSnapshotStable,
         status.nativeRhythmPhaseSnapshotRevision);
     status.nativeRhythmPhase.available = status.nativeRhythmPhase.available &&
@@ -2445,6 +2453,28 @@ bool NativeAudioCore::clear(std::string& error) {
     return clearTrack(0U, error);
 }
 
+bool NativeAudioCore::setPanelValue(unsigned int index, int value, std::uint64_t expected, std::string& error) {
+    std::lock_guard<std::mutex> lock(controlMutex_);
+    if (!engineRunning_.load(std::memory_order_acquire) || outputChannels_ != 2U ||
+        projectImportState_.load(std::memory_order_acquire) != NativeProjectImportState::Idle) {
+        error = "Panel DSP requires active stereo audio and no project transfer.";
+        return false;
+    }
+    if (expected != panelRequested_.load(std::memory_order_acquire) ||
+        expected != panelApplied_.load(std::memory_order_acquire)) {
+        error = "Panel DSP update pending or stale.";
+        return false;
+    }
+    if (index >= panelNext_.size()) { error = "Unknown panel DSP control."; return false; }
+    auto next = panelNext_;
+    next[index] = value;
+    if (!rc505panel::valid(next)) { error = "Panel DSP value out of range."; return false; }
+    panelPrevious_ = panelNext_;
+    panelNext_ = next;
+    panelRequested_.store(expected + 1U, std::memory_order_release);
+    return true;
+}
+
 bool NativeAudioCore::setMixerInputMute(bool muted, std::string& error) {
     std::lock_guard<std::mutex> lock(controlMutex_);
     if (!engineRunning_.load(std::memory_order_acquire) ||
@@ -2899,6 +2929,9 @@ void NativeAudioCore::applyTrackCommandAtCallback(const Command& command) noexce
                 adoptConfirmedFirstTempo(index, estimate);
                 recordingTempoCandidateBpmBits_[index] = originalTempoBits(estimate);
             }
+            // The client token authenticates the Memory tempo, not the MIDI clock.
+            if (capturedMidiTempo_[index] > 0)
+                recordingTempoCandidateBpmBits_[index] = originalTempoBits(capturedMidiTempo_[index]);
             firstTakeEligible_[index] = false;
             originalTempoBpmBits_[index].store(recordingTempoCandidateBpmBits_[index], std::memory_order_release);
             recordingTempoCandidateValid_[index] = false;
@@ -2907,6 +2940,8 @@ void NativeAudioCore::applyTrackCommandAtCallback(const Command& command) noexce
     if (command.type == CommandType::Record && before.state == LooperState::Empty && after.state == LooperState::Recording) {
         originalTempoBpmBits_[index].store(0U, std::memory_order_release);
         firstTakeEligible_[index] = isUnreferencedFirstTake(index);
+        recordingMidiClock_[index] = midiTempo_.load(std::memory_order_acquire) > 0;
+        capturedMidiTempo_[index] = 0;
         firstTakeEstimate_[index].store(0.0, std::memory_order_release);
         recordingTempoStartRevision_[index] = command.provenanceRevision;
         recordingTempoStartBpmBits_[index] = originalTempoBits(command.provenanceValid
@@ -2932,6 +2967,8 @@ void NativeAudioCore::applyTrackCommandAtCallback(const Command& command) noexce
             committedTake && after.state == LooperState::Stopped ? command.revision : 0U;
     }
     if (committedTake) {
+        capturedMidiTempo_[index] = recordingMidiClock_[index]
+            ? rc505Clock_.capturedBpm(index, after.finalizedFrames, rc505Frame_) : 0.0;
         const auto appliedBpmBits = nativeTempoAppliedBpmBits_.load(std::memory_order_acquire);
         const bool tempoUnchanged = recordingTempoStartValid_[index] && command.provenanceValid &&
             command.provenanceRevision == recordingTempoStartRevision_[index] &&
@@ -2957,8 +2994,10 @@ void NativeAudioCore::applyTrackCommandAtCallback(const Command& command) noexce
         originalTempoBpmBits_[index].store(0U, std::memory_order_release);
     }
     if (command.type == CommandType::FinishRecording && !command.revision && committedTake &&
-        recordingTempoCandidateValid_[index]) {
+        (recordingTempoCandidateValid_[index] || capturedMidiTempo_[index] > 0)) {
         // A fixed-length take has no later client acknowledgement.
+        if (capturedMidiTempo_[index] > 0)
+            recordingTempoCandidateBpmBits_[index] = originalTempoBits(capturedMidiTempo_[index]);
         originalTempoBpmBits_[index].store(recordingTempoCandidateBpmBits_[index], std::memory_order_release);
         recordingTempoCandidateValid_[index] = false;
     }
@@ -5710,6 +5749,10 @@ bool NativeAudioCore::openStreamLocked(std::string& error) {
 
     if (!prepareLoopStorageLocked(currentConfig_->sampleRate, currentConfig_->nativeLooperStorageBudgetBytes, error)) return false;
     looper_.applyCommand({CommandType::SetMonitoring, currentConfig_->monitoringEnabled});
+    if (!panelProcessor_.prepare(currentConfig_->sampleRate)) {
+        error = "Panel DSP preparation failed.";
+        return false;
+    }
     if (!outputStage_->prepare(currentConfig_->sampleRate)) {
         error = "Unable to prepare the native output DSP stage for the configured sample rate.";
         return false;
@@ -6490,8 +6533,34 @@ ProcessStats NativeAudioCore::processNativeTracksForCallback(
         auto& peak = peaks[bus][sample & 1U];
         if (std::isfinite(value)) peak = std::max(peak, std::fabs(value));
     };
+    const float loopGain = mixerLoopLevel_.load(std::memory_order_acquire) / 100.0f;
+    const float inputGain = mixerInputLevel_.load(std::memory_order_acquire) / 100.0f;
+    const auto panelRevision = panelRequested_.load(std::memory_order_acquire);
+    const bool panelUpdated = frames > 0U && panelRevision != panelApplied_.load(std::memory_order_relaxed)
+        && panelProcessor_.set(panelNext_);
     const bool inputMuted = mixerInputMuteRequested_.load(std::memory_order_acquire);
     if (rawInputInterleaved != nullptr && rawInputChannels > 0U && rawInputChannels <= 2U) {
+        // One selected capture feed before input FX and the per-track bypass split.
+        // Never modify driver-owned samples. Keep unity on the zero-copy path.
+        if (inputGain != 1.0f) {
+            auto& trimmed = nativeSegmentBuffers_->trimmedInput;
+            for (std::size_t i = 0; i < static_cast<std::size_t>(frames) * rawInputChannels; ++i)
+                trimmed[i] = rawInputInterleaved[i] * inputGain;
+            rawInputInterleaved = trimmed.data();
+        }
+        if (panelProcessor_.inputActive()) {
+            // Expand mono only inside the scratch block; downstream channel
+            // count and recording layout remain those selected by the user.
+            auto& scratch = nativeSegmentBuffers_->panelInput;
+            for (std::size_t i = 0; i < frames; ++i) {
+                scratch[i * 2U] = rawInputInterleaved[i * rawInputChannels];
+                scratch[i * 2U + 1U] = rawInputInterleaved[i * rawInputChannels + rawInputChannels - 1U];
+            }
+            panelProcessor_.processInput(scratch.data(), frames);
+            if (rawInputChannels == 1U)
+                for (std::size_t i = 0; i < frames; ++i) scratch[i] = scratch[i * 2U];
+            rawInputInterleaved = scratch.data();
+        }
         for (std::size_t i = 0; i < static_cast<std::size_t>(frames) * rawInputChannels; ++i)
             observe(0, i, rawInputInterleaved[i]);
         if (inputMuted) {
@@ -6763,7 +6832,7 @@ ProcessStats NativeAudioCore::processNativeTracksForCallback(
             if (playbackBufferAvailable) {
                 if (trackFxActive) trackFx->processInPlaceNoPeak(playbackBus, segmentFrames, outputChannels_);
                 for (std::size_t sample = 0U; sample < segmentSamples; ++sample)
-                    playbackBus[sample] += nativeTrackDryPlaybackScratch_[sample];
+                    playbackBus[sample] = (playbackBus[sample] + nativeTrackDryPlaybackScratch_[sample]) * loopGain;
                 if (nativePitchRuntimeTrackId_ == 0U) processPitch(playbackBus);
                 for (std::size_t sample = 0U; sample < segmentSamples; ++sample)
                     segmentOutput[sample] += playbackBus[sample] * mixerGain[0U];
@@ -6777,6 +6846,7 @@ ProcessStats NativeAudioCore::processNativeTracksForCallback(
                 segmentOutput[sample] = std::max(-1.0f, std::min(1.0f,
                     segmentOutput[sample] + rhythm * mixerGain[0U]));
             }
+            if (outputChannels_ == 2U) panelProcessor_.processMaster(segmentOutput, segmentFrames);
             (void)outputStage_->processInPlace(segmentOutput, segmentFrames, outputChannels_);
             for (std::size_t sample = 0U; sample < segmentSamples; ++sample) {
                 segmentOutput[sample] *= mixerGain[1U];
@@ -7009,6 +7079,7 @@ ProcessStats NativeAudioCore::processNativeTracksForCallback(
                 std::memory_order_relaxed);
         }
     }
+    if (panelUpdated) panelApplied_.store(panelRevision, std::memory_order_release);
     mixerInputMuted_.store(inputMuted, std::memory_order_release);
     stats.loopProgress = trackProgress_[0U].load(std::memory_order_relaxed);
     publishSharedCatalogProcessingFaults(1U, playbackBufferAvailable);

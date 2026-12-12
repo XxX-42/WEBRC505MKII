@@ -114,9 +114,9 @@ describe('Native ACK-backed shared rhythm panels', () => {
     await rhythm.setSwingPercent(75);
     await rhythm.setQuantizeGrid('1/4');
     await lcdPage(center, 1);
-    expect(field('rhythm-start-trigger').attributes('disabled')).toBeDefined();
+    expect(field('rhythm-start-trigger').attributes('disabled')).toBeUndefined();
     await lcdPage(center, 2);
-    expect(field('rhythm-fill').attributes('disabled')).toBeDefined();
+    expect(field('rhythm-fill').attributes('disabled')).toBeUndefined();
     const configs = setRhythm.mock.calls.map(([config]) => config);
     expect(configs).toEqual(expect.arrayContaining([
       expect.objectContaining({ patternIndex: 199 }), expect.objectContaining({ kitIndex: 16 }), expect.objectContaining({ volume: 84 }),

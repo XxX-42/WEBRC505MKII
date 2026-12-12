@@ -1800,6 +1800,11 @@ export class NativeAudioEngine {
     return this.latestStatus?.nativeLooperMaxRecordSeconds ?? null;
   }
 
+  public getExternalTempo(): number | null {
+    const bpm = this.latestStatus?.midiTempoBpm;
+    return this.latestStatus?.engineRunning && typeof bpm === 'number' && bpm >= 40 && bpm <= 300 ? bpm : null;
+  }
+
   public getRc505Settings(): Rc505Settings | null {
     return unpackRc505Settings(this.latestStatus?.rc505Settings);
   }
@@ -2057,6 +2062,40 @@ export class NativeAudioEngine {
     return signal;
   }
 
+  public getPanelValues(): readonly number[] | null {
+    const panel = this.latestStatus?.panelDsp;
+    return this.latestStatus?.engineRunning && panel?.version === 1 && Array.isArray(panel.values)
+      && panel.values.length === 17 && panel.values.every(Number.isInteger)
+      && Number.isSafeInteger(panel.revision) && Number.isSafeInteger(panel.requested)
+      ? panel.values : null;
+  }
+
+  public async setPanelValue(index: number, value: number): Promise<void> {
+    const host = this.latestStatus?.hostIncarnationId;
+    const panel = this.latestStatus?.panelDsp;
+    if (!isNativeHostIncarnationId(host) || !panel || !this.getPanelValues() || panel.requested !== panel.revision)
+      throw new Error('Panel DSP unavailable or still applying a previous change.');
+    const revision = panel.revision;
+    let status: NativeStatus;
+    try { status = await this.bridge.setPanelValue(index, value, revision, host); }
+    catch (error) {
+      // A timed-out POST can have reached the render thread. Read back, never replay it.
+      status = await this.bridge.getStatus();
+      if (status.panelDsp?.requested !== revision + 1) throw error;
+    }
+    for (let attempt = 0; ; ++attempt) {
+      if (this.latestStatus?.hostIncarnationId !== host || status.hostIncarnationId !== host)
+        throw new Error('Audio host changed during panel edit.');
+      this.applyStatus(status);
+      const applied = status.panelDsp;
+      if (applied?.revision === revision + 1 && applied.values[index] === value) return;
+      if (!status.engineRunning || attempt >= 12 || applied?.requested !== revision + 1)
+        throw new Error('No render confirmation for panel edit.');
+      await new Promise(resolve => setTimeout(resolve, 15));
+      status = await this.bridge.getStatus();
+    }
+  }
+
   public async setMixerInputMute(muted: boolean): Promise<void> {
     const host = this.latestStatus?.hostIncarnationId;
     if (!isNativeHostIncarnationId(host) || !this.getMixerSignal('INPUT').canMute)
@@ -2080,7 +2119,7 @@ export class NativeAudioEngine {
     }
   }
 
-  public getMixerState(): MixerState { return mixerState(this.latestStatus?.mixerLevels); }
+  public getMixerState(): MixerState { return mixerState(this.latestStatus?.mixerLevels, this.latestStatus?.mixerLoopLevel, this.latestStatus?.mixerInputLevel); }
 
   /** Host identity fences UI gestures; this is not a DSP or wire-protocol change. */
   public getMixerControlIdentity(): string {
@@ -2104,7 +2143,11 @@ export class NativeAudioEngine {
 
   public async setMixerLevel(channel: MixerChannel, percent: number): Promise<void> {
     assertMixerLevel(percent);
-    if (!this.getMixerState().available) throw new Error(this.getMixerState().reason);
+    const mixer = this.getMixerState();
+    if (!mixer.available) throw new Error(mixer.reason);
+    if ((channel === 'LOOP' && mixer.loop == null) || (channel === 'INPUT' && mixer.input == null)) {
+      throw new Error('The Native host does not expose this mixer bus.');
+    }
     await this.dispatchStatusRequest(() => this.bridge.setMixerLevel(mixerChannelIndex(channel), percent));
   }
 

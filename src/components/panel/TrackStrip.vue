@@ -29,7 +29,7 @@
           size="sm"
           :led-color="lightsAvailable ? resolvedControls.fx.ledColor : 'off'"
           :led-on="lightsAvailable && resolvedControls.fx.ledOn"
-          :disabled="!preview && !resolvedControls.fx.enabled"
+          :disabled="!heldPanelKeys.fx && !resolvedControls.fx.enabled"
           :busy="waitControls?.fx && !resolvedControls.fx.enabled"
           :disabled-reason="resolvedControls.fx.unavailableReason"
           label="FX"
@@ -39,7 +39,9 @@
           :aria-label="`Track ${trackId} ${resolvedControls.fx.hardwareRole}: ${resolvedControls.fx.unavailableReason}`"
           data-hardware-control="button"
           :data-hardware-role="resolvedControls.fx.hardwareRole"
-          @press="handleTrackFx"
+          @press="pressPanelKey('fx')"
+          @release="releasePanelKey('fx')"
+          @cancel="releasePanelKey('fx')"
         />
         <HardwareButton
           shape="rect"
@@ -47,7 +49,7 @@
           :led-color="lightsAvailable ? resolvedControls.track.ledColor : 'off'"
           :led-on="lightsAvailable && resolvedControls.track.ledOn"
           :selected="lightsAvailable && resolvedControls.track.selected"
-          :disabled="!preview && !resolvedControls.track.enabled"
+          :disabled="!heldPanelKeys.track && !resolvedControls.track.enabled"
           :disabled-reason="resolvedControls.track.unavailableReason"
           label="TRACK"
           class="track-function-button"
@@ -55,9 +57,11 @@
           data-track-control="select"
           :data-phrase-status="hasDisplayedPhrase === null ? 'unknown' : hasDisplayedPhrase ? 'present' : 'empty'"
           :data-hardware-role="resolvedControls.track.hardwareRole"
-          :aria-label="undoLayer ? `Track ${trackId} ${resolvedControls.track.hardwareRole}: ${resolvedControls.track.unavailableReason}` : trackButtonAriaLabel"
+          :aria-label="undoLayer || resolvedControls.track.hardwareRole !== 'TRACK_EDIT' ? `Track ${trackId} ${resolvedControls.track.hardwareRole}: ${resolvedControls.track.unavailableReason}` : trackButtonAriaLabel"
           data-hardware-control="button"
-          @press="openTrackEditor"
+          @press="pressPanelKey('track')"
+          @release="releasePanelKey('track')"
+          @cancel="releasePanelKey('track')"
         />
         <div class="clear-note">CLEAR: HOLD</div>
         <button
@@ -160,9 +164,13 @@
 </template>
 
 <script setup lang="ts">
+import { consumeBeforeLoop } from '../../composables/rc505RhythmPolicy';
+import { activeAssignments, defaultPanelLayout, panelMapping, panelSource, pressAssignments,
+  type BindingRuntime, type PanelKey } from '../../composables/useRc505PanelBindings';
+import { usePanelFocus } from '../../composables/usePanelFocus';
 import { assertTrackFxApplyConfirmed } from '../../audio/TrackFxApplyStatus';
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue';
-import { registerDeviceTrackController } from '../../composables/deviceTrackControllers';
+import { getDeviceTrackController, registerDeviceTrackController } from '../../composables/deviceTrackControllers';
 import { AudioEngine } from '../../audio/AudioEngine';
 import { TrackState } from '../../core/types';
 import { useDevicePanel } from '../../composables/useDevicePanel';
@@ -375,7 +383,80 @@ function resolveControls(operationPending: boolean) {
     fxApplyState: audioEngine.getTrackFxApply?.(props.trackId)[0], fxApplySupported: false, fxApplied: null,
   });
 }
-const resolvedControls = computed(() => resolveControls(controlOperationPending.value || semanticMemory.state.busy));
+const panelFocus = usePanelFocus();
+const defaults = defaultPanelLayout();
+const heldPanelKeys = ref<Partial<Record<PanelKey, () => void>>>({});
+function panelRuntime(): BindingRuntime { return props.preview ? 'preview' : audioEngine.getMode?.() ?? 'browser'; }
+function bindingFor(key: PanelKey) {
+  const runtime = panelRuntime();
+  const layer = undoLayer.value ? 'undo' : 'play';
+  const index = panelSource(key, props.trackId);
+  const mapping = panelMapping(runtime, layer, index);
+  const initial = defaults[layer][index]!;
+  return { runtime, mapping, original: mapping.action === initial.action && mapping.track === initial.track,
+    assignments: activeAssignments(runtime, layer, index) };
+}
+function canDispatch(mapping: ReturnType<typeof panelMapping>) {
+  const id = mapping.track;
+  if (mapping.action === 'OFF') return false;
+  if (mapping.action === 'TRACK EDIT') return true;
+  if (props.preview) return mapping.action === 'TRACK FX';
+  if (mapping.action === 'TRACK FX') {
+    const fx = audioEngine.getTrackFxApply?.(id)[0];
+    return !!fx?.available && !fx.pending && !fx.controlFaulted;
+  }
+  if (mapping.action === 'UNDO/REDO') {
+    const history = audioEngine.getTrackHistoryStatus?.(id);
+    return !!history && !history.busy && (history.canUndo || history.canRedo);
+  }
+  const mark = audioEngine.getMarkState?.(id);
+  return !!mark?.supported && !mark.busy && (mapping.action === 'MARK SET' ? mark.canSet : mark.canClear);
+}
+const resolvedControls = computed(() => {
+  const busy = controlOperationPending.value || semanticMemory.state.busy;
+  const base = resolveControls(busy);
+  for (const key of ['track', 'fx'] as const) {
+    const { original, mapping, assignments } = bindingFor(key);
+    if (original && !assignments.length) continue;
+    const enabled = !busy && (props.preview || trackTransportReady.value) &&
+      (assignments.length > 0 || canDispatch(mapping));
+    base[key] = { ...base[key], enabled, hardwareRole: mapping.action === 'OFF' && assignments.length
+      ? 'ASSIGN' : mapping.action + ' TRK' + mapping.track, unavailableReason: enabled ? '' : 'Panel function unavailable.' };
+  }
+  return base;
+});
+function pressPanelKey(key: PanelKey) {
+  if (!resolvedControls.value[key].enabled || semanticMemory.state.busy || heldPanelKeys.value[key]) return;
+  const { runtime, mapping, assignments } = bindingFor(key);
+  const id = mapping.track;
+  if (canDispatch(mapping)) switch (mapping.action) {
+    case 'TRACK EDIT': openTrackEditor(id); break;
+    case 'TRACK FX': void handleTrackFx(id); break;
+    case 'MARK SET': void performMark('set', id); break;
+    case 'MARK CLEAR': void performMark('clear', id); break;
+    case 'UNDO/REDO': void performHistory(id); break;
+  }
+  if (assignments.length) {
+    heldPanelKeys.value[key] = pressAssignments(runtime, assignments, (target, value) => {
+      if (runtime !== panelRuntime() || semanticMemory.state.busy) return;
+      if (target === 'CUR.TRK NUM') panelFocus.setCurrentTrack(value);
+      else if (target !== 'PANEL MODE') {
+        if (props.preview) return;
+        const track = getDeviceTrackController(Number(target[3]));
+        if (track?.levelControlEnabled.value) void track.handleLevelChange(value);
+        else controls.reportError('ASSIGN UNAVAILABLE', target);
+      } else if (undoLayer.value !== Boolean(value)) {
+        if (props.preview) panelPreview.toggleUndoLayer();
+        else controls.toggleUndoLayer();
+      }
+    });
+  }
+}
+function releasePanelKey(key: PanelKey) {
+  const release = heldPanelKeys.value[key];
+  delete heldPanelKeys.value[key];
+  release?.();
+}
 const recordLed = computed(() => {
   if (!lightsAvailable.value) return { ledColor: 'off', ledOn: false, ledBlinkPeriodMs: 0 } as const;
   if (startupPulse.value) return { ledColor: 'red', ledOn: true, ledBlinkPeriodMs: 0 } as const;
@@ -397,50 +478,51 @@ watch([() => props.preview, undoLayer, () => semanticMemory.state.busy, panelRea
 async function handleTrackRecPlay(): Promise<void> {
   if (!resolvedControls.value.record.enabled) return;
   cancelClearFlash();
+  if (!props.preview && !undoLayer.value &&
+      (displayedTrackState.value === TrackState.EMPTY || displayedTrackState.value === TrackState.STOPPED) &&
+      consumeBeforeLoop()) return;
+  if (!undoLayer.value && displayedTrackState.value === TrackState.EMPTY) controls.signalEmptyRecordPress();
   if (props.preview) { panelPreview.pressRecord(props.trackId); return; }
   if (!undoLayer.value) { handleRecPlay(); return; }
+  await performHistory(props.trackId);
+}
+async function performHistory(id: number): Promise<void> {
   controlOperationPending.value = true;
   try {
-    const history = audioEngine.getTrackHistoryStatus(props.trackId);
-    const success = history.canUndo ? await audioEngine.undoTrack(props.trackId) : await audioEngine.redoTrack(props.trackId);
+    const history = audioEngine.getTrackHistoryStatus(id);
+    const success = history.canUndo ? await audioEngine.undoTrack(id) : await audioEngine.redoTrack(id);
     if (!success) controls.reportError('HISTORY UNAVAILABLE');
   } catch (error) { controls.reportError(error instanceof Error ? error.message : 'HISTORY FAILED'); }
   finally { controlOperationPending.value = false; }
   audioStatusRevision.value += 1;
 }
 
-async function performMark(operation: 'set' | 'clear'): Promise<void> {
+async function performMark(operation: 'set' | 'clear', id: number): Promise<void> {
   if (controlOperationPending.value) return;
   controlOperationPending.value = true;
   try {
-    const result = await (operation === 'set' ? audioEngine.setMark(props.trackId) : audioEngine.clearMark(props.trackId));
+    const result = await (operation === 'set' ? audioEngine.setMark(id) : audioEngine.clearMark(id));
     if (!result.ok) controls.reportError('MARK FAILED', result.reason || 'The runtime did not confirm MARK.');
     else controls.clearError('general');
   } catch (error) { controls.reportError('MARK FAILED', error instanceof Error ? error.message : String(error)); }
   finally { controlOperationPending.value = false; audioStatusRevision.value += 1; }
 }
-async function handleTrackFx(): Promise<void> {
-  if (!resolvedControls.value.fx.enabled) return;
-  if (props.preview) { panelPreview.toggleTrackFx(props.trackId); return; }
-  if (undoLayer.value) { await performMark('clear'); return; }
+async function handleTrackFx(id: number): Promise<void> {
+  if (props.preview) { panelPreview.toggleTrackFx(id); return; }
   controlOperationPending.value = true;
   try {
-    const before = audioEngine.getTrackFxApply(props.trackId)[0];
+    const before = audioEngine.getTrackFxApply(id)[0];
     if (!before) throw new Error('Track FX routing is unavailable.');
-    const result = await audioEngine.setTrackFxApply(props.trackId, !before.applied);
+    const result = await audioEngine.setTrackFxApply(id, !before.applied);
     assertTrackFxApplyConfirmed(result, !before.applied);
     controls.clearError('general');
   } catch (error) { controls.reportError('FX ROUTE FAILED', error instanceof Error ? error.message : String(error)); }
   finally { controlOperationPending.value = false; audioStatusRevision.value += 1; }
 }
-function openTrackEditor(): void {
-  if (semanticMemory.state.busy || (!props.preview && !resolvedControls.value.track.enabled)) return;
-  if (undoLayer.value) {
-    if (!props.preview) void performMark('set');
-    return;
-  }
-  const sameTrack = device.currentTrackId.value === props.trackId;
-  handleTrackSelect();
+function openTrackEditor(id: number): void {
+  const sameTrack = device.currentTrackId.value === id;
+  if (id === props.trackId) handleTrackSelect();
+  else panelFocus.setCurrentTrack(id);
   const { view } = device.classicDispatch({ type: 'TRACK_EDIT', sameTrack });
   if (view.kind === 'editor' && view.target === 'track') {
     if (device.state.page !== 'track') device.openPage('track');
@@ -477,7 +559,7 @@ onMounted(() => {
     if (!waitingForTransport.value) waitControls.value = null;
   });
 });
-onUnmounted(() => { cancelClearFlash(); unsubscribeAudioStatus?.(); unregisterTrackController?.(); });
+onUnmounted(() => { releasePanelKey('track'); releasePanelKey('fx'); cancelClearFlash(); unsubscribeAudioStatus?.(); unregisterTrackController?.(); });
 
 const stateLabel = computed(() => {
   if (!props.preview && pendingStopMode.value) return pendingStopMode.value === 'FADE' ? 'FADE OUT' : 'LOOP END';

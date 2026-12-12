@@ -2,6 +2,7 @@
 
 #include "rc505_settings.hpp"
 
+#include <algorithm>
 #include <array>
 #include <cmath>
 #include <cstddef>
@@ -186,6 +187,16 @@ public:
             take.duration = musicalBeat(now) - take.startBeat;
         take.recording = false;
         take.capacityEnd = 0;
+    }
+    // Use the captured musical span (exact for fixed MEASURE), including any
+    // clock corrections during recording, rather than one sampled BPM.
+    double capturedBpm(std::size_t track, Frame frames, Frame now) const noexcept {
+        if (track >= takes_.size() || !frames) return 0;
+        const auto& take = takes_[track];
+        if (!take.order || take.recording || now < take.start || now - take.start != frames) return 0;
+        const double tempo = take.duration * 60.0 * rate_ / double(frames);
+        if (!positive(tempo) || tempo < 39.9 || tempo > 300.1) return 0;
+        return std::clamp(tempo, 40.0, 300.0);
     }
     // A free first phrase establishes both tempo and downbeat. Preserve its
     // capture order, AUTO eligibility, and the command receipt being applied.

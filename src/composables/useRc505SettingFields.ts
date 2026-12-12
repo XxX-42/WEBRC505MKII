@@ -116,7 +116,8 @@ export function useRc505SettingFields(engine: AudioEngine, preview: () => boolea
 
     function trackPages() {
       const timing = trackBusy(id - 1) ? busy : '';
-      const sync = timing || (!track.loopSync ? 'Turn on LOOP SYNC SW for this track.' : '');
+      // Store the next timing configuration even when sync is bypassed.
+      // Only the SW controls whether the engine actually follows it.
       const capacity = !offline && engine.getRc505MaxRecordSeconds?.();
       const maxBars = capacity ? Math.max(0, Math.min(25362, Math.floor(capacity / Transport.getInstance().getMeasureDuration()))) : 25362;
       const measure = track.measure > 0 ? track.measure : measureSteps.indexOf(track.measure) - 5;
@@ -128,15 +129,15 @@ export function useRc505SettingFields(engine: AudioEngine, preview: () => boolea
         ],
         loop: [
           choice('track-play-mode', 'PLAY MODE', tr('playMode', timing), ['MULTI', 'SINGLE']),
-          field(tr('measure', sync), { key: 'track-measure', label: 'MEASURE', kind: 'number', value: measure,
+          field(tr('measure', timing), { key: 'track-measure', label: 'MEASURE', kind: 'number', value: measure,
             min: -5, max: maxBars, step: 1, format: v => measureLabels[v + 5] ?? String(v) },
             n => measureSteps[n + 5] ?? n),
           toggle('track-loop-sync', 'LOOP SYNC SW', tr('loopSync', timing)),
-          choice('track-loop-sync-mode', 'LOOP SYNC MODE', tr('loopMode', sync), ['IMMEDIATE', 'MEASURE', 'LOOP LENGTH']),
+          choice('track-loop-sync-mode', 'LOOP SYNC MODE', tr('loopMode', timing), ['IMMEDIATE', 'MEASURE', 'LOOP LENGTH']),
         ],
         tempo: [
           toggle('track-tempo-sync', 'TEMPO SYNC SW', tr('tempoSync')),
-          choice('track-tempo-sync-mode', 'MODE', tr('tempoMode', track.tempoSync ? '' : 'Turn on TEMPO SYNC SW for this track.'), ['PITCH', 'XFADE']),
+          choice('track-tempo-sync-mode', 'MODE', tr('tempoMode'), ['PITCH', 'XFADE']),
           choice('track-tempo-sync-speed', 'SPEED', tr('speed'), ['HALF', 'NORMAL', 'DOUBLE']),
         ],
         inputs: sources.map(({ key, label, mask }) => toggle('track-input-' + key, label, tr('inputMask', '', mask), mask)),

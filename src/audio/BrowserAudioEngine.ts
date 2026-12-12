@@ -161,6 +161,19 @@ const CLOSED_AUDIO_CONTEXT_ERROR = 'Browser AudioContext is permanently closed. 
 const MINIMUM_EXACT_CAPTURE_PREROLL_FRAMES = 8_192;
 const BROWSER_WASM_LOOP_CAPACITY_SECONDS = 300;
 
+// Wire order and domains in native-mvp/engine-cpp/include/rc505_panel_dsp.hpp.
+export const BROWSER_PANEL_DEFAULTS: readonly number[] = Object.freeze([
+    0, 0, 0, 250, 10, 0, 800, 10, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+]);
+const PANEL_MIN = [0, -20, -20, 20, 5, -20, 20, 5, -20, -20, 0, 0, 0, 0, 0, 0, 0];
+const PANEL_MAX = [1, 20, 20, 10000, 160, 20, 10000, 160, 20, 20, 800, 12500, 100, 100, 40, 40, 1];
+const PANEL_MODULE = '/worklets/browser-panel.js?v=1';
+interface PanelRoute {
+    node: AudioWorkletNode;
+    trim: GainNode | null;
+    release(restore: boolean): void;
+}
+
 export type BrowserStepSlicerControl = 'step_count' | 'rate_beats' | 'pan_depth_percent' | 'filter_hz';
 export interface BrowserMidiInputTarget {
     readonly path: 'input' | 'track';
@@ -218,14 +231,22 @@ export class BrowserAudioEngine implements IAudioEngine {
     // AUDIO I/O MANAGEMENT (CRITICAL SAFETY)
     // ========================================
 
-    private currentInputStream: MediaStreamAudioSourceNode | null = null;
+    private currentMediaSource: MediaStreamAudioSourceNode | null = null;
+    private inputGainValue = 1;
+    // Both raw capture and the Input FX branch originate after this trim.
+    private currentInputStream: GainNode | null = null;
+    private panelValues = [...BROWSER_PANEL_DEFAULTS];
+    private panelModuleReady = false;
+    private panelLoading: Promise<void> | null = null;
+    private panelInput: PanelRoute | null = null;
+    private panelMaster: PanelRoute | null = null;
     private currentMediaStream: MediaStream | null = null;
     private inputDeviceRequestGeneration = 0;
     private currentInputRequestGeneration = 0;
     private inputTrackEndedHandlers: Array<{ track: MediaStreamTrack; listener: EventListener }> = [];
     private monitorGainNode: GainNode | null = null;
     private inputCaptureNode: AudioWorkletNode | null = null;
-    private inputCaptureRawSource: MediaStreamAudioSourceNode | null = null;
+    private inputCaptureRawSource: GainNode | null = null;
     private inputCaptureBounceSources: Array<GainNode | null> = [null, null, null, null, null];
     private trackFxRouterNode: AudioWorkletNode | null = null;
     private trackFxRouterUnavailableReason = '';
@@ -373,6 +394,10 @@ export class BrowserAudioEngine implements IAudioEngine {
         this.rc505ExternalClock = active;
         this.rc505ExternalOrigin = origin;
         this.refreshRc505Clock();
+    }
+
+    public getExternalTempo(): number | null {
+        return this.rc505ExternalClock ? Transport.getInstance().bpm : null;
     }
 
     public getRc505MidiClock(): { bpm: number; beat: number; frame: number; running: boolean } {
@@ -534,20 +559,139 @@ export class BrowserAudioEngine implements IAudioEngine {
         if (!tracks?.length || tracks.some(t => t.readyState !== 'live' || t.muted))
             throw new Error('Selected audio input is unavailable.');
         for (const track of tracks) track.enabled = !muted;
+        // Also silence any pending EQ state downstream of the muted media track.
+        if (this.panelInput && this.currentInputStream) this.currentInputStream.gain.value = muted ? 0 : 1;
+    }
+
+    public getPanelValues(): readonly number[] | null {
+        return this.isAudioContextClosed() ? null : this.panelValues.slice();
+    }
+
+    public setPanelValue(index: number, value: number): void {
+        if (!Number.isInteger(index) || index < 0 || index >= PANEL_MIN.length ||
+            !Number.isInteger(value) || value < PANEL_MIN[index]! || value > PANEL_MAX[index]! ||
+            (index === 10 && value !== 0 && value < 20) || (index === 11 && value !== 0 && value < 630)) {
+            throw new RangeError('Invalid Browser panel parameter or value.');
+        }
+        if (this.isAudioContextClosed()) throw new Error(CLOSED_AUDIO_CONTEXT_ERROR);
+        if (this.panelValues[index] === value) return;
+        this.panelValues[index] = value;
+        const existing = index < 14 ? this.panelInput : this.panelMaster;
+        if (existing) existing.node.port.postMessage(this.panelValues);
+        else this.refreshPanelRoutes();
+    }
+
+    // Bypassed projects keep the original graph and pay no additional startup
+    // fetch. Coalesce edits while loading and install only on the current input.
+    private refreshPanelRoutes(): void {
+        const v = this.panelValues;
+        const input = !this.panelInput && this.currentMediaSource && this.currentInputStream && (v[0] || v[12] || v[13]);
+        const master = !this.panelMaster && (!this.wantsWasmTransport || this.wasmMixers) && v[16] && (v[14] || v[15]);
+        if ((!input && !master) || this.isAudioContextClosed()) return;
+        if (!this.panelModuleReady) {
+            this.panelLoading ??= this.loadAudioWorkletModule(PANEL_MODULE).then(() => {
+                this.panelModuleReady = true;
+                this.refreshPanelRoutes();
+            }).catch((error: unknown) => this.panelFailed(error)).finally(() => { this.panelLoading = null; });
+            return;
+        }
+        try {
+            if (input) this.panelInput = this.installPanel(false);
+            if (master) this.panelMaster = this.installPanel(true);
+            if (this.lastError.startsWith('Browser panel bypassed. ')) {
+                this.lastError = '';
+                this.emitStatus();
+            }
+        } catch (error) {
+            this.panelFailed(error);
+        }
+    }
+
+    private installPanel(master: boolean): PanelRoute {
+        // Keep capture, monitor, recorder and meter endpoints stable. In WASM
+        // mode transfer final volume downstream of the tail, retaining the C++ sum.
+        const output = master ? this.masterGainNode : this.currentInputStream!;
+        const sources: AudioNode[] = master
+            ? (this.wasmMixers ? [this.wasmMixers.master] : [this.mainGainNode, this.monitorGainNode!])
+            : [this.currentMediaSource!];
+        const trim = master ? null : this.context.createGain();
+        const wasmGain = master ? this.wasmMixers?.outputGain : null;
+        const node = new AudioWorkletNode(this.context, 'rc505-browser-panel-v1', {
+            ...(master ? { outputChannelCount: [2], channelCount: 2, channelCountMode: 'explicit' } : {}),
+            processorOptions: { master, values: this.panelValues },
+        });
+        node.onprocessorerror = () => this.panelFailed(new Error('Browser panel processor failed.'));
+        const release = (restore: boolean) => {
+            node.onprocessorerror = null;
+            node.port.postMessage(null);
+            node.port.close?.();
+            node.disconnect();
+            trim?.disconnect();
+            if (!restore) return;
+            if (trim) output.gain.value = trim.gain.value;
+            if (wasmGain) {
+                wasmGain.value = output.gain.value;
+                output.gain.cancelScheduledValues(this.context.currentTime);
+                output.gain.value = 1;
+            }
+            for (const source of sources) {
+                disconnectAudioNodeIfConnected(source, trim ?? node);
+                source.connect(output);
+            }
+        };
+        try {
+            if (trim) {
+                trim.gain.value = output.gain.value;
+                trim.connect(node);
+                output.gain.cancelScheduledValues(this.context.currentTime);
+                output.gain.value = this.currentMediaStream?.getAudioTracks()[0]?.enabled === false ? 0 : 1;
+            } else if (wasmGain) {
+                output.gain.value = wasmGain.value;
+                wasmGain.cancelScheduledValues(this.context.currentTime);
+                wasmGain.value = 1;
+            }
+            for (const source of sources) {
+                source.connect(trim ?? node);
+                source.disconnect(output);
+            }
+            node.connect(output);
+            return { node, trim, release };
+        } catch (error) {
+            release(true);
+            throw error;
+        }
+    }
+
+    private panelFailed(error: unknown): void {
+        this.panelInput?.release(true);
+        this.panelMaster?.release(true);
+        this.panelInput = this.panelMaster = null;
+        this.panelValues = [...BROWSER_PANEL_DEFAULTS];
+        this.lastError = 'Browser panel bypassed. ' + (error instanceof Error ? error.message : String(error));
+        this.emitStatus();
     }
 
     public getMixerState(): MixerState {
-        return mixerState([Math.round(this.mainMixGain.value * 100), Math.round(this.masterOutputGain.value * 100), ...this.tracks.map(track => track.track.playLevel)]);
+        return mixerState([Math.round(this.mainMixGain.value * 100), Math.round(this.masterOutputGain.value * 100), ...this.tracks.map(track => track.track.playLevel)],
+            Math.round(this.sharedTrackFxJoinNode?.gain?.value * 100),
+            this.currentInputStream ? Math.round((this.panelInput?.trim ?? this.currentInputStream).gain.value * 100) : undefined);
     }
     public setMixerLevel(channel: MixerChannel, percent: number): void {
         assertMixerLevel(percent);
+        if (channel === 'LOOP' || channel === 'INPUT') {
+            const bus = channel === 'LOOP' ? this.sharedTrackFxJoinNode : this.panelInput?.trim ?? this.currentInputStream;
+            if (!bus) throw new Error('The selected mixer bus is unavailable.');
+            bus.gain.setValueAtTime(percent / 100, this.context.currentTime);
+            if (channel === 'INPUT') this.inputGainValue = percent / 100;
+            return;
+        }
         const index = mixerChannelIndex(channel);
         if (index < 2) (index === 0 ? this.mainMixGain : this.masterOutputGain).setValueAtTime(percent / 100, this.context.currentTime);
         else { const track = this.tracks[index - 2]!; track.track.playLevel = percent; track.updateSettings(); }
     }
     public mainGainNode: GainNode;
     public masterGainNode: GainNode;
-    public get masterOutputGain(): AudioParam { return this.wasmMixers?.outputGain ?? this.masterGainNode.gain; }
+    public get masterOutputGain(): AudioParam { return this.panelMaster ? this.masterGainNode.gain : this.wasmMixers?.outputGain ?? this.masterGainNode.gain; }
     private get mainMixGain(): AudioParam { return this.wasmMixers?.mainGain ?? this.mainGainNode.gain; }
     private get monitorMixGain(): AudioParam { return this.wasmMixers?.monitorGain ?? this.monitorGainNode!.gain; }
     private performanceRecorder: BrowserPerformanceRecorder | null = null;
@@ -854,6 +998,8 @@ export class BrowserAudioEngine implements IAudioEngine {
         this.restoreDisconnectedMidiTarget(snapshot.midi.target);
         this.trackMixNode.gain.setValueAtTime(snapshot.trackMixGainValue, this.context.currentTime);
         this.dryTrackMixGainNode.gain.setValueAtTime(snapshot.trackMixGainValue, this.context.currentTime);
+        this.sharedTrackFxJoinNode?.gain?.setValueAtTime(snapshot.loopGainValue ?? 1, this.context.currentTime);
+        this.inputGainValue = snapshot.inputGainValue ?? 1;
         this.mainMixGain.value = snapshot.mainGainValue;
         this.mainMixGain.setValueAtTime(snapshot.mainGainValue, this.context.currentTime);
         // AudioParam.value can continue reporting the intrinsic default while
@@ -1106,6 +1252,8 @@ export class BrowserAudioEngine implements IAudioEngine {
                 || snapshot.outputGainValue !== current.outputGainValue
                 || snapshot.mainGainValue !== current.mainGainValue
                 || snapshot.trackMixGainValue !== current.trackMixGainValue
+                || (snapshot.inputGainValue ?? 1) !== (current.inputGainValue ?? 1)
+                || (snapshot.loopGainValue ?? 1) !== (current.loopGainValue ?? 1)
                 || JSON.stringify(snapshot.recoveryPolicy) !== JSON.stringify(current.recoveryPolicy)
                 || snapshot.pcmHistoryBudget.retainedBytes !== current.pcmHistoryBudget.retainedBytes
                 || snapshot.pcmHistoryBudget.limitBytes !== current.pcmHistoryBudget.limitBytes
@@ -1224,6 +1372,8 @@ export class BrowserAudioEngine implements IAudioEngine {
         this.mainMixGain.setValueAtTime(snapshot.mainGainValue, this.context.currentTime);
         this.trackMixNode.gain.setValueAtTime(snapshot.trackMixGainValue, this.context.currentTime);
         this.dryTrackMixGainNode.gain.setValueAtTime(snapshot.trackMixGainValue, this.context.currentTime);
+        this.sharedTrackFxJoinNode?.gain?.setValueAtTime(snapshot.loopGainValue ?? 1, this.context.currentTime);
+        this.inputGainValue = snapshot.inputGainValue ?? 1;
         this.selectedInputDeviceId = snapshot.source.inputDevicePreference;
         this.selectedOutputDeviceId = snapshot.source.outputDevicePreference;
         this.preparedRecoverySnapshot = snapshot;
@@ -1357,6 +1507,7 @@ export class BrowserAudioEngine implements IAudioEngine {
 
     private async initializeOutputRuntime(initialLoops?: readonly AudioBuffer[]): Promise<void> {
         if (this.wantsWasmTransport && !this.wasmMixers) await this.installWasmMixers();
+        this.refreshPanelRoutes();
         if (this.wantsWasmTransport && !this.wasmRack) {
             // A fixed preview needs only its own phrase duration. The staging
             // processor holds frame zero until every PCM slice is committed.
@@ -1992,7 +2143,10 @@ export class BrowserAudioEngine implements IAudioEngine {
         const outputGainValue = this.masterOutputGain.value;
         const mainGainValue = this.mainMixGain.value;
         const trackMixGainValue = this.trackMixNode.gain.value;
+        const inputGainValue = this.inputGainValue ?? 1;
+        const loopGainValue = this.sharedTrackFxJoinNode?.gain?.value ?? 1;
         if (!Number.isFinite(this.context.sampleRate) || this.context.sampleRate <= 0
+            || !Number.isFinite(inputGainValue) || !Number.isFinite(loopGainValue)
             || !Number.isFinite(outputGainValue) || !Number.isFinite(mainGainValue) || !Number.isFinite(trackMixGainValue)) {
             throw new Error('Browser recovery snapshot was not captured because the audio graph contains invalid rate or gain values.');
         }
@@ -2069,6 +2223,8 @@ export class BrowserAudioEngine implements IAudioEngine {
             outputGainValue,
             mainGainValue,
             trackMixGainValue,
+            loopGainValue,
+            inputGainValue,
             recoveryPolicy: Object.freeze({
                 playback: 'start-stopped',
                 monitoring: 'start-muted',
@@ -3299,7 +3455,7 @@ export class BrowserAudioEngine implements IAudioEngine {
         stage.inputFxActive = [false, false, false, false]; stage.trackFxActive = [false, false, false, false];
         stage.inputFxAmounts = [null, null, null, null]; stage.trackFxAmounts = [null, null, null, null];
         stage.inputFxChain = new FXChain(this.context); stage.outputFxChain = new FXChain(this.context);
-        stage.currentInputStream = null; stage.inputCaptureNode = null;
+        stage.currentMediaSource = null; stage.currentInputStream = null; stage.inputCaptureNode = null;
         stage.statusListeners = new Set(); stage.officialFxParameterOverrides = new WeakMap();
         stage.emitStatus = () => { if (committed) { this.lastError = stage.lastError; this.emitStatus(); } };
         stage.trackLoopTransportOverrides = new Map();
@@ -3315,7 +3471,7 @@ export class BrowserAudioEngine implements IAudioEngine {
         const preparedOutputParameters = { ...saved.fx.outputDsp.parameters } as BrowserFxParameters;
         const preparedOverrides = new Map(saved.fx.sourceOverrides.map(({ trackId, config }) => [trackId, { ...config }]));
         let disposed = false;
-        let preparedSource: MediaStreamAudioSourceNode | null = null;
+        let preparedSource: GainNode | null = null;
         const disposeStage = () => {
             try { preparedSource?.disconnect(stage.inputFxChain.input); } catch { /* unpublished source edge */ }
             for (const bank of stage.perTrackFxChains) bank.dispose();
@@ -3986,7 +4142,8 @@ export class BrowserAudioEngine implements IAudioEngine {
         if (!this.currentInputStream || !this.hasLiveInputStream()) {
             throw new Error('No live audio input device is connected.');
         }
-        return this.currentInputStream;
+        if (!this.currentMediaSource) throw new Error('Input source is unavailable.');
+        return this.currentMediaSource;
     }
 
     public async getProcessedInputNode(): Promise<AudioNode> {
@@ -4270,7 +4427,7 @@ export class BrowserAudioEngine implements IAudioEngine {
 
     private attachInputTrackEndedHandlers(
         stream: MediaStream,
-        source: MediaStreamAudioSourceNode,
+        source: GainNode,
         requestGeneration: number,
     ): void {
         this.detachInputTrackEndedHandlers();
@@ -4289,7 +4446,7 @@ export class BrowserAudioEngine implements IAudioEngine {
 
     private handleInputTrackEnded(
         stream: MediaStream,
-        source: MediaStreamAudioSourceNode,
+        source: GainNode,
         requestGeneration: number,
     ): void {
         if (this.currentMediaStream !== stream || this.currentInputStream !== source
@@ -4298,7 +4455,11 @@ export class BrowserAudioEngine implements IAudioEngine {
         this.detachInputTrackEndedHandlers(stream);
         this.wasmRack?.invalidateInputGrid();
         try { source.disconnect(); } catch { /* the source may already be disconnected */ }
+        this.panelInput?.release(false);
+        this.panelInput = null;
         this.currentInputStream = null;
+        this.currentMediaSource?.disconnect();
+        this.currentMediaSource = null;
         this.currentMediaStream = null;
         this.stopInputMediaStream(stream);
 
@@ -4340,12 +4501,17 @@ export class BrowserAudioEngine implements IAudioEngine {
             this.inputCaptureUnavailableReason = error instanceof Error ? error.message : String(error);
             this.disposeInputCaptureTap('input-generation-reset-failed');
         }
-        let nextInput: MediaStreamAudioSourceNode | null = null;
+        let nextInput: GainNode | null = null;
+        let nextSource: MediaStreamAudioSourceNode | null = null;
         try {
-            nextInput = this.context.createMediaStreamSource(stream);
+            nextSource = this.context.createMediaStreamSource(stream);
+            nextInput = this.context.createGain();
+            nextInput.gain.value = this.selectedInputDeviceId === selectedDeviceId ? this.inputGainValue ?? 1 : 1;
+            nextSource.connect(nextInput);
             nextInput.connect(this.inputFxChain.input);
             if (this.wasmRack) nextInput.connect(this.wasmRack.node, 0, 0);
         } catch (error) {
+            nextSource?.disconnect();
             nextInput?.disconnect();
             this.stopInputMediaStream(stream);
             if (this.isCurrentInputDeviceRequest(requestGeneration) && this.currentInputStream) {
@@ -4362,6 +4528,7 @@ export class BrowserAudioEngine implements IAudioEngine {
         // the synchronous graph-switch boundary so a stale stream is never
         // installed after a newer user request has begun.
         if (!this.isCurrentInputDeviceRequest(requestGeneration)) {
+            nextSource.disconnect();
             nextInput.disconnect();
             this.stopInputMediaStream(stream);
             return false;
@@ -4369,6 +4536,9 @@ export class BrowserAudioEngine implements IAudioEngine {
 
         if (this.currentInputStream) {
             this.wasmRack?.invalidateInputGrid();
+            this.panelInput?.release(false);
+            this.panelInput = null;
+            this.currentMediaSource?.disconnect();
             this.currentInputStream.disconnect();
             console.log('  ? Disconnected old input node');
         }
@@ -4379,8 +4549,11 @@ export class BrowserAudioEngine implements IAudioEngine {
             console.log('  ? Stopped old input stream');
         }
 
+        this.inputGainValue = nextInput.gain.value;
+        this.currentMediaSource = nextSource;
         this.currentInputStream = nextInput;
         this.currentMediaStream = stream;
+        this.refreshPanelRoutes();
         this.currentInputRequestGeneration = requestGeneration;
         this.selectedInputDeviceId = selectedDeviceId;
         this.saveDevicePreferences();
@@ -4406,7 +4579,7 @@ export class BrowserAudioEngine implements IAudioEngine {
 
     private async activateInputCaptureTap(
         requestGeneration: number,
-        expectedSource: MediaStreamAudioSourceNode,
+        expectedSource: GainNode,
     ): Promise<void> {
         if (!this.isCurrentInputDeviceRequest(requestGeneration)
             || this.currentInputStream !== expectedSource || !this.hasLiveInputStream()) {
@@ -5270,7 +5443,12 @@ export class BrowserAudioEngine implements IAudioEngine {
         const source = this.currentInputStream;
         const stream = this.currentMediaStream;
         this.wasmRack?.invalidateInputGrid();
+        this.panelInput?.release(false);
+        this.panelMaster?.release(false);
+        this.panelInput = this.panelMaster = null;
         this.currentInputStream = null;
+        this.currentMediaSource?.disconnect();
+        this.currentMediaSource = null;
         this.currentMediaStream = null;
         source?.disconnect();
         if (stream) this.stopInputMediaStream(stream);

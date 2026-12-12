@@ -273,6 +273,10 @@ export class AudioEngine {
     return this.currentMode === 'browser' ? this.browser.rc505Midi : this.nativeMidiSync;
   }
 
+  public getExternalTempo(): number | null {
+    return this.currentMode === 'native' ? this.nativeEngine.getExternalTempo() : this.browserEngine?.getExternalTempo() ?? null;
+  }
+
   public getRc505Settings(): Rc505Settings | null {
     return this.activeEngine.getRc505Settings?.() ?? null;
   }
@@ -968,6 +972,15 @@ export class AudioEngine {
   }
   public getMixerSignal(channel: string) {
     return this.currentMode === 'native' ? this.nativeEngine.getMixerSignal(channel) : this.browser.getMixerSignal(channel);
+  }
+
+  public getPanelValues(): readonly number[] | null {
+    return this.currentMode === 'native' ? this.nativeEngine.getPanelValues() : this.browser.getPanelValues();
+  }
+
+  public async setPanelValue(index: number, value: number): Promise<void> {
+    if (this.currentMode === 'native') await this.nativeEngine.setPanelValue(index, value);
+    else this.browser.setPanelValue(index, value);
   }
 
   public async setMixerInputMute(muted: boolean): Promise<void> {
