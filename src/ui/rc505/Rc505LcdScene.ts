@@ -9,7 +9,7 @@ import { fullRc505FieldValue, rc505LcdFieldText, type Rc505LcdTextField } from '
 import type { Rc505PlayScreenId } from './rc505DisplayTypes';
 
 type Track = { id: number; state: 'active' | 'stopped' | 'empty' | 'unknown'; progress: number | null; progressUnavailable: boolean };
-type Field = { key?: string; label: string; value: string; dial: number | null; kind?: 'boolean' | 'enum' | 'number' | 'action'; checked: boolean; disabled: boolean; details: boolean };
+type Field = { key?: string; unknown?: boolean; label: string; value: string; dial: number | null; kind?: 'boolean' | 'enum' | 'number' | 'action'; checked: boolean; disabled: boolean; details: boolean };
 type Row = { key: string; label: string; value: string; selected?: boolean; gain?: number; meter?: number; stereo?: readonly [number, number]; heldPeak?: number; muted?: boolean };
 type StatusIndicators = { lock: boolean; phantom: readonly boolean[] };
 type Header = { title: string; arrows?: { previous: boolean; next: boolean }; counter?: string; status?: string };
@@ -329,7 +329,7 @@ function drawMemory(raster: LcdScenePainter, scene: Extract<Rc505LcdScene, { kin
 }
 
 function drawHeader(raster: LcdScenePainter, scene: Header): void {
-  const slot = /^(INPUT|TRACK) FX:FX ([A-D]-[A-D])$/.exec(scene.title);
+  const slot = /^(INPUT|TRACK) FX:FX ([A-D?]-[A-D])$/.exec(scene.title);
   if (slot) {
     const x = slot[1] === 'INPUT' ? 24 : 27;
     text(raster, slot[1]!, 1, 1, 24, 'left', 1, mixerInput);
@@ -357,9 +357,10 @@ function drawSwitch(raster: LcdScenePainter, x: number, checked: boolean | null,
     lcdSymbol(raster, checked ? 'toggle-on' : 'toggle-off', x - 3, y, ink);
     return;
   }
-  raster.fillRect(x - 3, 26, 6, 13, ink);
-  raster.fillRect(x - 2, 25, 4, 15, ink);
-  raster.fillRect(x - 2, 32, 4, 1, ink ? 0 : 1);
+  // Unknown switch: keep the physical capsule, with a neutral centre dash.
+  raster.fillRect(x - 3, y + 1, 6, 12, ink);
+  raster.fillRect(x - 2, y, 4, 14, ink);
+  raster.fillRect(x - 2, y + 7, 4, 1, ink ? 0 : 1);
 }
 
 function drawFxValue(raster: LcdScenePainter, value: string, left: number, ink: LcdPixel): void {
@@ -382,7 +383,14 @@ function drawFxValue(raster: LcdScenePainter, value: string, left: number, ink: 
   }
 }
 
-function drawFxDial(raster: LcdScenePainter, center: number, angle: number, ink: LcdPixel, y = 25): void {
+function drawFxDial(raster: LcdScenePainter, center: number, angle: number | null, ink: LcdPixel, y = 25): void {
+  if (angle === null) {
+    // No angular reading. Preserve the dial outline without inventing a value.
+    lcdSymbol(raster, 'dial-mid', center - 7, y, ink);
+    raster.fillRect(center, y + 2, 2, 5, ink);
+    raster.fillRect(center - 2, y + 7, 6, 1, ink ? 0 : 1);
+    return;
+  }
   const position = Math.round((angle / Math.PI * 180 + 135) / 2.7);
   const mark = [10, 40, 57, 66, 90].includes(position) ? 'dial-' + position
     : angle === 0 ? 'dial-mid' : angle === -3 * Math.PI / 4 ? 'dial-low'
@@ -440,7 +448,9 @@ function drawEditor(raster: LcdScenePainter, scene: Extract<Columns, { kind: 'ed
       } else columnText(raster, field.label, left, 29);
       return;
     }
-    if (fx) drawFxValue(raster, field.value, left, 1);
+    if (field.unknown && first === 'usb-storage') {
+      // Object 472 has an empty value band above its four controls.
+    } else if (fx) drawFxValue(raster, field.value, left, 1);
     else if (field.key === 'rhythm-beat' && field.value === '4/4') columnText(raster, field.value, left + 1, 11);
     else if (field.value === 'ON' && first === 'track-reverse') text(raster, 'ON', left, 11, 32, 'center', 1, mixerInput);
     else if ((field.key === 'memory-min' || field.key === 'memory-max') && /^\d{2}$/.test(field.value)) {
@@ -451,8 +461,9 @@ function drawEditor(raster: LcdScenePainter, scene: Extract<Columns, { kind: 'ed
       const lower = (first === 'rec-action' || first === 'track-start-mode') && !field.value.includes('\n');
       columnText(raster, field.value, left, lower ? 17 : first === 'phantom-1' ? 12 : 11);
     }
-    if (field.kind === 'boolean') drawSwitch(raster, left + 16, field.disabled ? null : field.checked, 1, field.key === 'record-quantize' ? 26 : 25);
+    if (field.kind === 'boolean') drawSwitch(raster, left + 16, field.unknown || field.value === '--' ? null : field.checked, 1, field.key === 'record-quantize' ? 26 : 25);
     else if (field.dial !== null) drawFxDial(raster, left + 15, (-135 + 270 * field.dial) * Math.PI / 180, 1, field.key === 'track-dub-mode' ? 26 : 25);
+    else if (field.unknown) drawFxDial(raster, left + 15, null, 1);
     else if (field.value !== '--') text(raster, '--', left, 30, 32, 'center');
     caption();
   });

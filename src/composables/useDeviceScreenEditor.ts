@@ -1,3 +1,4 @@
+import { RC505_MEMORY_MIN, RC505_MEMORY_MAX, RC505_PLAY_SCREENS, RC505_STARTUP_PAGE } from '../ui/rc505/rc505DisplayTypes';
 import { findOfficialRuntimeParameter, mergeOfficialParameterEdit, officialParameterDomain, resolveOfficialEffect } from '../audio/fx/official/parameters';
 import { computed, onScopeDispose, reactive, ref, watch } from 'vue';
 import { AudioEngine, type AudioDeviceInfo, type AudioDeviceSelection } from '../audio/AudioEngine';
@@ -1024,13 +1025,17 @@ export function useDeviceScreenEditor(options: DeviceScreenEditorOptions = {}) {
       makeEnumField(key, label, 0, [{ label: value, value: 0 }], () => {}, {
         disabled: true, reason: 'This rhythm parameter is unavailable in the current engine.',
       });
+    const runtimeRhythm = engine.rhythmEngine;
+    const beat = engine.getMode() === 'native'
+      ? (runtimeRhythm && 'meterLabel' in runtimeRhythm ? runtimeRhythm.meterLabel : null)
+      : Transport.getInstance().timeSignature.join('/');
     const firstPage = [genre, ...['pattern', 'variation', 'kit'].map(key => {
       const field = base.find(item => item.key === key)!;
       return key === 'variation' ? { ...field, shortLabel: 'VARI-\nATION' } : field;
     })];
     return [
       firstPage,
-      [unsupported('rhythm-beat', 'BEAT', Transport.getInstance().timeSignature.join('/')),
+      [unsupported('rhythm-beat', 'BEAT', beat ?? '--'),
         unsupported('rhythm-start-trigger', 'START TRIG'), unsupported('rhythm-stop-trigger', 'STOP TRIG'),
         unsupported('rhythm-intro-rec', 'INTRO REC')],
       [unsupported('rhythm-intro-play', 'INTRO PLAY'), unsupported('rhythm-ending', 'ENDING'),
@@ -1775,15 +1780,26 @@ export function useDeviceScreenEditor(options: DeviceScreenEditorOptions = {}) {
         }, { previewEditable: options.loopStatusColors !== undefined },
       );
       const firstColorPage = ['rec', 'play', 'dub', 'stop'] as const;
-      return [[readOnlySetting('contrast', 'CON-\nTRAST'), readOnlySetting('display-mode', 'DISPLAY\nMODE'),
+      const fixed = { disabled: true, reason: 'Read-only software setting.' };
+      const extent = (key: string, label: string, value: number) => makeNumberField(key, label, value, () => false, {
+        ...fixed, min: RC505_MEMORY_MIN, max: RC505_MEMORY_MAX, shortValue: String(value).padStart(2, '0'),
+      });
+      return [[readOnlySetting('contrast', 'CON-\nTRAST'),
+        makeEnumField('display-mode', 'DISPLAY\nMODE', RC505_STARTUP_PAGE,
+          fieldOptions(RC505_PLAY_SCREENS.map(screen => screen.label)), () => false, fixed),
         makeEnumField('loop-indicator-mode', 'LOOP INDICATOR', modes.indexOf(loopIndicator.mode.value),
         fieldOptions(modes), (index) => loopIndicator.setMode(modes[index] ?? 'STATUS'), {
           shortLabel: 'INDI-\nCATOR', previewEditable: options.loopIndicator !== undefined,
           shortValue: loopIndicator.mode.value === 'LOOP_POSITION' ? 'LOOP\nPOS' : loopIndicator.mode.value,
           format: () => loopIndicator.mode.value,
           reason: 'APPROX · NOT HARDWARE-VERIFIED. LEVEL uses the current runtime track meter; unavailable providers stay unavailable. LOOP POSITION/LEVEL ring drawings are engineering approximations, not hardware-verified LED mappings.',
-         }), readOnlySetting('fx-knob-mode', 'FX KNOB\nMODE')],
-        [readOnlySetting('auto-off', 'AUTO\nOFF'), readOnlySetting('memory-min', 'MIN'), readOnlySetting('memory-max', 'MAX')],
+         }),
+        // FxBankControls.updateKnobValue sends the first movement without pickup.
+        makeBooleanField('fx-knob-mode', 'FX KNOB\nMODE', false, () => false, {
+          disabled: true, shortValue: 'IMME-\nDIATE', format: () => 'IMMEDIATE',
+          reason: 'The software FX knob sends movements immediately. Pickup is unavailable.',
+        })],
+        [readOnlySetting('auto-off', 'AUTO\nOFF'), extent('memory-min', 'MIN', RC505_MEMORY_MIN), extent('memory-max', 'MAX', RC505_MEMORY_MAX)],
         firstColorPage.map(colorField), [colorField('blank')]];
     }
     if (classicView?.kind === 'editor' && classicView.target === 'memory') {
@@ -1869,7 +1885,7 @@ export function useDeviceScreenEditor(options: DeviceScreenEditorOptions = {}) {
                 if (!current) throw new Error('Native AUTO REC readback unavailable.');
                 await engine.setBrowserAutoRecSettings({ ...current, sensitivity: target });
               });
-            }, { min: 1, max: 100, step: 1, encoderValue: sensitivityWrite?.target, disabled: sensitivityBlocked,
+            }, { min: 1, max: 100, step: 1, encoderValue: sensitivityWrite?.target, disabled: sensitivityBlocked, shortValue: String(autoRec.sensitivity),
               reason: sensitivityBlocked ? 'Native AUTO REC is waiting for callback acknowledgement.' : approximation }),
           ];
         })() : [readOnlySetting('auto-rec-sw', 'AUTO REC SW'), readOnlySetting('auto-rec-sens', 'SENS')]),

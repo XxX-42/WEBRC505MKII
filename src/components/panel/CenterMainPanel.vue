@@ -370,7 +370,7 @@ import ClassicLcdMixerGlyph from './ClassicLcdMixerGlyph.vue';
 import ClassicLcdTrackGlyph from './ClassicLcdTrackGlyph.vue';
 import { latestMixerWrites } from '../../composables/latestMixerWrites';
 import { NativeRhythmEngine } from '../../audio/NativeRhythmEngine';
-import { rc505LcdFieldText, normalizedRc505LcdDial } from '../../ui/rc505/Rc505LcdFieldText';
+import { rc505LcdFieldText, rc505EditorDisplay } from '../../ui/rc505/Rc505LcdFieldText';
 import { hasRc505LcdFieldDetails, lcdDetailPageCount, type Rc505LcdScene } from '../../ui/rc505/Rc505LcdScene';
 import ClassicLcdPixels from './ClassicLcdPixels.vue';
 import { AudioEngine } from '../../audio/AudioEngine';
@@ -396,7 +396,7 @@ import { useRc505Memory } from '../../composables/useRc505Memory';
 import { Rc505NavigationChord, type Rc505NavigationKey } from '../../ui/rc505/Rc505NavigationChord';
 import { rhythmUiState, useRhythmUiControls } from '../../composables/rhythmUiState';
 import { getRc505RootPage, getRc505RootPageCount, getRc505RootPageStart } from '../../ui/rc505/Rc505DisplayStateMachine';
-import { RC505_MIXER_PAGES, RC505_PLAY_SCREENS, type Rc505DisplayAction, type Rc505DisplayRoot, type Rc505DisplayRootItem, type Rc505DisplayState, type Rc505DisplayView, type Rc505PlayScreenId } from '../../ui/rc505/rc505DisplayTypes';
+import { RC505_MEMORY_MIN, RC505_MEMORY_MAX, RC505_MIXER_PAGES, RC505_PLAY_SCREENS, type Rc505DisplayAction, type Rc505DisplayRoot, type Rc505DisplayRootItem, type Rc505DisplayState, type Rc505DisplayView, type Rc505PlayScreenId } from '../../ui/rc505/rc505DisplayTypes';
 import HardwareButton from '../ui/HardwareButton.vue';
 import HardwareKnob from '../ui/HardwareKnob.vue';
 import LcdFieldGrid from './LcdFieldGrid.vue';
@@ -627,7 +627,8 @@ const lcdContextLabel = computed(() => {
     const bank = controls.state.fxConfirmedBank[location];
     const slot = props.preview ? panelPreview.fx[location].selected.value
       : location === 'input' ? focusState.activeInputFxSlot : focusState.activeTrackFxSlot;
-    return bank ? `${title}:FX ${bank}-${slot}` : title;
+    // Slot focus remains known even when no bank matches the host's four slots.
+    return `${title}:FX ${bank ?? '?'}-${slot}`;
   }
   if (view.target === 'rhythm') return 'RHYTHM';
   if (isLoopStatusColorsPage.value) return screenEditor.pageTitle.value;
@@ -1129,7 +1130,8 @@ const runtimeRows = computed<LcdDataRow[]>(() => {
 const lcdDataRows = computed(() => classicView.value.kind !== 'mixer' ? runtimeRows.value
   : runtimeRows.value.map(row => ({
     ...row, gain: row.gain ?? (/^INST[12]$/.test(row.label) ? 90 : 100),
-    meter: row.meter ?? 0,
+    // Keep missing per-track telemetry distinct from a measured silent track.
+    meter: /^TRACK[1-5]$/.test(row.label) ? row.meter : row.meter ?? 0,
   })));
 
 const lcdScene = computed<Rc505LcdScene>(() => {
@@ -1184,16 +1186,9 @@ const lcdScene = computed<Rc505LcdScene>(() => {
   if (isClassicEditor.value) return {
     ...header, kind: 'editor', selected: screenEditor.selectedFieldIndex.value,
     layout: view.kind === 'editor' && (view.target === 'input-fx' || view.target === 'track-fx') ? 'fx' : undefined,
-    fields: screenFields.value.slice(0, 4).map((field) => {
-      const { shortLabel, shortValue } = rc505LcdFieldText(field);
-      return {
-        key: field.key, label: shortLabel, value: shortValue, dial: normalizedRc505LcdDial(field),
-        kind: ['fx-switch-mode', 'rec-action', 'record-quantize'].includes(field.key) ? 'boolean' : field.kind,
-        checked: field.key === 'rec-action' ? field.value === 0
-          : ['fx-switch-mode', 'record-quantize'].includes(field.key) ? field.value === 1 : field.value >= 50,
-        disabled: field.disabled, details: hasRc505LcdFieldDetails(field),
-      };
-    }),
+    fields: screenFields.value.slice(0, 4).map(field => ({
+      ...rc505EditorDisplay(field), disabled: field.disabled, details: hasRc505LcdFieldDetails(field),
+    })),
   };
   return { ...header, kind: 'info', heading: pageTitle.value, rows: lcdDataRows.value };
 });
@@ -1250,7 +1245,7 @@ const screenControls = computed<ScreenControl[]>(() => {
   const view = classicView.value;
   if (view.kind === 'memory-write') return Array.from({ length: 4 }, (_, index) => ({
     key: `memory-${index}`, label: view.operation === 'choose' ? index < 2 ? 'WRITE' : 'CLEAR' : 'MEMORY NO.',
-    value: view.slot, min: 1, max: 99, step: 1, color: 'white' as const,
+    value: view.slot, min: RC505_MEMORY_MIN, max: RC505_MEMORY_MAX, step: 1, color: 'white' as const,
     disabled: view.busy, reason: view.busy ? 'Memory transaction is pending.' : '',
     display: view.operation === 'choose' ? 'SELECT' : String(view.slot).padStart(2, '0'),
     canRotate: view.operation !== 'choose',
@@ -1381,7 +1376,7 @@ const screenControls = computed<ScreenControl[]>(() => {
   if (view.kind === 'play') {
     // Play functions are independent of the five-track status display.
     return [
-      { key: 'play-memory', label: 'MEMORY', value: playSlot.value ?? 1, min: 1, max: 99, step: 1, color: 'white',
+      { key: 'play-memory', label: 'MEMORY', value: playSlot.value ?? 1, min: RC505_MEMORY_MIN, max: RC505_MEMORY_MAX, step: 1, color: 'white',
         disabled: !memory.state.available || memory.state.busy, reason: memory.state.reason,
         display: playMemoryNumber.value, canRotate: true },
       infoControl('play-off-2', '', '', 'No function assigned.'),
@@ -1471,7 +1466,7 @@ function rotateScreenControl(index: number, delta: number, accelerated = false, 
   if (control.disabled || (props.preview && !control.previewEditable && classicView.value.kind !== 'memory-write')) return;
   if (control.key === 'play-memory') {
     // Recall replaces the session. Never open a slot crossed mid-drag.
-    memoryTarget.value = Math.max(1, Math.min(99, control.value + Math.trunc(delta)));
+    memoryTarget.value = Math.max(RC505_MEMORY_MIN, Math.min(RC505_MEMORY_MAX, control.value + Math.trunc(delta)));
     if (memoryKeyTimer !== null) window.clearTimeout(memoryKeyTimer);
     if (source === 'keyboard') memoryKeyTimer = window.setTimeout(commitMemoryTarget, 100);
     else if (source !== 'pointer') commitMemoryTarget();

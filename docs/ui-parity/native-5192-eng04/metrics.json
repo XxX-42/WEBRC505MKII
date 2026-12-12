@@ -1,0 +1,2076 @@
+{
+  "source": {
+    "url": "https://static.roland.com/assets/media/pdf/RC-505mk2_eng04_W.pdf",
+    "sha256": "06551335e2db7d092a6ae78822020f477aa55addb36b2df6cb865654a603b9bc",
+    "resolution": [
+      128,
+      64
+    ],
+    "imageCount": 34,
+    "placementCount": 42
+  },
+  "native": "http://127.0.0.1:5192/?audio=native&ui=classic",
+  "beforeScript": "index-D3VSayhH.js",
+  "deployed": {
+    "assets/index-CJYN8yUm.js": "d9c4bb43ee592ef0829cb81abd40d3b2273192a86ede5c37e1e50a92685acff3",
+    "assets/index-lCgxTwmi.css": "41da7380c8e9314098506cf63c482a43397f1774f7ef7bc381b817d102ed268e",
+    "assets/Rc505CableDesk-CHpeFaH4.js": "afef2121e022f6c4ef2958e25b4dce4c97317784eb25c0c5056faf049082f69a",
+    "index.html": "1c5061d297f7ea601a161920639d6ed386ebb76a37daf3217a66d7b65abf9296"
+  },
+  "captureSha256": "12b3862d5fed79cf965d37d1591ab1edd1cce0b79ea30aedf25e7c8d0ae6f6d5",
+  "levels": [
+    128,
+    256,
+    512,
+    1024,
+    2048
+  ],
+  "zones": "[class, x0, y0, x1, y1] half-open. 1 values, 2 unconfirmed, 3 structure. Last region wins. No pixels excluded from full counts.",
+  "regionTotals": {
+    "outside": 0,
+    "values": 9309,
+    "unconfirmed": 3730,
+    "structure": 123
+  },
+  "screens": {
+    "216": {
+      "panel": [
+        171,
+        171,
+        171,
+        171,
+        171
+      ],
+      "page": 8,
+      "title": "MEMORY NUMBER",
+      "referenceSha256": "1dc9a42d44b4327a6564e358d650ecc75797d9c99530afc3a898398bd069ac81",
+      "before": {
+        "lost": 171,
+        "added": 0,
+        "different": 171
+      },
+      "live": {
+        "lost": 171,
+        "added": 0,
+        "different": 171
+      },
+      "canvas": [
+        171,
+        171,
+        171,
+        171,
+        171
+      ],
+      "zones": [
+        [
+          2,
+          59,
+          0,
+          94,
+          7
+        ]
+      ],
+      "differentByRegion": {
+        "outside": 0,
+        "values": 0,
+        "unconfirmed": 171,
+        "structure": 0
+      },
+      "state": "编号、名称、速度相同。锁及 P1/P2 无可核实的开启状态。",
+      "layout": "差异只在顶栏。",
+      "canvasToPhoto": [
+        0,
+        0,
+        0,
+        0,
+        0
+      ]
+    },
+    "298": {
+      "panel": [
+        136,
+        136,
+        136,
+        136,
+        136
+      ],
+      "page": 9,
+      "title": "MEMORY NUMBER · memory selection example",
+      "referenceSha256": "02ec34bbc665e1153882189a8a17077ceefbbb01fbba523444940a58f5bee35d",
+      "before": {
+        "lost": 136,
+        "added": 0,
+        "different": 136
+      },
+      "live": {
+        "lost": 136,
+        "added": 0,
+        "different": 136
+      },
+      "canvas": [
+        136,
+        136,
+        136,
+        136,
+        136
+      ],
+      "zones": [
+        [
+          2,
+          59,
+          0,
+          94,
+          7
+        ]
+      ],
+      "differentByRegion": {
+        "outside": 0,
+        "values": 0,
+        "unconfirmed": 136,
+        "structure": 0
+      },
+      "state": "第二个 Memory 示例仅差 P1/P2。",
+      "layout": "编号和名称无位移。",
+      "canvasToPhoto": [
+        0,
+        0,
+        0,
+        0,
+        0
+      ]
+    },
+    "220": {
+      "panel": [
+        1475,
+        1475,
+        1475,
+        1475,
+        1475
+      ],
+      "page": 8,
+      "title": "TRACK STATUS",
+      "referenceSha256": "ee703bf54410ccee73dad07fe636ab8431c1c9491d0ae5c88d540b1f67dcec0d",
+      "before": {
+        "lost": 1457,
+        "added": 18,
+        "different": 1475
+      },
+      "live": {
+        "lost": 1457,
+        "added": 18,
+        "different": 1475
+      },
+      "canvas": [
+        1475,
+        1475,
+        1475,
+        1475,
+        1475
+      ],
+      "zones": [
+        [
+          2,
+          59,
+          0,
+          94,
+          7
+        ],
+        [
+          1,
+          0,
+          24,
+          128,
+          49
+        ]
+      ],
+      "differentByRegion": {
+        "outside": 0,
+        "values": 1304,
+        "unconfirmed": 171,
+        "structure": 0
+      },
+      "state": "五条空轨，原图前四轨有不同状态。顶栏同 216。",
+      "layout": "保留空轨图标，未模拟播放。",
+      "canvasToPhoto": [
+        0,
+        0,
+        0,
+        0,
+        0
+      ]
+    },
+    "272": {
+      "panel": [
+        914,
+        914,
+        914,
+        914,
+        914
+      ],
+      "page": 8,
+      "title": "LOOP TRACKS",
+      "referenceSha256": "51a6167e079f7871d8c0d5945414367f1b07309d653ed27420316d5a92bea851",
+      "before": {
+        "lost": 849,
+        "added": 65,
+        "different": 914
+      },
+      "live": {
+        "lost": 849,
+        "added": 65,
+        "different": 914
+      },
+      "canvas": [
+        914,
+        914,
+        914,
+        914,
+        914
+      ],
+      "zones": [
+        [
+          2,
+          59,
+          0,
+          94,
+          7
+        ],
+        [
+          1,
+          0,
+          24,
+          128,
+          49
+        ]
+      ],
+      "differentByRegion": {
+        "outside": 0,
+        "values": 743,
+        "unconfirmed": 171,
+        "structure": 0
+      },
+      "state": "空轨无循环进度，原图前四轨有乐句。顶栏同 216。",
+      "layout": "缺少同进度实测。",
+      "canvasToPhoto": [
+        0,
+        0,
+        0,
+        0,
+        0
+      ]
+    },
+    "276": {
+      "panel": [
+        936,
+        936,
+        936,
+        936,
+        936
+      ],
+      "page": 8,
+      "title": "LOOP STATUS",
+      "referenceSha256": "efff9e880c6ac2ff92852c144e69e0fe1571f7fe995c3a2560c1c3b70062fb24",
+      "before": {
+        "lost": 531,
+        "added": 405,
+        "different": 936
+      },
+      "live": {
+        "lost": 531,
+        "added": 405,
+        "different": 936
+      },
+      "canvas": [
+        936,
+        936,
+        936,
+        936,
+        936
+      ],
+      "zones": [
+        [
+          2,
+          59,
+          0,
+          94,
+          7
+        ],
+        [
+          1,
+          0,
+          24,
+          128,
+          49
+        ]
+      ],
+      "differentByRegion": {
+        "outside": 0,
+        "values": 765,
+        "unconfirmed": 171,
+        "structure": 0
+      },
+      "state": "TRK1 EMPTY 与示例 TRK5 PLAY。顶栏同 216。",
+      "layout": "状态字宽不同。",
+      "canvasToPhoto": [
+        0,
+        0,
+        0,
+        0,
+        0
+      ]
+    },
+    "280": {
+      "panel": [
+        1386,
+        1386,
+        1386,
+        1386,
+        1386
+      ],
+      "page": 8,
+      "title": "LOOP LEVEL",
+      "referenceSha256": "7fdcacf5fe1489c38adfa4795f8e235a8d6a1bea8b13d9fd11bd4b724a3f5ad9",
+      "before": {
+        "lost": 1386,
+        "added": 0,
+        "different": 1386
+      },
+      "live": {
+        "lost": 1386,
+        "added": 0,
+        "different": 1386
+      },
+      "canvas": [
+        1386,
+        1386,
+        1386,
+        1386,
+        1386
+      ],
+      "zones": [
+        [
+          2,
+          59,
+          0,
+          94,
+          7
+        ],
+        [
+          1,
+          0,
+          24,
+          128,
+          49
+        ]
+      ],
+      "differentByRegion": {
+        "outside": 0,
+        "values": 1215,
+        "unconfirmed": 171,
+        "structure": 0
+      },
+      "state": "当前无轨道信号，示例五轨有电平。顶栏同 216。",
+      "layout": "有信号时的动态高度未同态验证。",
+      "canvasToPhoto": [
+        0,
+        0,
+        0,
+        0,
+        0
+      ]
+    },
+    "284": {
+      "panel": [
+        1278,
+        1278,
+        1278,
+        1278,
+        1278
+      ],
+      "page": 8,
+      "title": "INPUT FX",
+      "referenceSha256": "4a97984e9ca03a0b0a071f4e8bfe3a9c0565a5bd9e19aabca2cdc5e9cc0fa295",
+      "before": {
+        "lost": 990,
+        "added": 288,
+        "different": 1278
+      },
+      "live": {
+        "lost": 990,
+        "added": 288,
+        "different": 1278
+      },
+      "canvas": [
+        1278,
+        1278,
+        1278,
+        1278,
+        1278
+      ],
+      "zones": [
+        [
+          2,
+          59,
+          0,
+          94,
+          7
+        ],
+        [
+          1,
+          0,
+          31,
+          128,
+          48
+        ],
+        [
+          2,
+          33,
+          25,
+          44,
+          31
+        ]
+      ],
+      "differentByRegion": {
+        "outside": 0,
+        "values": 1092,
+        "unconfirmed": 186,
+        "structure": 0
+      },
+      "state": "当前 DST、RADIO、SUS、REV RVB，槽位反显取决于开关。顶栏同 216。",
+      "layout": "四槽未共同确认 Bank，不补写 A。",
+      "canvasToPhoto": [
+        0,
+        0,
+        0,
+        0,
+        0
+      ]
+    },
+    "224": {
+      "panel": [
+        1241,
+        1241,
+        1241,
+        1241,
+        1241
+      ],
+      "page": 8,
+      "title": "TRACK FX",
+      "referenceSha256": "430871f031d93fdce4ee1d23076a4d6fd3d013e4d2292e97d6eb9731427d4360",
+      "before": {
+        "lost": 1136,
+        "added": 105,
+        "different": 1241
+      },
+      "live": {
+        "lost": 1136,
+        "added": 105,
+        "different": 1241
+      },
+      "canvas": [
+        1241,
+        1241,
+        1241,
+        1241,
+        1241
+      ],
+      "zones": [
+        [
+          2,
+          59,
+          0,
+          94,
+          7
+        ],
+        [
+          1,
+          0,
+          31,
+          128,
+          48
+        ]
+      ],
+      "differentByRegion": {
+        "outside": 0,
+        "values": 1070,
+        "unconfirmed": 171,
+        "structure": 0
+      },
+      "state": "当前四槽 LPF，示例为其他效果及开关组合。顶栏同 216。",
+      "layout": "槽标题和 Bank A 位置一致。",
+      "canvasToPhoto": [
+        0,
+        0,
+        0,
+        0,
+        0
+      ]
+    },
+    "240": {
+      "panel": [
+        833,
+        833,
+        833,
+        833,
+        833
+      ],
+      "page": 8,
+      "title": "MIXER · inputs",
+      "referenceSha256": "48b16d8e11cdb857db967208813a6925ad28e8762354cee029a5f3642cca0cca",
+      "before": {
+        "lost": 805,
+        "added": 28,
+        "different": 833
+      },
+      "live": {
+        "lost": 805,
+        "added": 28,
+        "different": 833
+      },
+      "canvas": [
+        833,
+        833,
+        833,
+        833,
+        833
+      ],
+      "zones": [
+        [
+          2,
+          16,
+          10,
+          27,
+          51
+        ],
+        [
+          2,
+          48,
+          10,
+          59,
+          51
+        ],
+        [
+          2,
+          32,
+          42,
+          64,
+          51
+        ],
+        [
+          2,
+          63,
+          41,
+          64,
+          42
+        ],
+        [
+          2,
+          80,
+          10,
+          91,
+          51
+        ],
+        [
+          2,
+          112,
+          10,
+          123,
+          51
+        ],
+        [
+          2,
+          96,
+          42,
+          128,
+          51
+        ],
+        [
+          2,
+          127,
+          41,
+          128,
+          42
+        ]
+      ],
+      "differentByRegion": {
+        "outside": 0,
+        "values": 0,
+        "unconfirmed": 833,
+        "structure": 0
+      },
+      "state": "当前没有四路独立输入的电平与静音回读。示例 MIC2、INST2 静音。",
+      "layout": "四个端子、标尺、推子一直显示。未绑定的增益为图示标称值，非测量。",
+      "canvasToPhoto": [
+        0,
+        0,
+        0,
+        0,
+        0
+      ]
+    },
+    "252": {
+      "panel": [
+        643,
+        643,
+        643,
+        643,
+        643
+      ],
+      "page": 8,
+      "title": "MIXER · tracks 1–4",
+      "referenceSha256": "8860219042f5b2a7fa038316c7ded1235f57e24f7e1d1358f924feb4fcdfe814",
+      "before": {
+        "lost": 514,
+        "added": 129,
+        "different": 643
+      },
+      "live": {
+        "lost": 514,
+        "added": 129,
+        "different": 643
+      },
+      "canvas": [
+        643,
+        643,
+        643,
+        643,
+        643
+      ],
+      "zones": [
+        [
+          1,
+          0,
+          10,
+          27,
+          51
+        ],
+        [
+          1,
+          32,
+          10,
+          59,
+          51
+        ],
+        [
+          1,
+          64,
+          10,
+          91,
+          51
+        ],
+        [
+          1,
+          96,
+          10,
+          123,
+          51
+        ]
+      ],
+      "differentByRegion": {
+        "outside": 0,
+        "values": 643,
+        "unconfirmed": 0,
+        "structure": 0
+      },
+      "state": "增益 191、200、200、100，空轨。示例均为 100 且有电平。",
+      "layout": "数值、推子与表头信号分开。修复缺测误报零值。",
+      "canvasToPhoto": [
+        0,
+        0,
+        0,
+        0,
+        0
+      ]
+    },
+    "244": {
+      "panel": [
+        704,
+        704,
+        704,
+        704,
+        704
+      ],
+      "page": 8,
+      "title": "MIXER · outputs",
+      "referenceSha256": "40c91215d841e201518f909b0d734efc1d2ac22f528af5d7148950f9c6b79b80",
+      "before": {
+        "lost": 704,
+        "added": 0,
+        "different": 704
+      },
+      "live": {
+        "lost": 704,
+        "added": 0,
+        "different": 704
+      },
+      "canvas": [
+        704,
+        704,
+        704,
+        704,
+        704
+      ],
+      "zones": [
+        [
+          1,
+          16,
+          10,
+          27,
+          51
+        ],
+        [
+          2,
+          48,
+          10,
+          59,
+          51
+        ],
+        [
+          2,
+          80,
+          10,
+          91,
+          51
+        ],
+        [
+          1,
+          112,
+          10,
+          123,
+          51
+        ]
+      ],
+      "differentByRegion": {
+        "outside": 0,
+        "values": 332,
+        "unconfirmed": 372,
+        "structure": 0
+      },
+      "state": "MAIN、LOOP 未显示示例信号。SUB1、SUB2 无独立回读。",
+      "layout": "无回读时保留标称推子。",
+      "canvasToPhoto": [
+        0,
+        0,
+        0,
+        0,
+        0
+      ]
+    },
+    "248": {
+      "panel": [
+        511,
+        521,
+        521,
+        511,
+        511
+      ],
+      "page": 8,
+      "title": "MIXER · master",
+      "referenceSha256": "ec7fd3b0834a51370aaf6cc2559860b08ad525e6820a62a467caed3e92166d43",
+      "before": {
+        "lost": 483,
+        "added": 38,
+        "different": 521
+      },
+      "live": {
+        "lost": 473,
+        "added": 38,
+        "different": 511
+      },
+      "canvas": [
+        511,
+        511,
+        521,
+        511,
+        511
+      ],
+      "zones": [
+        [
+          1,
+          0,
+          10,
+          27,
+          51
+        ],
+        [
+          2,
+          48,
+          10,
+          59,
+          51
+        ],
+        [
+          1,
+          80,
+          10,
+          91,
+          51
+        ]
+      ],
+      "differentByRegion": {
+        "outside": 0,
+        "values": 325,
+        "unconfirmed": 186,
+        "structure": 0
+      },
+      "state": "RHYTHM 为 50，样图为 100。MASTER 采样时有变化，PHONES 未独立回读。",
+      "layout": "实时表头随时间变化。",
+      "canvasToPhoto": [
+        0,
+        10,
+        0,
+        0,
+        0
+      ]
+    },
+    "355": {
+      "panel": [
+        136,
+        136,
+        136,
+        136,
+        136
+      ],
+      "page": 11,
+      "title": "TEMPO prompt",
+      "referenceSha256": "d498625fca6b5b2ab87b995338244d7d570b62aa1008f8c233ea4ab23198b21d",
+      "before": {
+        "lost": 136,
+        "added": 0,
+        "different": 136
+      },
+      "live": {
+        "lost": 136,
+        "added": 0,
+        "different": 136
+      },
+      "canvas": [
+        136,
+        136,
+        136,
+        136,
+        136
+      ],
+      "zones": [
+        [
+          2,
+          59,
+          0,
+          94,
+          7
+        ]
+      ],
+      "differentByRegion": {
+        "outside": 0,
+        "values": 0,
+        "unconfirmed": 136,
+        "structure": 0
+      },
+      "state": "速度同为 120.0，P1/P2 未确认。",
+      "layout": "弹窗、下划线、底部相同。",
+      "canvasToPhoto": [
+        0,
+        0,
+        0,
+        0,
+        0
+      ]
+    },
+    "424": {
+      "panel": [
+        162,
+        162,
+        162,
+        162,
+        162
+      ],
+      "page": 15,
+      "title": "RHYTHM · pattern",
+      "referenceSha256": "5e48d224dd2c05cb31be5320b49cd72d1a925c805b3e9573bd4441bca09a4d1b",
+      "before": {
+        "lost": 47,
+        "added": 115,
+        "different": 162
+      },
+      "live": {
+        "lost": 47,
+        "added": 115,
+        "different": 162
+      },
+      "canvas": [
+        162,
+        162,
+        162,
+        162,
+        162
+      ],
+      "zones": [
+        [
+          1,
+          0,
+          10,
+          32,
+          42
+        ],
+        [
+          1,
+          32,
+          10,
+          64,
+          42
+        ]
+      ],
+      "differentByRegion": {
+        "outside": 0,
+        "values": 162,
+        "unconfirmed": 0,
+        "structure": 0
+      },
+      "state": "ACOUSTIC 和 SIDE STICK，示例为 GUIDE 和 4/4。",
+      "layout": "音型名称和选项位置随选择改变。",
+      "canvasToPhoto": [
+        0,
+        0,
+        0,
+        0,
+        0
+      ]
+    },
+    "428": {
+      "panel": [
+        236,
+        236,
+        236,
+        236,
+        236
+      ],
+      "page": 15,
+      "title": "RHYTHM · beat / triggers",
+      "referenceSha256": "52fc97c9ddd51778282dafaeb520bf2036a3ffd563be7db4846eee16bbb0afda",
+      "before": {
+        "lost": 682,
+        "added": 13,
+        "different": 695
+      },
+      "live": {
+        "lost": 195,
+        "added": 41,
+        "different": 236
+      },
+      "canvas": [
+        236,
+        236,
+        236,
+        236,
+        236
+      ],
+      "zones": [
+        [
+          2,
+          32,
+          10,
+          64,
+          42
+        ],
+        [
+          2,
+          64,
+          10,
+          96,
+          42
+        ],
+        [
+          2,
+          96,
+          10,
+          128,
+          42
+        ]
+      ],
+      "differentByRegion": {
+        "outside": 0,
+        "values": 0,
+        "unconfirmed": 236,
+        "structure": 0
+      },
+      "state": "Native 拍号 4/4。其余三个参数无可靠回读。",
+      "layout": "恢复拍号、旋钮和开关轮廓。",
+      "canvasToPhoto": [
+        0,
+        0,
+        0,
+        0,
+        0
+      ]
+    },
+    "367": {
+      "panel": [
+        0,
+        0,
+        0,
+        0,
+        0
+      ],
+      "page": 12,
+      "title": "WRITE · choose WRITE or CLEAR",
+      "referenceSha256": "2436fe6f5a765980c4f38ee004694fe0c99494545496ac7de8b0a318198649d7",
+      "before": {
+        "lost": 0,
+        "added": 0,
+        "different": 0
+      },
+      "live": {
+        "lost": 0,
+        "added": 0,
+        "different": 0
+      },
+      "canvas": [
+        0,
+        0,
+        0,
+        0,
+        0
+      ],
+      "zones": [],
+      "differentByRegion": {
+        "outside": 0,
+        "values": 0,
+        "unconfirmed": 0,
+        "structure": 0
+      },
+      "state": "相同",
+      "layout": "整屏相同",
+      "canvasToPhoto": [
+        0,
+        0,
+        0,
+        0,
+        0
+      ]
+    },
+    "371": {
+      "panel": [
+        0,
+        0,
+        0,
+        0,
+        0
+      ],
+      "page": 12,
+      "title": "WRITE · destination",
+      "referenceSha256": "8181cee8a3a2778f7053d8e1a004eae9b097bf90088e7cc287186350c69c20c1",
+      "before": {
+        "lost": 0,
+        "added": 0,
+        "different": 0
+      },
+      "live": {
+        "lost": 0,
+        "added": 0,
+        "different": 0
+      },
+      "canvas": [
+        0,
+        0,
+        0,
+        0,
+        0
+      ],
+      "zones": [],
+      "differentByRegion": {
+        "outside": 0,
+        "values": 0,
+        "unconfirmed": 0,
+        "structure": 0
+      },
+      "state": "相同",
+      "layout": "整屏相同",
+      "canvasToPhoto": [
+        0,
+        0,
+        0,
+        0,
+        0
+      ]
+    },
+    "375": {
+      "panel": [
+        0,
+        0,
+        0,
+        0,
+        0
+      ],
+      "page": 12,
+      "title": "CLEAR · destination",
+      "referenceSha256": "910495bbdac1b0004825f30f0d1bb1302d13a662192bc306cb4bf79b2328f13f",
+      "before": {
+        "lost": 0,
+        "added": 0,
+        "different": 0
+      },
+      "live": {
+        "lost": 0,
+        "added": 0,
+        "different": 0
+      },
+      "canvas": [
+        0,
+        0,
+        0,
+        0,
+        0
+      ],
+      "zones": [],
+      "differentByRegion": {
+        "outside": 0,
+        "values": 0,
+        "unconfirmed": 0,
+        "structure": 0
+      },
+      "state": "相同",
+      "layout": "整屏相同",
+      "canvasToPhoto": [
+        0,
+        0,
+        0,
+        0,
+        0
+      ]
+    },
+    "384": {
+      "panel": [
+        0,
+        0,
+        0,
+        0,
+        0
+      ],
+      "page": 13,
+      "title": "LOOP · first categories",
+      "referenceSha256": "38425fb307e0c13b585e7c736399d287ae7c50bf305c43c1322b70ace5c6386d",
+      "before": {
+        "lost": 0,
+        "added": 0,
+        "different": 0
+      },
+      "live": {
+        "lost": 0,
+        "added": 0,
+        "different": 0
+      },
+      "canvas": [
+        0,
+        0,
+        0,
+        0,
+        0
+      ],
+      "zones": [],
+      "differentByRegion": {
+        "outside": 0,
+        "values": 0,
+        "unconfirmed": 0,
+        "structure": 0
+      },
+      "state": "相同",
+      "layout": "整屏相同",
+      "canvasToPhoto": [
+        0,
+        0,
+        0,
+        0,
+        0
+      ]
+    },
+    "388": {
+      "panel": [
+        0,
+        0,
+        0,
+        0,
+        0
+      ],
+      "page": 13,
+      "title": "LOOP · second categories",
+      "referenceSha256": "fca71b180e384113a6955f28a893cb2f076051a28f6c44af9aa56e9ef52fdf1a",
+      "before": {
+        "lost": 0,
+        "added": 0,
+        "different": 0
+      },
+      "live": {
+        "lost": 0,
+        "added": 0,
+        "different": 0
+      },
+      "canvas": [
+        0,
+        0,
+        0,
+        0,
+        0
+      ],
+      "zones": [],
+      "differentByRegion": {
+        "outside": 0,
+        "values": 0,
+        "unconfirmed": 0,
+        "structure": 0
+      },
+      "state": "相同",
+      "layout": "整屏相同",
+      "canvasToPhoto": [
+        0,
+        0,
+        0,
+        0,
+        0
+      ]
+    },
+    "392": {
+      "panel": [
+        150,
+        150,
+        150,
+        150,
+        150
+      ],
+      "page": 13,
+      "title": "REC · action / quantize / auto rec",
+      "referenceSha256": "d7808030d0417d718ce7d036bb3b48ed1dd943c359fce8cd1670d83a23ffce2a",
+      "before": {
+        "lost": 56,
+        "added": 127,
+        "different": 183
+      },
+      "live": {
+        "lost": 47,
+        "added": 103,
+        "different": 150
+      },
+      "canvas": [
+        150,
+        150,
+        150,
+        150,
+        150
+      ],
+      "zones": [
+        [
+          1,
+          32,
+          10,
+          64,
+          42
+        ],
+        [
+          1,
+          64,
+          10,
+          96,
+          42
+        ]
+      ],
+      "differentByRegion": {
+        "outside": 0,
+        "values": 150,
+        "unconfirmed": 0,
+        "structure": 0
+      },
+      "state": "量化 MEASURE、自动录音 OFF，示例为 OFF、ON。",
+      "layout": "SENS 取消百分号，补齐指针及开关。",
+      "canvasToPhoto": [
+        0,
+        0,
+        0,
+        0,
+        0
+      ]
+    },
+    "396": {
+      "panel": [
+        219,
+        219,
+        219,
+        219,
+        219
+      ],
+      "page": 13,
+      "title": "REC · bounce",
+      "referenceSha256": "3de7ae27be896ac8b12ec8e730edc767af31e63e87304de85a6de05122b3452b",
+      "before": {
+        "lost": 150,
+        "added": 69,
+        "different": 219
+      },
+      "live": {
+        "lost": 150,
+        "added": 69,
+        "different": 219
+      },
+      "canvas": [
+        219,
+        219,
+        219,
+        219,
+        219
+      ],
+      "zones": [
+        [
+          1,
+          79,
+          24,
+          119,
+          50
+        ],
+        [
+          3,
+          119,
+          24,
+          128,
+          50
+        ],
+        [
+          3,
+          124,
+          1,
+          127,
+          6
+        ]
+      ],
+      "differentByRegion": {
+        "outside": 0,
+        "values": 132,
+        "unconfirmed": 0,
+        "structure": 87
+      },
+      "state": "五个目标关闭，示例启用且光标在 2。",
+      "layout": "原图含第六个目标。本机五轨，后续编辑页可达，保留右箭头。",
+      "canvasToPhoto": [
+        0,
+        0,
+        0,
+        0,
+        0
+      ]
+    },
+    "410": {
+      "panel": [
+        91,
+        90,
+        90,
+        89,
+        89
+      ],
+      "page": 14,
+      "title": "TRACK · reverse / 1shot / pan / level",
+      "referenceSha256": "d1ba61ae12c838a8e58a2929fedc3c17d060a180da92f139ad3a4407d2f6c6a6",
+      "before": {
+        "lost": 44,
+        "added": 47,
+        "different": 91
+      },
+      "live": {
+        "lost": 44,
+        "added": 47,
+        "different": 91
+      },
+      "canvas": [
+        91,
+        90,
+        90,
+        89,
+        89
+      ],
+      "zones": [
+        [
+          1,
+          32,
+          10,
+          64,
+          42
+        ],
+        [
+          1,
+          96,
+          10,
+          128,
+          42
+        ]
+      ],
+      "differentByRegion": {
+        "outside": 0,
+        "values": 91,
+        "unconfirmed": 0,
+        "structure": 0
+      },
+      "state": "1SHOT 关闭、LEVEL 191，示例开启、100。",
+      "layout": "指针随实际增益。",
+      "canvasToPhoto": [
+        0,
+        0,
+        0,
+        0,
+        0
+      ]
+    },
+    "414": {
+      "panel": [
+        307,
+        307,
+        307,
+        307,
+        307
+      ],
+      "page": 14,
+      "title": "TRACK · start/stop/dub/FX",
+      "referenceSha256": "0af14d0fe78f66b7154a4e7245e079cf8019f50db7f60b6953e0a02cd7e613ef",
+      "before": {
+        "lost": 417,
+        "added": 72,
+        "different": 489
+      },
+      "live": {
+        "lost": 213,
+        "added": 94,
+        "different": 307
+      },
+      "canvas": [
+        307,
+        307,
+        307,
+        307,
+        307
+      ],
+      "zones": [
+        [
+          2,
+          0,
+          10,
+          32,
+          42
+        ],
+        [
+          2,
+          32,
+          10,
+          64,
+          42
+        ],
+        [
+          1,
+          64,
+          10,
+          96,
+          42
+        ]
+      ],
+      "differentByRegion": {
+        "outside": 0,
+        "values": 141,
+        "unconfirmed": 166,
+        "structure": 0
+      },
+      "state": "START、STOP MODE 无回读。DUB 为 OVERDUB，原图为 REPLACE1。",
+      "layout": "保留开关、旋钮轮廓，FX 列相同。",
+      "canvasToPhoto": [
+        0,
+        0,
+        0,
+        0,
+        0
+      ]
+    },
+    "544": {
+      "panel": [
+        426,
+        421,
+        422,
+        421,
+        422
+      ],
+      "page": 11,
+      "title": "INPUT FX editor · LPF example",
+      "referenceSha256": "285e23b1fdf0039db63cd7246cc8f4bedac82ae72dbdf403c9f035a3ee61a22f",
+      "before": {
+        "lost": 300,
+        "added": 192,
+        "different": 492
+      },
+      "live": {
+        "lost": 242,
+        "added": 184,
+        "different": 426
+      },
+      "canvas": [
+        426,
+        421,
+        422,
+        421,
+        422
+      ],
+      "zones": [
+        [
+          1,
+          0,
+          10,
+          128,
+          64
+        ],
+        [
+          3,
+          119,
+          1,
+          122,
+          6
+        ],
+        [
+          2,
+          24,
+          1,
+          80,
+          6
+        ]
+      ],
+      "differentByRegion": {
+        "outside": 0,
+        "values": 409,
+        "unconfirmed": 8,
+        "structure": 9
+      },
+      "state": "当前 DIST、FUZZ、−42、66，原图为 LPF。槽 A 确定，Bank 未确认。",
+      "layout": "恢复 Bank 和槽号标题结构。左侧公共页可达，保留左箭头。",
+      "canvasToPhoto": [
+        0,
+        0,
+        0,
+        0,
+        0
+      ]
+    },
+    "546": {
+      "panel": [
+        607,
+        609,
+        611,
+        611,
+        612
+      ],
+      "page": 11,
+      "title": "TRACK FX editor · Beat Scatter example",
+      "referenceSha256": "2b1171bbddd10fc3cdc2cf415e1a4e2858cb0389463abfbe5f688f29855266ce",
+      "before": {
+        "lost": 200,
+        "added": 407,
+        "different": 607
+      },
+      "live": {
+        "lost": 200,
+        "added": 407,
+        "different": 607
+      },
+      "canvas": [
+        607,
+        609,
+        611,
+        611,
+        612
+      ],
+      "zones": [
+        [
+          1,
+          0,
+          10,
+          128,
+          64
+        ],
+        [
+          3,
+          119,
+          1,
+          122,
+          6
+        ]
+      ],
+      "differentByRegion": {
+        "outside": 0,
+        "values": 598,
+        "unconfirmed": 0,
+        "structure": 9
+      },
+      "state": "当前 LPF，示例 BEAT SCATTER，参数及列数跟随效果。",
+      "layout": "左侧公共页可达，保留左箭头。",
+      "canvasToPhoto": [
+        0,
+        0,
+        0,
+        0,
+        0
+      ]
+    },
+    "533": {
+      "panel": [
+        0,
+        0,
+        0,
+        0,
+        0
+      ],
+      "page": 7,
+      "title": "MENU · INPUT / OUTPUT / MIXER",
+      "referenceSha256": "2f5485f609f98c84475d5f92c804bedb73b09cb6408507e251906c3b60b7feb6",
+      "before": {
+        "lost": 0,
+        "added": 0,
+        "different": 0
+      },
+      "live": {
+        "lost": 0,
+        "added": 0,
+        "different": 0
+      },
+      "canvas": [
+        0,
+        0,
+        0,
+        0,
+        0
+      ],
+      "zones": [],
+      "differentByRegion": {
+        "outside": 0,
+        "values": 0,
+        "unconfirmed": 0,
+        "structure": 0
+      },
+      "state": "相同",
+      "layout": "整屏相同",
+      "canvasToPhoto": [
+        0,
+        0,
+        0,
+        0,
+        0
+      ]
+    },
+    "446": {
+      "panel": [
+        0,
+        0,
+        0,
+        0,
+        0
+      ],
+      "page": 17,
+      "title": "MENU · SETUP / FACTORY RESET",
+      "referenceSha256": "3fad34ba3a76bbff0196ce815fbf06455b911c8d6ddb085194ef729f98ce4fce",
+      "before": {
+        "lost": 0,
+        "added": 0,
+        "different": 0
+      },
+      "live": {
+        "lost": 0,
+        "added": 0,
+        "different": 0
+      },
+      "canvas": [
+        0,
+        0,
+        0,
+        0,
+        0
+      ],
+      "zones": [],
+      "differentByRegion": {
+        "outside": 0,
+        "values": 0,
+        "unconfirmed": 0,
+        "structure": 0
+      },
+      "state": "相同",
+      "layout": "整屏相同",
+      "canvasToPhoto": [
+        0,
+        0,
+        0,
+        0,
+        0
+      ]
+    },
+    "165": {
+      "panel": [
+        0,
+        0,
+        0,
+        0,
+        0
+      ],
+      "page": 7,
+      "title": "INPUT · SETUP / EQ / DYNAMICS",
+      "referenceSha256": "194b23e10dee3c83f5a852221698ef7584c0640c195a41b4394aa1dc9cf9c48a",
+      "before": {
+        "lost": 0,
+        "added": 0,
+        "different": 0
+      },
+      "live": {
+        "lost": 0,
+        "added": 0,
+        "different": 0
+      },
+      "canvas": [
+        0,
+        0,
+        0,
+        0,
+        0
+      ],
+      "zones": [],
+      "differentByRegion": {
+        "outside": 0,
+        "values": 0,
+        "unconfirmed": 0,
+        "structure": 0
+      },
+      "state": "相同",
+      "layout": "整屏相同",
+      "canvasToPhoto": [
+        0,
+        0,
+        0,
+        0,
+        0
+      ]
+    },
+    "169": {
+      "panel": [
+        197,
+        197,
+        197,
+        197,
+        197
+      ],
+      "page": 7,
+      "title": "INPUT: SETUP · phantom power / gain",
+      "referenceSha256": "b8b52898bd43b790738c2592a6b813804cfb54c1f1d4c83b6b6c42e9d2e41e2f",
+      "before": {
+        "lost": 399,
+        "added": 16,
+        "different": 415
+      },
+      "live": {
+        "lost": 138,
+        "added": 59,
+        "different": 197
+      },
+      "canvas": [
+        197,
+        197,
+        197,
+        197,
+        197
+      ],
+      "zones": [
+        [
+          2,
+          0,
+          10,
+          32,
+          42
+        ],
+        [
+          2,
+          32,
+          10,
+          64,
+          42
+        ],
+        [
+          2,
+          64,
+          10,
+          96,
+          42
+        ],
+        [
+          2,
+          96,
+          10,
+          128,
+          42
+        ],
+        [
+          3,
+          124,
+          1,
+          127,
+          6
+        ]
+      ],
+      "differentByRegion": {
+        "outside": 0,
+        "values": 0,
+        "unconfirmed": 188,
+        "structure": 9
+      },
+      "state": "没有独立 +48V、INST 增益模式回读。",
+      "layout": "四个开关保留。未实现右邻页，不绘虚假箭头。",
+      "canvasToPhoto": [
+        0,
+        0,
+        0,
+        0,
+        0
+      ]
+    },
+    "450": {
+      "panel": [
+        166,
+        166,
+        166,
+        166,
+        166
+      ],
+      "page": 17,
+      "title": "SETUP · contrast / display / indicator / knob mode",
+      "referenceSha256": "4c979b86812a6d5c129cb2963eab1543466c820750a9b8f1111c8c4dd2a3ecd8",
+      "before": {
+        "lost": 677,
+        "added": 62,
+        "different": 739
+      },
+      "live": {
+        "lost": 99,
+        "added": 67,
+        "different": 166
+      },
+      "canvas": [
+        166,
+        166,
+        166,
+        166,
+        166
+      ],
+      "zones": [
+        [
+          2,
+          0,
+          10,
+          32,
+          42
+        ],
+        [
+          1,
+          64,
+          10,
+          96,
+          42
+        ]
+      ],
+      "differentByRegion": {
+        "outside": 0,
+        "values": 137,
+        "unconfirmed": 29,
+        "structure": 0
+      },
+      "state": "软件启动页 MEMORY NUMBER，FX KNOB 为 IMMEDIATE。实际 STATUS，示例 POS+STATUS。对比度未知。",
+      "layout": "补齐已知值和四列控件。",
+      "canvasToPhoto": [
+        0,
+        0,
+        0,
+        0,
+        0
+      ]
+    },
+    "454": {
+      "panel": [
+        38,
+        38,
+        38,
+        38,
+        38
+      ],
+      "page": 17,
+      "title": "SETUP · auto off / Memory extent",
+      "referenceSha256": "c3c54ca4ef03630fd45b29835ac28dac0f4fa956e86afa98e1a347e2b858b85a",
+      "before": {
+        "lost": 418,
+        "added": 6,
+        "different": 424
+      },
+      "live": {
+        "lost": 23,
+        "added": 15,
+        "different": 38
+      },
+      "canvas": [
+        38,
+        38,
+        38,
+        38,
+        38
+      ],
+      "zones": [
+        [
+          2,
+          0,
+          10,
+          32,
+          42
+        ]
+      ],
+      "differentByRegion": {
+        "outside": 0,
+        "values": 0,
+        "unconfirmed": 38,
+        "structure": 0
+      },
+      "state": "可选 Memory 01–99，AUTO OFF 未接入。",
+      "layout": "恢复范围及指针，自动关机显示未知。",
+      "canvasToPhoto": [
+        0,
+        0,
+        0,
+        0,
+        0
+      ]
+    },
+    "472": {
+      "panel": [
+        69,
+        69,
+        69,
+        69,
+        69
+      ],
+      "page": 19,
+      "title": "USB · storage / audio / routing",
+      "referenceSha256": "f2f09932480b648dcab62b49fb6dd62258fc2b944c66d289aa3007ed569d5b78",
+      "before": {
+        "lost": 437,
+        "added": 24,
+        "different": 461
+      },
+      "live": {
+        "lost": 27,
+        "added": 42,
+        "different": 69
+      },
+      "canvas": [
+        69,
+        69,
+        69,
+        69,
+        69
+      ],
+      "zones": [
+        [
+          2,
+          0,
+          10,
+          32,
+          42
+        ],
+        [
+          2,
+          32,
+          10,
+          64,
+          42
+        ],
+        [
+          2,
+          64,
+          10,
+          96,
+          42
+        ],
+        [
+          2,
+          96,
+          10,
+          128,
+          42
+        ],
+        [
+          3,
+          124,
+          1,
+          127,
+          6
+        ]
+      ],
+      "differentByRegion": {
+        "outside": 0,
+        "values": 0,
+        "unconfirmed": 60,
+        "structure": 9
+      },
+      "state": "USB 模式、路由和输入增益没有硬件回读。",
+      "layout": "按原图留空数值带，补齐控件。未实现右邻页。",
+      "canvasToPhoto": [
+        0,
+        0,
+        0,
+        0,
+        0
+      ]
+    },
+    "516": {
+      "panel": [
+        130,
+        130,
+        130,
+        130,
+        130
+      ],
+      "page": 24,
+      "title": "FACTORY RESET · scope",
+      "referenceSha256": "18be20c483347ead5ecf070ab7917db51fa77f27dfaf93bb206f1846961e9d59",
+      "before": {
+        "lost": 89,
+        "added": 41,
+        "different": 130
+      },
+      "live": {
+        "lost": 89,
+        "added": 41,
+        "different": 130
+      },
+      "canvas": [
+        130,
+        130,
+        130,
+        130,
+        130
+      ],
+      "zones": [
+        [
+          2,
+          68,
+          9,
+          128,
+          16
+        ]
+      ],
+      "differentByRegion": {
+        "outside": 0,
+        "values": 0,
+        "unconfirmed": 130,
+        "structure": 0
+      },
+      "state": "当前禁止设备恢复出厂设置。",
+      "layout": "保留 DISABLED，不显示可执行提示。",
+      "canvasToPhoto": [
+        0,
+        0,
+        0,
+        0,
+        0
+      ]
+    }
+  }
+}

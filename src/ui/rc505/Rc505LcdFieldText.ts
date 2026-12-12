@@ -58,3 +58,36 @@ export function rc505LcdFieldText(field: Rc505LcdTextField): { shortLabel: strin
     fullText: field.fullText ?? `${field.label}${value ? `: ${value}` : ''}${field.reason ? `\n${field.reason}` : ''}`,
   };
 }
+
+// Readability and edit permission are independent. A disabled field may
+// still have a real readback (for instance, quantize while LOOP SYNC is on).
+const fixedSwitches = new Set([
+  'phantom-1', 'phantom-2', 'gain-inst1', 'gain-inst2', 'fx-knob-mode', 'auto-off',
+  'usb-storage', 'usb-mode', 'rhythm-intro-rec', 'track-start-mode', 'auto-rec-sw',
+  'fx-switch-mode', 'rec-action', 'record-quantize',
+]);
+const fixedDials = new Set([
+  'usb-routing', 'usb-input', 'contrast', 'display-mode', 'memory-min', 'memory-max',
+  'rhythm-beat', 'rhythm-start-trigger', 'rhythm-stop-trigger', 'track-stop-mode', 'auto-rec-sens',
+]);
+
+export function rc505EditorDisplay(field: Rc505LcdTextField & { key: string }) {
+  const { shortLabel, shortValue } = rc505LcdFieldText(field);
+  const key = field.key;
+  const isSwitch = fixedSwitches.has(key) || field.kind === 'boolean';
+  const kind = isSwitch ? 'boolean' : fixedDials.has(key) ? 'number' : field.kind;
+  const known = shortValue !== '--' && shortValue !== '' && Number.isFinite(field.value);
+  const checked = key === 'rec-action' ? field.value === 0
+    : key === 'fx-switch-mode' || key === 'record-quantize' ? field.value === 1
+    : key === 'track-start-mode' ? shortValue === 'FADE' : field.value >= 50;
+  let dial: number | null = null;
+  if (!isSwitch && known && (!field.disabled || fixedDials.has(key) || key === 'track-level' || key === 'track-pan')) {
+    dial = normalizedRc505LcdDial({ ...field, disabled: false });
+  }
+  // Measured pointer positions on eng04 objects 428 and 392. Only use the
+  // observed beat position; the driver does not report an encoder angle.
+  if (key === 'rhythm-beat' && shortValue === '4/4') dial = 0.1;
+  if (key === 'auto-rec-sens' && shortValue === '50') dial = 0.5;
+  return { key, label: shortLabel, value: shortValue, kind, checked, dial,
+    unknown: !known && (fixedDials.has(key) || fixedSwitches.has(key)) };
+}

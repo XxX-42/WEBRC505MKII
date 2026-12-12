@@ -9,6 +9,11 @@ export type Rc505PlayScreenId =
   | 'input-fx'
   | 'track-fx';
 
+// Shared by startup, memory selection and the read-only SETUP display.
+export const RC505_STARTUP_PAGE = 0;
+export const RC505_MEMORY_MIN = 1;
+export const RC505_MEMORY_MAX = 99;
+
 export const RC505_PLAY_SCREENS: ReadonlyArray<{ id: Rc505PlayScreenId; label: string }> = [
   { id: 'memory-number', label: 'MEMORY NUMBER' },
   { id: 'track-status', label: 'TRACK STATUS' },

@@ -54,6 +54,13 @@ export class NativeRhythmEngine {
   get tempoAcknowledgement(): { host: string; revision: number; intent: string; bpm: number } | null {
     return this.lastTempoReceipt ? { ...this.lastTempoReceipt } : null;
   }
+  get meterLabel(): string | null {
+    const rhythm = this.host.status()?.nativeRhythm;
+    if (!rhythm?.available) return null;
+    const { meterNumerator: n, meterDenominator: d } = rhythm;
+    return Number.isInteger(n) && n > 0 && Number.isInteger(d) && d > 0 ? n + '/' + d : null;
+  }
+
   get settings(): NativeRhythmConfig | null {
     const rhythm = this.host.status()?.nativeRhythm;
     if (!rhythm || !isNativeRhythmConfig(rhythm)) return null;
