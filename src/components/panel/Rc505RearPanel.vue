@@ -1,5 +1,5 @@
 <template>
-  <div class="rear-panel" role="group" aria-label="RC-505mkII rear connectors">
+  <div ref="panel" class="rear-panel" role="group" aria-label="RC-505mkII rear connectors">
     <div class="rear-reference-plane" :class="{ wiring }">
       <img class="rear-backing" :src="assetPath + 'satin-backing.png'" alt="" draggable="false">
       <img class="rear-backing" :src="assetPath + 'faceplate.png'" alt="" draggable="false">
@@ -24,23 +24,120 @@
         <span v-else-if="wiring && (layer.kind === 'port' || layer.kind === 'screw')"
           class="rear-layer hd-part" :data-rear-layer="layer.id" :data-rear-kind="layer.kind"
           :style="{ left: layer.x + 'px', top: layer.y + 'px', width: layer.width + 'px', height: layer.height + 'px' }">
-          <img :src="hdAsset(layer.id, layer.kind)" alt="" draggable="false">
+          <img :src="hdAsset(layer.id, layer.kind)" alt="" draggable="false" @load="scheduleSampling">
         </span>
         <img v-else class="rear-layer" :data-rear-layer="layer.id" :data-rear-kind="layer.kind"
           :src="assetPath + layer.id + '.png'" alt="" draggable="false" :width="layer.width" :height="layer.height"
           :style="{ left: layer.x + 'px', top: layer.y + 'px' }">
       </template>
     </div>
+    <canvas v-if="wiring" ref="artwork" class="rear-artwork" aria-hidden="true" />
   </div>
 </template>
 
 <script setup lang="ts">
-import { ref } from 'vue';
+import { inject, onBeforeUnmount, onMounted, ref, watch } from 'vue';
+import { rc505LcdDisplaySettings } from '../../ui/rc505/Rc505LcdResolution';
+import { sampleRearPart } from './rc505RearSampling';
 import layers from './rc505RearLayers.json';
 
-defineProps<{ wiring?: boolean }>();
+const props = defineProps<{ wiring?: boolean }>();
 const assetPath = import.meta.env.BASE_URL + 'rc505-ports/satin-reference/';
-const powerOn = ref(true);
+const powerOn = defineModel<boolean>('powerOn', { default: true });
+const panel = ref<HTMLElement>();
+const artwork = ref<HTMLCanvasElement>();
+const display = inject(rc505LcdDisplaySettings, null);
+let frame = 0;
+let resolution: MediaQueryList | undefined;
+let deskResize: ResizeObserver | undefined;
+let scale = 0;
+const samples = new Map<string, HTMLCanvasElement>();
+
+function renderParts() {
+  frame = 0;
+  const root = panel.value;
+  const canvas = artwork.value;
+  const ctx = canvas?.getContext('2d');
+  if (!root || !canvas || !ctx) return;
+  const bounds = root.getBoundingClientRect();
+  const dpr = window.devicePixelRatio;
+  const ratio = bounds.width / root.offsetWidth * dpr;
+  if (!ratio) return;
+  if (Math.abs(scale - ratio) > 0.00001) samples.clear();
+  scale = ratio;
+  // Composite once at physical resolution. Individual transformed canvases
+  // are otherwise filtered again when the stage is zoomed or centered.
+  const left = Math.round(bounds.left * dpr);
+  const top = Math.round(bounds.top * dpr);
+  const w = Math.ceil(bounds.width * dpr);
+  const h = Math.ceil(bounds.height * dpr);
+  if (canvas.width !== w) canvas.width = w;
+  if (canvas.height !== h) canvas.height = h;
+  ctx.clearRect(0, 0, w, h);
+  const dx = (left - bounds.left * dpr) / ratio;
+  const dy = (top - bounds.top * dpr) / ratio;
+  canvas.style.transform = `translate(${dx}px, ${dy}px) scale(${1 / ratio})`;
+  ctx.imageSmoothingEnabled = false;
+  for (const part of root.querySelectorAll<HTMLElement>('.hd-part')) {
+    const img = part.querySelector('img');
+    if (!img?.naturalWidth || !img.complete) continue;
+    const id = part.dataset.rearLayer;
+    const box = img.getBoundingClientRect();
+    const fit = Math.min(box.width / img.naturalWidth, box.height / img.naturalHeight) * dpr;
+    const width = Math.max(1, Math.round(img.naturalWidth * fit));
+    const height = Math.max(1, Math.round(img.naturalHeight * fit));
+    const key = img.src + '@' + width + 'x' + height;
+    let sprite = samples.get(key);
+    if (!sprite) {
+      sprite = sampleRearPart(img, width, height);
+      if (!sprite) continue;
+      samples.set(key, sprite);
+    }
+    const x = (box.x + box.width / 2) * dpr - left;
+    const y = (box.y + box.height / 2) * dpr - top;
+    ctx.save();
+    if (id?.startsWith('mic-') || id === 'dc-in') {
+      const mount = part.getBoundingClientRect();
+      const unit = mount.width * dpr / part.offsetWidth;
+      ctx.beginPath();
+      ctx.arc((mount.x + mount.width / 2) * dpr - left,
+        id === 'dc-in' ? mount.y * dpr - top + 25 * unit : (mount.y + mount.height / 2) * dpr - top,
+        id === 'dc-in' ? 16 * unit : mount.width * dpr / 2, 0, 2 * Math.PI);
+      ctx.clip();
+    }
+    const imageTop = id === 'dc-in' ? (box.y + 2.4 * box.height / img.offsetHeight) * dpr - top : y - height / 2;
+    ctx.drawImage(sprite, Math.round(x - width / 2), Math.round(imageTop));
+    ctx.restore();
+    img.style.visibility = 'hidden';
+  }
+}
+
+function scheduleSampling() {
+  if (props.wiring && !frame) frame = requestAnimationFrame(renderParts);
+}
+function watchDensity() {
+  resolution = window.matchMedia(`(resolution: ${window.devicePixelRatio}dppx)`);
+  resolution.addEventListener('change', watchDensity, { once: true });
+  scheduleSampling();
+}
+if (display) watch(display.faceplateZoom, scheduleSampling, { flush: 'post' });
+onMounted(() => {
+  if (!props.wiring) return;
+  watchDensity();
+  // Folding the desk can shift the panel by a fractional pixel at fixed zoom.
+  const desk = panel.value?.closest('.cable-scene');
+  if (desk) {
+    deskResize = new ResizeObserver(scheduleSampling);
+    deskResize.observe(desk);
+  }
+  window.addEventListener('resize', scheduleSampling);
+});
+onBeforeUnmount(() => {
+  window.removeEventListener('resize', scheduleSampling);
+  deskResize?.disconnect();
+  resolution?.removeEventListener('change', watchDensity);
+  cancelAnimationFrame(frame);
+});
 
 function hdAsset(id: string, kind: string) {
   const root = import.meta.env.BASE_URL + 'rc505-ports/single-row/';
@@ -85,6 +182,13 @@ function hdAsset(id: string, kind: string) {
   width: 100%;
   height: 100%;
   object-fit: contain;
+}
+.rear-artwork {
+  position: absolute;
+  pointer-events: none;
+  inset: 0 auto auto 0;
+  transform-origin: top left;
+  image-rendering: pixelated;
 }
 /* Crop the XLR's baked-in screws. The existing eight screw positions stay fixed. */
 .hd-part[data-rear-layer^="mic-"] {

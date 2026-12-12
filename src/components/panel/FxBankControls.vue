@@ -41,10 +41,10 @@
             appearance="classic"
             :label="slot.id"
             :color="color"
-            :active="slotStates[slot.id]?.active ?? false"
-            :selected="slotStates[slot.id]?.selected ?? false"
-            :led-on="slotStates[slot.id]?.ledOn ?? false"
-            :led-color="slotStates[slot.id]?.ledColor ?? 'off'"
+            :active="!panelLocked && !!slotStates[slot.id]?.active"
+            :selected="!panelLocked && !!slotStates[slot.id]?.selected"
+            :led-on="!panelLocked && !!slotStates[slot.id]?.ledOn"
+            :led-color="panelLocked ? 'off' : slotStates[slot.id]?.ledColor ?? 'off'"
             :data-fx-selected="slotStates[slot.id]?.selected ? 'true' : 'false'"
             :data-fx-enabled="slotStates[slot.id]?.active ? 'true' : 'false'"
             :aria-pressed="controlLayer === 'BANK_SELECT' ? shownBank === slot.id : slotStates[slot.id]?.active ?? false"
@@ -73,7 +73,7 @@
           :data-testid="`${location}-fx-edit-button`"
           data-hardware-control="button"
           allow-secondary-pointer
-          :selected="controlLayer !== 'NORMAL'"
+          :selected="!panelLocked && controlLayer !== 'NORMAL'"
           :led-on="false"
           :data-fx-layer="controlLayer"
           @press="beginEdit"
@@ -110,6 +110,9 @@ import { selectRc505FxSwitchBank, useRc505FxSwitchSettings } from '../../composa
 import type { FxLocation, FxSlotId } from '../../composables/usePanelFocus';
 import HardwareButton from '../ui/HardwareButton.vue';
 import HardwareKnob from '../ui/HardwareKnob.vue';
+import { useWiringLocked } from './wiringBoot';
+
+const panelLocked = useWiringLocked();
 
 const props = defineProps<{ preview: boolean; location: FxLocation; title: string; color: 'red' | 'blue'; modelValue: number }>();
 const emit = defineEmits<{ 'update:modelValue': [value: number]; edit: [] }>();

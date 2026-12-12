@@ -63,6 +63,14 @@ function backPage(): void {
   }
 }
 
+function returnToPlay(): void {
+  const { view, returnStack } = classicDisplayState.value;
+  const play = view.kind === 'play' ? view : returnStack.find(item => item.kind === 'play');
+  const initial = createRc505DisplayState();
+  classicDisplayState.value = { ...initial, view: play ?? initial.view };
+  goHome();
+}
+
 function goHome(): void {
   clearPageActionStatus();
   devicePanelState.page = 'home';
@@ -137,6 +145,7 @@ export function useDevicePanel() {
     openPage,
     backPage,
     goHome,
+    returnToPlay,
     changePage,
     openSelectedTrack,
     setPageActionStatus,

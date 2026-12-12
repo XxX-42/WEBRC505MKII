@@ -19,13 +19,13 @@
         </button>
       </div>
       <span v-for="(cable,index) in cables" :key="cable.id" v-show="!collapsed && !cable.ends.some(tip => tip.portId)" class="stock-label"
-        :style="{left: (index % 4 * 375 + 205) + 'px', top: (Math.floor(index / 4) * cableRowHeight + 229) + 'px'}">
+        :style="{left: (index % 4 * 375 + 205) + 'px', top: labelTop(index) + 'px', lineHeight: labelHeight + 'px'}">
         {{ cableLabel(cable.type) }}
       </span>
     </section>
-    <slot />
-    <canvas ref="shadowCanvas" class="cable-shadows" :width="panelWidth" :height="deskHeight + 138" aria-hidden="true"></canvas>
-    <canvas ref="wireCanvas" class="cable-bodies" :width="panelWidth * density" :height="(deskHeight + 138) * density" aria-hidden="true"></canvas>
+    <slot :dc-connected="dcConnected" />
+    <canvas ref="shadowCanvas" class="cable-shadows" :width="panelWidth" :height="Math.ceil(deskHeight + 138)" aria-hidden="true"></canvas>
+    <canvas ref="wireCanvas" class="cable-bodies" :width="panelWidth * density" :height="Math.ceil((deskHeight + 138) * density)" aria-hidden="true"></canvas>
 
     <template v-for="(cable,index) in cables" :key="cable.id">
       <button v-for="end in endIndexes" :key="end" class="plug-tip"
@@ -94,9 +94,13 @@ const wireCanvas = ref<HTMLCanvasElement | null>(null);
 const shadowCanvas = ref<HTMLCanvasElement | null>(null);
 const density = Math.min(2, Math.ceil(window.devicePixelRatio));
 const cables = ref(typeIds.map((type,index) => createCable(type,index+1,index)));
+const dcConnected = computed(() => cables.value.some(cable => cable.type === 'dc' && cable.ends[0].portId === 'dc-in'));
 const selectedType = ref<CableTypeId>('ts');
 const collapsed = ref(false);
-const fullHeight = computed(() => 152 + Math.ceil(cables.value.length / 4) * cableRowHeight);
+const labelTop = (index: number) => Math.floor(index / 4) * cableRowHeight + 229;
+const labelHeight = 17;
+const deskBottomGap = 24.5;
+const fullHeight = computed(() => labelTop(cables.value.length - 1) + labelHeight + deskBottomGap);
 const deskHeight = computed(() => collapsed.value ? 52 : fullHeight.value);
 const lastMessage = ref('');
 const keyboardPort = ref<string | null>(null);

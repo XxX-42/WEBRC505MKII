@@ -28,8 +28,8 @@
     <div ref="viewportRef" class="classic-viewport" tabindex="0" :aria-label="t('Scrollable RC-505mkII faceplate')">
       <div class="classic-fit" :style="fitStyle">
         <div ref="stageRef" class="classic-stage" :style="stageStyle">
-          <Rc505CableDesk v-if="wiringPreview">
-            <Rc505Face wiring />
+          <Rc505CableDesk v-if="wiringPreview" v-slot="{ dcConnected }">
+            <Rc505Face wiring :dc-connected="dcConnected" />
           </Rc505CableDesk>
           <Rc505Face v-else />
         </div>

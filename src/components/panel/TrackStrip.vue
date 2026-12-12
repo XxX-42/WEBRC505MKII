@@ -1,7 +1,7 @@
 <template>
   <section
     class="track-strip"
-    :class="{ selected: isCurrentTrack, disabled: !trackTransportReady }"
+    :class="{ selected: panelReady && isCurrentTrack, disabled: !trackTransportReady, 'lights-off': !panelReady }"
     :data-track-id="trackId"
   >
     <header class="track-strip-header">
@@ -26,8 +26,8 @@
         <HardwareButton
           shape="rect"
           size="sm"
-          :led-color="resolvedControls.fx.ledColor"
-          :led-on="resolvedControls.fx.ledOn"
+          :led-color="panelReady ? resolvedControls.fx.ledColor : 'off'"
+          :led-on="panelReady && resolvedControls.fx.ledOn"
           :disabled="!preview && !resolvedControls.fx.enabled"
           :disabled-reason="resolvedControls.fx.unavailableReason"
           label="FX"
@@ -42,9 +42,9 @@
         <HardwareButton
           shape="rect"
           size="sm"
-          :led-color="resolvedControls.track.ledColor"
-          :led-on="resolvedControls.track.ledOn"
-          :selected="resolvedControls.track.selected"
+          :led-color="panelReady ? resolvedControls.track.ledColor : 'off'"
+          :led-on="panelReady && resolvedControls.track.ledOn"
+          :selected="panelReady && resolvedControls.track.selected"
           :disabled="!preview && !resolvedControls.track.enabled"
           :disabled-reason="resolvedControls.track.unavailableReason"
           label="TRACK"
@@ -60,7 +60,7 @@
         <div class="clear-note">CLEAR: HOLD</div>
         <button
           class="stop-disc"
-          :class="{ 'is-pressed': stopPressActive, 'is-busy': stopOperationBusy, 'locate-track': controls.state.locateTrack === trackId }"
+          :class="{ 'is-pressed': stopPressActive, 'is-busy': stopOperationBusy, 'locate-track': panelReady && controls.state.locateTrack === trackId }"
           type="button"
           :disabled="!preview && !resolvedControls.stop.enabled"
           :aria-busy="stopOperationBusy ? 'true' : undefined"
@@ -106,7 +106,8 @@
 
     <div class="main-button-column">
       <div class="halo-wrapper">
-        <LoopHalo :track-id="trackId" appearance="classic" :indicator-mode="loopIndicatorMode"
+        <BootRing v-if="!panelReady" :track-id="trackId" class="halo-layer" />
+        <LoopHalo v-else :track-id="trackId" appearance="classic" :indicator-mode="loopIndicatorMode"
           :status="clearFlashPhase === null ? indicatorState : TrackState.EMPTY" :has-phrase="clearFlashPhase === null && hasDisplayedPhrase === true"
           :read-position="readLoopIndicatorPosition" :level="loopIndicatorLevel"
           :read-level="preview ? readPreviewLoopLevel : undefined" :simulated="preview" class="halo-layer" />
@@ -125,6 +126,8 @@
           appearance="classic"
           label="▶ / ●"
           data-panel-control="record-play"
+          :data-startup-pulse="startupPulse"
+          :style="startupPulse ? { '--pulse-strength': (startupPulse * 100) + '%' } : undefined"
           data-hardware-control="button"
           :class="{ 'rec-play-pointer-focus': recPlayPointerFocus, 'clear-flashing': clearFlashPhase !== null }"
           @pointerdown.capture="recPlayPointerFocus = true"
@@ -142,9 +145,9 @@
         </HardwareButton>
       </div>
       <div class="loop-indicator-row">
-        <span class="indicator-chip" :class="{ active: trackState === TrackState.RECORDING }">REC</span>
-        <span class="indicator-chip" :class="{ active: trackState === TrackState.PLAYING }">PLAY</span>
-        <span class="indicator-chip" :class="{ active: trackState === TrackState.OVERDUBBING }">DUB</span>
+        <span class="indicator-chip" :class="{ active: panelReady && trackState === TrackState.RECORDING }">REC</span>
+        <span class="indicator-chip" :class="{ active: panelReady && trackState === TrackState.PLAYING }">PLAY</span>
+        <span class="indicator-chip" :class="{ active: panelReady && trackState === TrackState.OVERDUBBING }">DUB</span>
       </div>
     </div>
 
@@ -169,12 +172,17 @@ import { useTrackStripState } from '../../composables/useTrackStripState';
 import HardwareButton from '../ui/HardwareButton.vue';
 import HardwareFader from '../ui/HardwareFader.vue';
 import LoopHalo from '../LoopHalo.vue';
+import BootRing from './BootRing.vue';
+import { useStartupPulse, useWiringLocked } from './wiringBoot';
 
 const props = defineProps<{
   trackId: number;
   preview: boolean;
 }>();
 
+const wiringLocked = useWiringLocked();
+const startupPulse = useStartupPulse();
+const panelReady = computed(() => !wiringLocked.value);
 const device = useDevicePanel();
 const controls = useRc505Controls();
 const semanticMemory = useRc505Memory();
@@ -199,6 +207,7 @@ function cancelClearFlash(): void {
 }
 
 function startClearFlash(request: symbol): void {
+  if (!panelReady.value) return;
   cancelClearFlash();
   clearFlashRequest = request;
   clearFlashPhase.value = 0;
@@ -353,6 +362,8 @@ function resolveControls(operationPending: boolean) {
 }
 const resolvedControls = computed(() => resolveControls(controlOperationPending.value || semanticMemory.state.busy));
 const recordLed = computed(() => {
+  if (!panelReady.value) return { ledColor: 'off', ledOn: false, ledBlinkPeriodMs: 0 } as const;
+  if (startupPulse.value) return { ledColor: 'red', ledOn: true, ledBlinkPeriodMs: 0 } as const;
   if (clearFlashPhase.value === null) return resolvedControls.value.record;
   const red = clearFlashPhase.value === 1;
   return { ledColor: red ? 'red' : 'off', ledOn: red, ledBlinkPeriodMs: 0 } as const;
@@ -363,7 +374,7 @@ const stopOperationBusy = computed(() => controlOperationPending.value && !resol
 const trackFxDisabledReason = computed(() => resolvedControls.value.fx.unavailableReason);
 watch(() => resolvedControls.value.stop.enabled, (enabled) => { if (!enabled && !props.preview) cancelStopPress(); }, { flush: 'sync' });
 watch([() => props.preview, undoLayer, displayedTrackState], () => cancelStopPress(), { flush: 'sync' });
-watch([() => props.preview, undoLayer, () => semanticMemory.state.busy], cancelClearFlash, { flush: 'sync' });
+watch([() => props.preview, undoLayer, () => semanticMemory.state.busy, panelReady], cancelClearFlash, { flush: 'sync' });
 async function handleTrackRecPlay(): Promise<void> {
   if (!resolvedControls.value.record.enabled) return;
   cancelClearFlash();
@@ -1089,7 +1100,14 @@ const stateLabel = computed(() => {
   inset: 7px;
   border-width: 5px;
 }
+.halo-wrapper > :deep([data-startup-pulse] .led-ring),
 .halo-wrapper > :deep(.clear-flashing .led-ring) { transition: none; }
+.halo-wrapper > :deep([data-panel-control="record-play"][data-startup-pulse]:not([data-startup-pulse="0"])) {
+  --record-ink: color-mix(in srgb, #ffced6 var(--pulse-strength), #d3d7df);
+  --record-glow: color-mix(in srgb, #e63858 var(--pulse-strength), transparent);
+}
+.track-strip.lights-off :deep(.led-ring),
+.track-strip.lights-off :deep(.led-dot) { transition: none; }
 .halo-wrapper > :deep([data-panel-control="record-play"][data-led-on="true"] .led-ring) {
   border-color: var(--record-ink, #d3d7df);
   box-shadow: 0 0 3px 1px color-mix(in srgb, var(--record-glow, #8d96a3) 65%, transparent),

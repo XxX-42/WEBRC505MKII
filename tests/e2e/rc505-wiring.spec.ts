@@ -1,0 +1,295 @@
+import { expect, test, type Locator, type Page } from '@playwright/test';
+
+const wiringUrl='/?audio=browser&ui=classic&wiring=1';
+const deck=(page:Page)=>page.getByTestId('wiring-scene');
+const plug=(page:Page,type:string,end=0)=>deck(page).locator('[data-cable="'+type+'"][data-end="'+end+'"]').first();
+const socket=(page:Page,id:string)=>page.locator('[data-rear-layer="'+id+'"]');
+
+const targets=[
+  ['xlr','mic-1'],['xlr','mic-2'],
+  ['ts','inst-1-l'],['ts','inst-1-r'],['ts','inst-2-l'],['ts','inst-2-r'],
+  ['trs','main-l'],['trs','main-r'],['trs','sub-1-l'],['trs','sub-1-r'],['trs','sub-2-l'],['trs','sub-2-r'],
+  ['phones','phones'],['control','ctl-exp'],['midi','midi-in'],['midi','midi-out'],['usb','usb'],['dc','dc-in'],
+] as const;
+
+async function center(locator:Locator) {
+  const bounds=await locator.boundingBox();
+  if(!bounds) throw new Error('Control has no bounds');
+  return {x:bounds.x+bounds.width/2,y:bounds.y+bounds.height/2};
+}
+
+// The DC pin is on row 25 of its 60px mounting plate in the reference artwork.
+async function portCenter(target:Locator) {
+  if(await target.getAttribute('data-rear-layer')!=='dc-in') return center(target);
+  const rect=(await target.boundingBox())!;
+  return {x:rect.x+rect.width/2,y:rect.y+rect.height*25/60};
+}
+
+async function aim(page:Page,tip:Locator,target:Locator) {
+  const from=await center(tip);
+  const to=await portCenter(target);
+  await page.mouse.move(from.x,from.y);
+  await page.mouse.down();
+  await page.mouse.move(to.x,to.y,{steps:5});
+}
+
+async function ready(page:Page) {
+  await page.setViewportSize({width:1920,height:1400});
+  await page.goto(wiringUrl);
+  await expect(deck(page)).toBeVisible();
+  await expect(deck(page).locator('.plug-tip')).toHaveCount(16);
+}
+
+test('printed wiring labels align with sockets and stereo pairs, and headings center between line ends',async ({page})=>{
+  await ready(page);
+  await deck(page).getByTestId('wiring-toggle').click();
+  const slider=page.locator('.zoom-slider-label input');
+  for(const key of ['Home','End']){
+    await slider.press(key);
+    const errors=await deck(page).evaluate(scene=>{
+      const mid=(node:Element)=>{
+        const rect=node.getBoundingClientRect();
+        return rect.left+rect.width/2;
+      };
+      const x=(id:string)=>mid(scene.querySelector('[data-rear-layer="'+id+'"]')!);
+      const offsets:number[]=[];
+      for(const node of scene.querySelectorAll('.port-legend')){
+        if(node.children.length){
+          const id=node.children[1]!.textContent!.toLowerCase().replace(' ','-');
+          const l=x(id+'-l'),r=x(id+'-r');
+          offsets.push(mid(node.children[0]!)-l,mid(node.children[1]!)-(l+r)/2,mid(node.children[2]!)-r);
+        } else {
+          const id=node.textContent!.trim().toLowerCase().replace(/[ /]/g,'-');
+          const target=['main','sub-1','sub-2'].includes(id) ? (x(id+'-l')+x(id+'-r'))/2 :
+            x(['in','out'].includes(id) ? 'midi-'+id : id);
+          offsets.push(mid(node)-target);
+        }
+      }
+      for(const group of scene.querySelectorAll('.port-group')){
+        offsets.push(mid(group.querySelector('span')!)-mid(group));
+      }
+      const printBounds=(label:string)=>{
+        const mark=Array.from(scene.querySelectorAll('.port-legend,.port-group')).find(el=>el.textContent===label);
+        return mark!.getBoundingClientRect();
+      };
+      const rule=scene.querySelector('.model-rule')!.getBoundingClientRect();
+      const output=printBounds('OUTPUT');
+      offsets.push(rule.left-printBounds('INPUT').left,rule.right-printBounds('DC IN').right,
+        output.left-printBounds('MAIN').left,output.right-printBounds('PHONES').right);
+      return offsets.map(Math.abs);
+    });
+    expect(errors).toHaveLength(25);
+    expect(Math.max(...errors)).toBeLessThan(0.1);
+  }
+});
+
+test('rear artwork maps one backing pixel to one device pixel at both zoom limits',async ({page})=>{
+  await ready(page);
+  const art=deck(page).locator('.rear-artwork');
+  const slider=page.locator('.zoom-slider-label input');
+  for(const key of ['End','Home']){
+    await slider.press(key);
+    await expect.poll(()=>art.evaluate((node:HTMLCanvasElement)=>{
+      const box=node.getBoundingClientRect();
+      const panel=node.parentElement!.getBoundingClientRect();
+      const dpr=window.devicePixelRatio;
+      return Math.max(Math.abs(box.width*dpr-node.width),Math.abs(box.height*dpr-node.height),
+        Math.abs(Math.ceil(panel.width*dpr)-node.width),Math.abs(Math.ceil(panel.height*dpr)-node.height));
+    })).toBeLessThan(0.01);
+    await expect(deck(page).locator('.hd-part img')).toHaveCount(26);
+    await expect(deck(page).locator('.hd-part img').first()).toBeHidden();
+    await expect.poll(()=>art.evaluate((node:HTMLCanvasElement)=>{
+      const ctx=node.getContext('2d')!;
+      const {x,y}=node.getBoundingClientRect();
+      return Array.from(node.parentElement!.querySelectorAll('.hd-part')).filter(el=>{
+        const box=el.getBoundingClientRect();
+        const cx=Math.round((box.left+box.width/2-x)*devicePixelRatio);
+        const cy=Math.round((box.top+box.height/2-y)*devicePixelRatio);
+        return ctx.getImageData(cx,cy,1,1).data[3]!>0;
+      }).length;
+    })).toBe(26);
+  }
+});
+
+test('all 18 ports accept and release their matching plugs',async ({page},info)=>{
+  await ready(page);
+  await deck(page).locator('img').evaluateAll(images=>Promise.all(images.map(image=>(image as HTMLImageElement).decode())));
+  await deck(page).screenshot({path:info.outputPath('desk.png')});
+  for(const [type,port] of targets){
+    const tip=plug(page,type);
+    await aim(page,tip,socket(page,port));
+    await expect(tip).toHaveAttribute('data-plug-pose','aligning');
+    if(port==='dc-in') {
+      const hint=await center(deck(page).locator('[data-wiring-port="dc-in"]'));
+      const pin=await portCenter(socket(page,port));
+      expect(Math.hypot(hint.x-pin.x,hint.y-pin.y)).toBeLessThan(1);
+    }
+    if(port==='mic-1')await deck(page).screenshot({path:info.outputPath('approach.png')});
+    await page.mouse.up();
+    await expect(tip).toHaveAttribute('data-connected-port',port);
+    await expect(tip).toHaveAttribute('data-plug-pose','inserted');
+    await expect(tip.locator('img')).toHaveAttribute('src',/\/seated\/overhead\/[^/]+\.png$/);
+    await expect(socket(page,port)).toHaveCSS('opacity','1');
+    await tip.locator('img').evaluate(image=>(image as HTMLImageElement).decode());
+    const cap = (await tip.boundingBox())!;
+    const ring = await portCenter(socket(page,port));
+    expect(Math.abs(cap.width - cap.height)).toBeLessThan(0.1);
+    expect(Math.abs(cap.x + cap.width/2 - ring.x)).toBeLessThan(1);
+    expect(Math.abs(cap.y + cap.height/2 - ring.y)).toBeLessThan(1);
+    if(port==='usb')await deck(page).screenshot({path:info.outputPath('inserted.png')});
+    await tip.press('Delete');
+    await expect(tip).toHaveAttribute('data-plug-pose','resting');
+    await expect(tip.locator('img')).not.toHaveAttribute('src',/\/seated\//);
+    await expect(socket(page,port)).toHaveCSS('opacity','1');
+  }
+});
+
+test('wrong ports, occupied ports, Escape and two-ended connections preserve other wiring',async ({page},info)=>{
+  await ready(page);
+  const ts=plug(page,'ts');
+  await aim(page,ts,socket(page,'usb'));
+  await expect(deck(page).locator('[data-wiring-port="usb"]')).toHaveAttribute('data-port-issue','wrong');
+  await page.mouse.up();
+  await expect(ts).not.toHaveAttribute('data-connected-port',/.+/);
+
+  await aim(page,ts,socket(page,'inst-1-l'));
+  await page.mouse.up();
+  await aim(page,plug(page,'ts',1),socket(page,'main-l'));
+  await page.mouse.up();
+  await expect(ts).toHaveAttribute('data-connected-port','inst-1-l');
+  await expect(plug(page,'ts',1)).toHaveAttribute('data-connected-port','main-l');
+
+  const trs=plug(page,'trs');
+  await aim(page,trs,socket(page,'main-l'));
+  await expect(deck(page).locator('[data-wiring-port="main-l"]')).toHaveAttribute('data-port-issue','occupied');
+  await page.mouse.up();
+  await expect(trs).not.toHaveAttribute('data-connected-port',/.+/);
+  await aim(page,trs,socket(page,'sub-2-r'));
+  await page.mouse.up();
+  await expect(trs).toHaveAttribute('data-connected-port','sub-2-r');
+
+  const desk=await center(deck(page).locator('.cable-table'));
+  const from=await center(ts);
+  await page.mouse.move(from.x,from.y);
+  await page.mouse.down();
+  await page.mouse.move(desk.x,desk.y,{steps:5});
+  await expect(ts).toHaveAttribute('data-plug-pose','withdrawing');
+  await page.keyboard.press('Escape');
+  await page.mouse.up();
+  await expect(ts).toHaveAttribute('data-connected-port','inst-1-l');
+  await deck(page).screenshot({path:info.outputPath('multiple.png')});
+
+  await page.mouse.move(from.x,from.y);
+  await page.mouse.down();
+  await page.mouse.move(desk.x,desk.y,{steps:5});
+  await page.mouse.up();
+  await expect(ts).toHaveAttribute('data-plug-pose','resting');
+  await expect(plug(page,'ts',1)).toHaveAttribute('data-connected-port','main-l');
+});
+
+test('keyboard and touch connect at the correct location after zoom',async ({page,browserName})=>{
+  test.skip(browserName!=='chromium','Uses Chromium touch input');
+  await ready(page);
+  const xlr=plug(page,'xlr');
+  await xlr.press('Space');
+  const first=deck(page).locator('[data-wiring-port="mic-1"]');
+  await expect(first).toBeFocused();
+  await first.press('ArrowRight');
+  const second=deck(page).locator('[data-wiring-port="mic-2"]');
+  await expect(second).toBeFocused();
+  await second.press('Enter');
+  await expect(xlr).toHaveAttribute('data-connected-port','mic-2');
+
+  await page.getByRole('button',{name:/Zoom in|放大/}).click();
+  const dc=plug(page,'dc');
+  const from=await center(dc);
+  const to=await portCenter(socket(page,'dc-in'));
+  const cdp=await page.context().newCDPSession(page);
+  await cdp.send('Input.dispatchTouchEvent',{type:'touchStart',touchPoints:[from]});
+  await cdp.send('Input.dispatchTouchEvent',{type:'touchMove',touchPoints:[to]});
+  await expect(dc).toHaveAttribute('data-plug-pose','aligning');
+  await cdp.send('Input.dispatchTouchEvent',{type:'touchEnd',touchPoints:[]});
+  await expect(dc).toHaveAttribute('data-connected-port','dc-in');
+  const contact=await dc.locator('.plug-contact').boundingBox();
+  expect(Math.abs(contact!.x-to.x)).toBeLessThan(1);
+  expect(Math.abs(contact!.y-to.y)).toBeLessThan(1);
+
+  const form=deck(page).locator('.cable-stock');
+  await form.locator('button').click();
+  await expect(deck(page).locator('.plug-tip')).toHaveCount(18);
+  await expect(xlr).toHaveAttribute('data-connected-port','mic-2');
+});
+
+test('folding the desk preserves connected plugs, loose ends and POWER',async ({page},info)=>{
+  await ready(page);
+  const gap=await deck(page).evaluate(scene=>{
+    const label=scene.querySelector('.stock-label:last-child')!.getBoundingClientRect();
+    const face=scene.querySelector('.rc505-face')!.getBoundingClientRect();
+    return (face.top-label.bottom)*1520/face.width;
+  });
+  expect(gap).toBeCloseTo(24.5,1);
+  const toggle=deck(page).getByTestId('wiring-toggle');
+  const power=socket(page,'power');
+  await power.click();
+  for(const [type,id] of [['xlr','mic-1'],['dc','dc-in']]){
+    await aim(page,plug(page,type),socket(page,id));
+    await page.mouse.up();
+    await expect(plug(page,type)).toHaveAttribute('data-connected-port',id);
+  }
+  const height=()=>deck(page).evaluate(el=>el.offsetHeight);
+  const fullHeight=await height();
+  const before=await center(plug(page,'xlr',1));
+  await toggle.click();
+  await expect(toggle).toHaveAttribute('aria-expanded','false');
+  await expect.poll(height).toBeLessThan(fullHeight-350);
+  await expect(plug(page,'xlr',1)).toBeHidden();
+  await expect(power).not.toBeChecked();
+  for(const [type,id] of [['xlr','mic-1'],['dc','dc-in']]){
+    const tip=plug(page,type);
+    await expect(tip).toBeVisible();
+    await expect(tip).toHaveAttribute('data-connected-port',id);
+    const pin=await portCenter(socket(page,id));
+    const cap=await center(tip);
+    expect(Math.hypot(pin.x-cap.x,pin.y-cap.y)).toBeLessThan(1);
+  }
+  await deck(page).screenshot({path:info.outputPath('folded.png')});
+  await toggle.press('Enter');
+  await expect(toggle).toHaveAttribute('aria-expanded','true');
+  await expect.poll(height).toBe(fullHeight);
+  await expect(plug(page,'xlr',1)).toBeVisible();
+  await expect.poll(()=>center(plug(page,'xlr',1))).toEqual(before);
+  await expect(plug(page,'dc')).toHaveAttribute('data-connected-port','dc-in');
+  await expect(power).not.toBeChecked();
+});
+
+test('POWER rocks inside a fixed bezel and leaves the wiring intact',async ({page})=>{
+  await ready(page);
+  const switchButton=page.getByRole('switch',{name:'POWER',exact:true});
+  const frame=switchButton.locator('.rocker-frame');
+  const key=switchButton.locator('.rocker-key');
+  await expect(switchButton).toBeChecked();
+  const bezel=await frame.boundingBox();
+  const pivot=(await center(frame)).y;
+  const tilt=()=>key.evaluate(el=>new DOMMatrix(getComputedStyle(el).transform).m23);
+  const on=await center(key);
+  expect(on.y).toBeLessThan(pivot);
+  expect(await tilt()).toBeCloseTo(Math.sin(Math.PI/9),3);
+  expect(Math.abs((await center(socket(page,'legend-power'))).x-on.x)).toBeLessThan(1);
+  await switchButton.click();
+  await expect(switchButton).not.toBeChecked();
+  await expect.poll(tilt).toBeCloseTo(-Math.sin(Math.PI/9),3);
+  expect((await center(key)).y-pivot).toBeCloseTo(pivot-on.y,1);
+  expect(await frame.boundingBox()).toEqual(bezel);
+  await switchButton.press('Space');
+  await expect(switchButton).toBeChecked();
+  await expect.poll(async ()=>(await center(key)).y).toBeCloseTo(on.y,1);
+  await expect(deck(page).locator('.plug-tip')).toHaveCount(16);
+});
+
+test('default Classic entry displays its existing panel without the wiring scene',async ({page})=>{
+  await page.goto('/?audio=browser&ui=classic');
+  await expect(page.getByTestId('rc505-physical-face')).toBeVisible();
+  await expect(deck(page)).toHaveCount(0);
+  await expect(page.getByRole('switch',{name:'POWER',exact:true})).toBeVisible();
+  await expect(page.locator('.rocker-frame')).toHaveCount(0);
+});

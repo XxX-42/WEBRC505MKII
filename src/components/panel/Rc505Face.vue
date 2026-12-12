@@ -2,16 +2,30 @@
   <section
     ref="faceplate"
     class="rc505-face"
+    :class="{ 'wired-face': wiring }"
     data-testid="rc505-physical-face"
+    :data-boot-frame="bootFrame"
     :data-preview="preview ? 'true' : undefined"
     aria-label="BOSS RC-505mkII top control panel"
     @pointermove.passive="updatePointerLight"
     @pointerleave="resetPointerLight"
     @pointercancel="resetPointerLight"
   >
-    <Rc505RearPanel :wiring="wiring" />
+    <Rc505RearPanel :wiring="wiring" v-model:power-on="powerOn" />
     <header class="face-branding" aria-label="BOSS RC-505mkII">
-      <div class="connection-legends" aria-hidden="true">
+      <div v-if="wiring" class="connection-legends wired-legends" aria-hidden="true">
+        <span v-for="mark in wiredMarks" :key="mark.label" class="port-legend"
+          :style="{ left: mark.center, width: mark.span }">
+          <template v-if="mark.span"><span>L</span><span>{{ mark.label }}</span><span>R</span></template>
+          <template v-else>{{ mark.label }}</template>
+        </span>
+        <span v-for="line in wiredGroups" :key="line.label" class="port-group"
+          :style="{ left: line.left, right: line.right }">
+          <span>{{ line.label }}</span>
+        </span>
+        <span class="model-rule" :style="{ left: inputLine.left, right: dcInset }"></span>
+      </div>
+      <div v-else class="connection-legends" aria-hidden="true">
         <span v-for="[label, x] in portLegends" :key="label" class="port-legend" :data-port="label" :style="{ left: x + 'px' }">{{ label }}</span>
         <span v-for="group in portGroups" :key="group.label" class="port-group" :style="{ left: group.x + 'px', width: group.width + 'px' }">{{ group.label }}</span>
       </div>
@@ -22,7 +36,7 @@
       </div>
     </header>
 
-    <div class="face-upper" data-panel="hardware-top">
+    <div class="face-upper" data-panel="hardware-top" :inert="panelLocked">
       <FxBankControls
         :preview="preview"
         :key="`input:${audioStatus.mode}`"
@@ -60,7 +74,7 @@
       />
     </div>
 
-    <TrackBay :key="trackOwnerIdentity" :preview="preview" />
+    <TrackBay :key="trackOwnerIdentity" :inert="panelLocked" :preview="preview" />
     <div hidden aria-hidden="true" class="lcd-fx-controllers">
       <InputFxPanel ref="inputFxEditor" />
       <TrackFxPanel ref="trackFxEditor" />
@@ -78,12 +92,53 @@ import { useDevicePanel } from '../../composables/useDevicePanel';
 import { provideClassicPanelPreview } from '../../composables/useClassicPanelPreview';
 import CenterMainPanel from './CenterMainPanel.vue';
 import Rc505RearPanel from './Rc505RearPanel.vue';
+import { BOOT_READY_FRAME, provideWiringBoot } from './wiringBoot';
+import rearLayers from './rc505RearLayers.json';
 import FxBankControls from './FxBankControls.vue';
 import InputFxPanel from './InputFxPanel.vue';
 import TrackBay from './TrackBay.vue';
 import TrackFxPanel from './TrackFxPanel.vue';
 
 interface FxEditorHandle { updateActiveValue(value: number): void; setLcdParameter(group: string, key: string, value: number): void }
+
+const props = defineProps<{ wiring?: boolean; dcConnected?: boolean }>();
+const powerOn = ref(true);
+const bootFrame = props.wiring ? provideWiringBoot(powerOn, () => !!props.dcConnected) : undefined;
+const panelLocked = computed(() => !!bootFrame && bootFrame.value < BOOT_READY_FRAME);
+
+// Use the rear artwork's own coordinate system so the print follows the sockets at every zoom.
+const rearWidth = 1576;
+function centerOf(id: string) {
+  const layer = rearLayers.find(item => item.id === id)!;
+  return layer.x + layer.width / 2;
+}
+function mark(label: string, left: string, right = left) {
+  const start = centerOf(left);
+  const end = centerOf(right);
+  return {
+    label, center: (start + end) * 50 / rearWidth + '%',
+    span: left.startsWith('inst-') ? (end - start) * 100 / rearWidth + '%' : undefined,
+  };
+}
+const wiredMarks = [
+  mark('MIC 1', 'mic-1'), mark('MIC 2', 'mic-2'),
+  mark('INST 1', 'inst-1-l', 'inst-1-r'), mark('INST 2', 'inst-2-l', 'inst-2-r'),
+  mark('MAIN', 'main-l', 'main-r'), mark('SUB 1', 'sub-1-l', 'sub-1-r'), mark('SUB 2', 'sub-2-l', 'sub-2-r'),
+  mark('PHONES', 'phones'), mark('CTL/EXP', 'ctl-exp'), mark('IN', 'midi-in'), mark('OUT', 'midi-out'),
+  mark('USB', 'usb'), mark('POWER', 'power'), mark('DC IN', 'dc-in'),
+];
+function groupLine(label: string, start: number, end: number) {
+  return { label, left: start * 100 / rearWidth + '%', right: (rearWidth - end) * 100 / rearWidth + '%' };
+}
+const inputLine = groupLine('INPUT', centerOf('mic-1') - 11, centerOf('inst-2-r') + 11);
+// Half widths of the printed legends in rear artwork units (8.5px bold Arial).
+const mainCenter = (centerOf('main-l') + centerOf('main-r')) / 2;
+const dcInset = (rearWidth - centerOf('dc-in') - 12) * 100 / rearWidth + '%';
+const wiredGroups = [
+  inputLine,
+  groupLine('OUTPUT', mainCenter - 11.3, centerOf('phones') + 18.64),
+  groupLine('MIDI', centerOf('midi-in') - 11, centerOf('midi-out') + 11),
+];
 
 // Printed positions on the 1520 × 846 face.
 const portLegends = [
@@ -97,7 +152,6 @@ const portGroups = [
   { label: 'MIDI', x: 1028, width: 108 },
 ];
 const device = useDevicePanel();
-defineProps<{ wiring?: boolean }>();
 const engine = AudioEngine.getInstance();
 const audioStatus = ref(engine.getUiStatus());
 const trackOwnerIdentity = computed(() => {
@@ -194,6 +248,7 @@ function setTrackFxParameter(group: string, key: string, value: number): void {
 
 <style scoped>
 .rc505-face {
+  --header-trim: 0px;
   --face-light-x: 45%;
   --face-light-y: 26%;
   --face-sheen: radial-gradient(ellipse 85% 76% at var(--face-light-x) var(--face-light-y),
@@ -201,19 +256,21 @@ function setTrackFxParameter(group: string, key: string, value: number): void {
   position: relative;
   width: 1520px;
   min-width: 1520px;
-  height: 984px;
-  min-height: 984px;
+  height: calc(984px - var(--header-trim));
+  min-height: calc(984px - var(--header-trim));
   overflow: hidden;
   border: 1px solid transparent;
   border-radius: 24px 24px 0 0;
   color: #e6e8ec;
 }
 
+.wired-face { --header-trim: 10px; }
+
 .rc505-face::before {
   content: '';
   position: absolute;
   inset: 0 0 auto;
-  height: 600px;
+  height: calc(600px - var(--header-trim));
   border-radius: 23px 23px 25px 25px;
   background: var(--face-sheen), linear-gradient(90deg, #43464d 0%, #202126 2% 98%, #43464d 100%);
   box-shadow: inset 0 0 0 2px #4d5058, inset 0 -4px 0 #2c2e34;
@@ -233,13 +290,14 @@ function setTrackFxParameter(group: string, key: string, value: number): void {
   display: grid;
   grid-template-columns: 1fr auto 1fr;
   align-items: center;
-  min-height: 51px;
+  min-height: calc(51px - var(--header-trim));
   padding: 0 28px;
   border-bottom: 1px solid rgba(255, 255, 255, 0.07);
   background: linear-gradient(180deg, rgba(71,69,77,.72), rgba(29,28,34,.3));
   font-family: var(--font-hardware);
   text-transform: uppercase;
 }
+
 
 .boss-mark { color: #f5f3f6; font-size: 22px; font-weight: 900; font-style: italic; letter-spacing: 0.1em; text-shadow: 0 1px 1px #000; }
 .model-mark { display: flex; align-items: baseline; gap: 13px; color: #f5f6f7; }
@@ -275,6 +333,12 @@ function setTrackFxParameter(group: string, key: string, value: number): void {
 .face-upper > :deep(.fx-bank) { min-width: 0; min-height: 0; overflow: visible; }
 .face-upper > :deep(.fx-bank .bank-status) { display: none; }
 .track-header { display: none; }
+
+/* Keep keyboard focus distinct from the hardware LEDs and the blue FX bank ring. */
+.rc505-face :deep(:is(.hardware-interactive, .stop-disc, .rear-power):focus-visible),
+.rc505-face :deep(.fader-input:focus-visible + .fader-cap) {
+  outline: 2px dotted #e5e5e5;
+}
 
 /* The cap reflection leaves the edge, lettering and indicator light alone. */
 .rc505-face :deep(.hardware-button.appearance-classic::before),
@@ -346,10 +410,25 @@ function setTrackFxParameter(group: string, key: string, value: number): void {
 .port-legend[data-port="CTL/EXP"] { letter-spacing: .7px; }
 .port-group { position: absolute; top: 29px; display: flex; align-items: center; gap: 3px; }
 .port-group::before, .port-group::after { content: ''; flex: 1; height: 1px; background: currentColor; }
-.face-branding::after { content: ''; position: absolute; left: 140px; right: 141px; top: 43px; height: 22px; z-index: 1; background: #df2635; clip-path: polygon(0 0,100% 0,100% 9%,73% 9%,69% 100%,31% 100%,27% 9%,0 9%); pointer-events: none; }
-.boss-mark { position: absolute; z-index: 6; top: 54px; left: 225px; display: flex; align-items: center; gap: 5px; color: #d4d7df; font: 900 28px/1 Arial,sans-serif; letter-spacing: -.07em; text-shadow: 0 1px #08090b; pointer-events: none; }
+.wired-legends .port-legend { top: 9px; }
+.wired-legends .port-legend > span { position: absolute; transform: translateX(-50%); }
+.wired-legends .port-legend > span:first-child { left: 0; }
+.wired-legends .port-legend > span:nth-child(2) { left: 50%; }
+.wired-legends .port-legend > span:last-child { left: 100%; }
+.wired-legends .port-legend:has(> span)::before {
+  content: ''; position: absolute; inset: 5px 5px auto; height: 1px; background: currentColor;
+}
+.wired-legends .port-group { top: 20px; height: 10px; }
+.model-rule { position: absolute; top: calc(43px - var(--header-trim)); height: 2px; background: #df2635; }
+.wired-legends .port-legend > span:nth-child(2) {
+  background: #202126; padding-inline: 3px;
+}
+.face-branding::after { content: ''; position: absolute; left: 140px; right: 141px; top: calc(43px - var(--header-trim)); height: 22px; z-index: 1; background: #df2635; clip-path: polygon(0 0,100% 0,100% 9%,73% 9%,69% 100%,31% 100%,27% 9%,0 9%); pointer-events: none; }
+.wired-face .face-branding::after { clip-path: polygon(27% 8%,73% 8%,69% 100%,31% 100%); }
+.boss-mark { position: absolute; z-index: 6; top: calc(54px - var(--header-trim)); left: 225px; display: flex; align-items: center; gap: 5px; color: #d4d7df; font: 900 28px/1 Arial,sans-serif; letter-spacing: -.07em; text-shadow: 0 1px #08090b; pointer-events: none; }
 .boss-mark::before { content: ''; width: 20px; height: 22px; border: 2px solid #c7cbd4; background: linear-gradient(90deg,transparent 40%,#c7cbd4 41% 51%,transparent 52%),linear-gradient(0deg,transparent 45%,#c7cbd4 46% 55%,transparent 56%); box-shadow: inset 0 0 0 3px #24252a; }
 .model-mark { position: absolute; z-index: 2; left: 50%; top: 44px; text-transform: none; transform: translateX(-50%) scaleX(1.38); gap: 7px; white-space: nowrap; line-height: 17px; }
+.wired-face .model-mark { position: absolute; z-index: 2; left: 50%; top: calc(46px - var(--header-trim)); text-transform: none; transform: translateX(-50%) scaleX(1.34); gap: 7px; white-space: nowrap; line-height: 17px; }
 .model-name,.model-subtitle { color: #17191d; font-family: Arial,sans-serif; font-weight: 900; font-size: 17px; letter-spacing: .015em; text-shadow: none; }
 
 </style>

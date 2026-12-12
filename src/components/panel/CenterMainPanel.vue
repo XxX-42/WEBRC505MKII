@@ -76,7 +76,7 @@
     </div>
 
     <div class="display-cluster">
-      <div class="screen-shell" aria-label="RC-505 status display">
+      <div class="screen-shell" aria-label="RC-505 status display" :class="{ 'boot-overlay': showBootLcd }">
         <div class="lcd-display" :class="{ 'lcd-editor-active': isClassicEditor, 'lcd-parameter-active': isClassicEditor, 'lcd-root-active': classicRoot !== null, 'lcd-mixer-active': classicView.kind === 'mixer', 'lcd-fx-play-active': isFxPlayScreen || isPlayOverview || tempoScreen }" :data-classic-screen="classicScreenId" :data-page-counter="pageCounter" data-testid="rc505-lcd-screen" @keydown.esc.stop.prevent="exitPage" @focusin="syncLcdConfirmationFocus">
           <ClassicLcdPixels :scene="lcdScene" />
           <div v-if="lcdDetail" ref="lcdDetailElement" class="lcd-detail" tabindex="-1" data-testid="lcd-details-view" @keydown="navigateLcdDetail" @wheel.prevent="turnLcdDetailPage($event.deltaY)"><strong>{{ lcdDetail.label }}</strong><span>{{ lcdDetail.text }}</span><small>EXIT · BACK</small></div>
@@ -172,6 +172,8 @@
             @select="screenEditor.selectField" @update="setScreenField" @activate="activateScreenField" @details="openLcdDetails" :preview="preview" />
           <div id="rc505-lcd-confirmations" class="lcd-confirmations"></div>
         </div>
+        <Rc505BootLcd v-if="showBootLcd && lcdFrame != null" :frame="lcdFrame" />
+        <Rc505BootLcd v-if="bootFrame === SHUTDOWN_FRAME" :frame="SHUTDOWN_FRAME" />
       </div>
 
       <div class="soft-control-row" aria-label="Screen controls">
@@ -314,7 +316,7 @@
           size="sm"
           appearance="classic"
           color="green"
-          :active="rhythmState === 'playing'"
+          :active="!panelLocked && rhythmState === 'playing'"
           led-color="green"
           :led-on="rhythmLedOn"
           :data-preview-light="rhythmLedOn"
@@ -334,7 +336,7 @@
           appearance="classic"
           color="blue"
           :active="tapActive"
-          :led-color="tapLedColor"
+          :led-color="panelLocked ? 'off' : tapLedColor"
           :led-on="tapActive"
           :data-preview-light="tapActive"
           :label="'TAP\nTEMPO'"
@@ -353,6 +355,8 @@
 
 <script setup lang="ts">
 import { computed, inject, nextTick, onMounted, onUnmounted, ref, watch } from 'vue';
+import { BOOT_READY_FRAME, SHUTDOWN_FRAME, useWiringLocked, wiringBootFrameKey } from './wiringBoot';
+import Rc505BootLcd from './Rc505BootLcd.vue';
 import ClassicLcdEditorGlyph from './ClassicLcdEditorGlyph.vue';
 import ClassicLcdLoopIcon from './ClassicLcdLoopIcon.vue';
 import ClassicLcdMenuIcon from './ClassicLcdMenuIcon.vue';
@@ -413,6 +417,12 @@ const transport = Transport.getInstance();
 const { state: focusState, setCurrentTrack } = usePanelFocus();
 const device = useDevicePanel();
 const classicState = device.classicState;
+const bootFrame = inject(wiringBootFrameKey, null);
+const panelLocked = useWiringLocked();
+// Lock input immediately, but keep the current editor or boot logo under the fade.
+const lcdFrame = computed<number | undefined>(previous =>
+  bootFrame?.value === SHUTDOWN_FRAME ? previous : bootFrame?.value);
+const showBootLcd = computed(() => lcdFrame.value != null && lcdFrame.value < BOOT_READY_FRAME);
 const controls = useRc505Controls();
 const panelPreview = useClassicPanelPreview();
 const memory = useRc505Memory();
@@ -449,11 +459,11 @@ const confirmedBpm = ref(transport.bpm);
 const previewBpm = ref<number | null>(null);
 const bpm = computed(() => (props.preview ? previewBpm.value : null) ?? confirmedBpm.value);
 const tapLedColor = ref<'off' | 'red' | 'green'>('off');
-const tapActive = computed(() => tapLedColor.value !== 'off');
+const tapActive = computed(() => !panelLocked.value && tapLedColor.value !== 'off');
 const TEMPO_SCREEN_IDLE_MS = 5000;
 const TAP_LED_PULSE_MS = 100;
 const isPlaying = ref(false);
-const allTransportActive = computed(() => props.preview ? panelPreview.isAnyTrackPlaying.value : audioReady.value && isPlaying.value);
+const allTransportActive = computed(() => !panelLocked.value && (props.preview ? panelPreview.isAnyTrackPlaying.value : audioReady.value && isPlaying.value));
 let locateTrackTimer: number | null = null;
 const outputLevel = ref(engine.getOutputLevel());
 function mixerTarget(channel: 'MAIN' | 'MASTER' | number, confirmed: number) {
@@ -477,7 +487,7 @@ const rhythmState = computed(() => {
   if (props.preview ? rhythmPreviewPlaying.value : isRhythmPlaying.value) return 'playing';
   return !props.preview && rhythmArmed.value ? 'standby' : 'off';
 });
-const rhythmLedOn = computed(() => rhythmState.value === 'playing' || (rhythmState.value === 'standby' && tapActive.value));
+const rhythmLedOn = computed(() => !panelLocked.value && (rhythmState.value === 'playing' || (rhythmState.value === 'standby' && tapActive.value)));
 let tapFlashTimer: number | null = null;
 let tapBeatTimer: number | null = null;
 let tempoScreenTimer: number | null = null;
@@ -535,7 +545,7 @@ const historyButtonLabel = 'UNDO/\nREDO';
 const historyButtonAriaLabel = 'Toggle Undo/Redo control layer';
 const historyButtonDisabled = computed(() => !audioReady.value);
 const historyButtonDisabledReason = computed(() => !audioReady.value ? transportDisabledReason.value : '');
-const undoLayerActive = computed(() => props.preview ? panelPreview.undoLayerActive.value : controls.state.controlLayer === 'UNDO_REDO');
+const undoLayerActive = computed(() => !panelLocked.value && (props.preview ? panelPreview.undoLayerActive.value : controls.state.controlLayer === 'UNDO_REDO'));
 const classicView = computed(() => classicState.value.view);
 const classicRoot = computed(() => classicView.value.kind === 'menu-root' ? 'menu' : classicView.value.kind === 'loop-root' ? 'loop' : null);
 const loopFxGroup = computed(() => classicView.value.kind === 'loop-root' && classicView.value.pageIndex === 1);
@@ -1178,6 +1188,14 @@ function navigateLcdDetail(event: KeyboardEvent): void {
   event.preventDefault();
 }
 let lcdDetailOpener: HTMLElement | null = null;
+watch(showBootLcd, locked => {
+  if (!locked) return;
+  lcdDetail.value = null;
+  lcdDetailOpener = null;
+  tempoScreen.value = false;
+  clearTrackLocate();
+  device.returnToPlay();
+});
 function openLcdDetails(index: number): void {
   const field = screenFields.value[index];
   if (!field) return;
@@ -1829,6 +1847,7 @@ onUnmounted(() => {
   background: linear-gradient(145deg, #e1e2e8 0%, #898b96 100%);
   box-shadow: inset 0 1px 2px rgba(255,255,255,.85), inset 0 -2px 3px rgba(0,0,0,.35), 0 3px 7px rgba(0,0,0,.45);
 }
+.boot-overlay .lcd-display { visibility: hidden; }
 .lcd-display {
   position: relative;
   pointer-events: auto;
