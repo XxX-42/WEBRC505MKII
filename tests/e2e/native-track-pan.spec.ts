@@ -31,10 +31,15 @@ const test = base.extend<{ nativeHost: void }>({
       expect((await status()).nativeTracks.every((track: any) => track.pan?.law === 'webaudio-stereo-v1')).toBe(true);
       await use();
     } finally {
-      await page.unrouteAll({ behavior: 'wait' });
-      await page.close();
-      if (child && child.exitCode === null) {
-        const exited = once(child, 'exit'); child.kill(); await exited;
+      try {
+        if (!page.isClosed()) {
+          await page.unrouteAll({ behavior: 'wait' });
+          await page.close();
+        }
+      } finally {
+        if (child && child.exitCode === null) {
+          const exited = once(child, 'exit'); child.kill(); await exited;
+        }
       }
     }
   },
@@ -83,6 +88,7 @@ test('Classic Native PAN confirms the selected track and Memory restores PAN wit
   await expect.poll(async () => (await status()).nativeMemory.trackPans).toEqual([35, -25, 0, 0, 0]);
   await expect(second).toContainText('L25');
   expect(await pcmHash()).toBe(before);
+  expect((await status()).monitoringEnabled).toBe(true);
   const restored = await page.evaluate(async () => {
     const load = new Function('s', 'return import(s)') as (specifier: string) => Promise<any>;
     const { AudioEngine } = await load('/src/audio/AudioEngine.ts');
@@ -91,11 +97,13 @@ test('Classic Native PAN confirms the selected track and Memory restores PAN wit
     const saved = await runtime.capture();
     if (saved.semantics.fields['track.1.pan'].value !== 35 || saved.semantics.fields['track.2.pan'].value !== -25) throw new Error('PAN was not captured from acknowledged readback.');
     await facade.setNativeTrackPan(1, 0); await facade.setNativeTrackPan(2, 0);
-    const prepared = await runtime.prepare(saved, runtime.revision());
+    saved.memoryNumber = 1;
+    const prepared = await runtime.prepare(saved, runtime.revision(), 'slot');
     try { await prepared.commit(); } finally { await prepared.dispose(); }
     return [facade.getNativeTrackPanStatus(1)?.applied, facade.getNativeTrackPanStatus(2)?.applied];
   });
   expect(restored).toEqual([35, -25]);
+  expect((await status()).monitoringEnabled).toBe(true);
   expect(await pcmHash()).toBe(before);
   expect((await status()).nativeTracks[0].state).toBe('Stopped');
   await expect(await openPan(page, 1)).toContainText('R35');
@@ -116,7 +124,9 @@ test('a lost PAN submission blocks Memory across reload and only an explicit new
     input.dispatchEvent(new Event('input', { bubbles: true })); input.dispatchEvent(new Event('change', { bubbles: true }));
   });
   await expect.poll(() => submissions).toBe(1);
-  await expect(page.locator('.lcd-status')).toContainText(/unknown/i);
+  const feedback = page.getByTestId('panel-feedback');
+  await expect(feedback).toBeVisible();
+  await expect(feedback).toContainText(/PAN POST outcome is unknown/i);
   expect((await status()).nativeTracks[0].pan.applied).toBe(0);
   const canSwitch = async () => page.evaluate(async () => {
     const load = new Function('s', 'return import(s)') as (specifier: string) => Promise<any>;

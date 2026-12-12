@@ -54,7 +54,9 @@ try {
       }
     };
   });
-  await page.goto('http://127.0.0.1:5192/?audio=browser&ui=classic&dsp=wasm&transport=wasm');
+  const port = Number(process.env.RC505_TEST_UI_PORT ?? 5192);
+  if (!Number.isInteger(port) || port < 1 || port > 65535) throw Error('Invalid test port');
+  await page.goto(`http://127.0.0.1:${port}/?audio=browser&ui=classic&dsp=wasm&transport=wasm`);
   await page.getByRole('button', {name:'START AUDIO', exact: true}).click();
   await expect(page.locator('[data-panel="status"] .status-label')).toHaveText('BROWSER AUDIO READY');
   const trackElement = id => page.locator(`[data-track-id="${id}"]`);
@@ -124,8 +126,25 @@ try {
   })).toBeGreaterThan(0.65);
   await rec(3).click();
   await expect.poll(async () => (await trackReadback(3)).pending).toBe(0);
+  const scheduled = await trackReadback(3);
   await rhythm.click();
-  await expect.poll(async () => (await trackReadback(3)).gridLost).toBe(true);
+  // Two synchronized loops are still a valid clock. Silencing rhythm must
+  // not invalidate their grid or reset a scheduled recording's phase.
+  await expect.poll(phaseReadback).toBeNull();
+  await expect.poll(async () => (await trackReadback(3)).state).toBe(1);
+  expect(await trackReadback(3)).toMatchObject({
+    gridLost: false, operationId: scheduled.operationId, pending: -1,
+    appliedFrame: scheduled.pendingFrame, recordingStart: scheduled.pendingFrame,
+  });
+  const stop = trackElement(3).locator('.stop-disc');
+  await stop.dblclick({delay: 35});
+  await expect.poll(() => trackReadback(3)).toMatchObject({ state: 0, frames: 0, pending: -1 });
+  // An explicit cancellation still has to revoke the scheduled operation.
+  await rec(3).click();
+  await expect.poll(async () => (await trackReadback(3)).pending).toBe(0);
+  const cancelled = await trackReadback(3);
+  await stop.dblclick({delay: 35});
+  await expect.poll(() => page.evaluate(() => window.wasmQuantized.frame)).toBeGreaterThan(cancelled.pendingFrame);
   expect(await trackReadback(3)).toMatchObject({ state: 0, frames: 0, pending: -1 });
 
   await page.getByRole('button', { name: 'Stop all tracks' }).click();
@@ -149,7 +168,7 @@ try {
   }
   expect(await page.evaluate(() => window.wasmQuantized.acknowledgements.filter(ack => !ack.ok))).toEqual([]);
   expect(errors).toEqual([]);
-  console.log(`5192 Classic recorded ${rhythmTake.frames} and ${slaveTake.frames} PCM frames on Rhythm and master boundaries, and cancelled a stale armed start.`);
+  console.log(`${port} Classic recorded ${rhythmTake.frames} and ${slaveTake.frames} PCM frames, preserved the scheduled frame across rhythm mute, and cancelled a new armed start.`);
 } finally {
   await browser.close();
 }

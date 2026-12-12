@@ -34,7 +34,7 @@ test('Native semantic Memory atomically publishes five PCM loops, seven FX banks
     await expect(page.locator('.top-status-strip')).toContainText('NATIVE AUDIO READY', { timeout: 20_000 });
     const result = await page.evaluate(async () => {
       const load = (path: string) => (new Function('path', 'return import(path)') as (path: string) => Promise<any>)(path);
-      const [{ AudioEngine }, { encodeProjectArchive }] = await Promise.all([
+      const [{ AudioEngine }, { encodeProjectArchive, projectArchiveManifestSha256 }] = await Promise.all([
         load('/src/audio/AudioEngine.ts'), load('/src/audio/projectArchive.ts'),
       ]);
       const facade = AudioEngine.getInstance();
@@ -95,12 +95,27 @@ test('Native semantic Memory atomically publishes five PCM loops, seven FX banks
           fields['trackFx.banks'].value = structuredClone(settings.banks.slice(1));
         };
         synchronizeFields(document);
-        const first = await runtime.prepare(document, runtime.revision());
+        // A slot switch preserves the live monitoring route. An external
+        // project must still be refused before any import is staged.
+        const expectRejected = async (source?: 'slot') => {
+          try {
+            const unexpected = await runtime.prepare(document, runtime.revision(), source);
+            await unexpected.dispose();
+            return '';
+          } catch (error) { return error instanceof Error ? error.message : String(error); }
+        };
+        const staleManifestError = await expectRejected('slot');
+        // capture() described empty tracks. Bind the new five-track payload
+        // to its own manifest before testing the actual Memory transaction.
+        document.extensions.WEBRC.pcmManifestSha256 = await projectArchiveManifestSha256(document.archive);
+        const externalError = await expectRejected();
+        const generationBeforeSlot = generation;
+        const first = await runtime.prepare(document, runtime.revision(), 'slot');
         const staged = await originalFetch(`http://127.0.0.1:18755/v1/project/import/status?generation=${generation}`).then((response) => response.json());
         const during = await readStatus();
         await first.dispose();
         const cancelled = await readStatus();
-        const candidate = await runtime.prepare(document, runtime.revision());
+        const candidate = await runtime.prepare(document, runtime.revision(), 'slot');
         await candidate.commit(); timeline.push('application-resolved'); await candidate.dispose();
         const installed = await readStatus();
         const actualHashes = [];
@@ -115,7 +130,7 @@ test('Native semantic Memory atomically publishes five PCM loops, seven FX banks
         malformed.extensions.WEBRC.nativeMemory.banks[6][3].effectId = 'missing_memory_effect';
         synchronizeFields(malformed);
         let failure = '';
-        try { const rejected = await runtime.prepare(malformed, runtime.revision()); await rejected.dispose(); }
+        try { const rejected = await runtime.prepare(malformed, runtime.revision(), 'slot'); await rejected.dispose(); }
         catch (error) { failure = error instanceof Error ? error.message : String(error); }
         const retained = await readStatus();
         const settingsSignature = (status: any) => JSON.stringify({ levels: status.mixerLevels,
@@ -130,6 +145,8 @@ test('Native semantic Memory atomically publishes five PCM loops, seven FX banks
           retainedHashes.push(await hash(await response.arrayBuffer()));
         }
         return {
+          staleManifestError, externalError, generationBeforeSlot,
+          monitoring: [baseline, during, cancelled, installed, retained].map(status => status.monitoringEnabled),
           stagedState: staged.state,
           preparationUntouched: during.projectContentRevision === baseline.projectContentRevision && during.nativeTracks.every((track: any) => track.state === 'Empty'),
           cancellationUntouched: cancelled.projectContentRevision === baseline.projectContentRevision,
@@ -143,6 +160,10 @@ test('Native semantic Memory atomically publishes five PCM loops, seven FX banks
         };
       } finally { window.fetch = originalFetch; }
     });
+    expect(result.staleManifestError).toMatch(/PCM manifest/i);
+    expect(result.externalError).toMatch(/INPUT THRU off/i);
+    expect(result.generationBeforeSlot).toBe(0);
+    expect(result.monitoring).toEqual([true, true, true, true, true]);
     expect(result.stagedState).toBe('prepared');
     expect(result.preparationUntouched).toBe(true); expect(result.cancellationUntouched).toBe(true);
     expect(result.committedBeforeResolve).toBe(true);
