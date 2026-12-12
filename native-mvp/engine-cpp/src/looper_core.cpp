@@ -53,6 +53,10 @@ bool LooperCore::prepare(unsigned int sampleRate, std::size_t maxLoopSeconds, un
     if (frames > std::numeric_limits<std::size_t>::max() / preparedChannels) return false;
     const std::size_t samples = frames * preparedChannels;
     if (samples > loopBuffer_.max_size()) return false;
+    envelope_ = {};
+    tempo_ = {};
+    alignment_ = {};
+    configuredSpeed_ = -1;
 
     // Reconfiguring an identical prepared store only resets transport state;
     // it does not free/reallocate the committed pages on every stream start.
@@ -119,6 +123,65 @@ bool LooperCore::prepare(unsigned int sampleRate, std::size_t maxLoopSeconds, un
     return true;
 }
 
+bool LooperCore::setTempoPlayback(double ratio, bool keepPitch, bool atLoopEnd, int speed,
+                                  double referenceBeat, double framesPerBeat, double maxAdjustBeats) noexcept {
+    const bool align = !atLoopEnd && configuredSpeed_ >= 0 && speed >= 0 && speed != configuredSpeed_
+        && state_ == LooperState::Playing && finalizedFrames_ && !stopPending()
+        && referenceBeat >= 0 && framesPerBeat > 0 && maxAdjustBeats > 0
+        && !loopTransportConfig_.oneShot && loopTransportConfig_.mode == LoopTransportMode::Off
+        && !alignment_.remaining && tempo_.ratio() != ratio;
+    if (align) alignment_.tempo = tempo_;
+    if (!tempo_.set(ratio, keepPitch, atLoopEnd && state_ == LooperState::Playing)) return false;
+    configuredSpeed_ = speed;
+    if (!align) return true;
+
+    // SYNC ADJUST software policy (Parameter Guide p.4). Project the known
+    // downbeat into the phrase at its NEW speed and use the shortest circular
+    // distance, in output beats. Include exactly one beat or one measure.
+    // The guide does not prescribe an interpolation curve. Keep the outgoing
+    // reader alive for 5 ms to avoid a step when the new cursor takes over.
+    const double sourcePerBeat = framesPerBeat * ratio;
+    const double location = referenceBeat * sourcePerBeat;
+    if (!std::isfinite(location)) return true;
+    const double length = static_cast<double>(finalizedFrames_);
+    // A frame -> beat -> frame round trip may yield e.g. 16001.999999999998.
+    // Preserve real fractional phases but avoid reporting the previous frame.
+    const double nearest = std::round(location);
+    const double target = std::fmod(std::abs(location - nearest) < 1e-8 ? nearest : location, length);
+    const double delta = std::abs(std::remainder(target - tempo_.position(playhead_), length));
+    if (delta < 1e-8 || delta > sourcePerBeat * maxAdjustBeats + 1e-8) return true;
+    alignment_.head = playhead_;
+    alignment_.remaining = alignment_.total = std::max<std::size_t>(2U, sampleRate_ / 200U);
+    tempo_.seek(playhead_, target);
+    return true;
+}
+
+void LooperCore::setPlaybackModes(bool fadeIn, int stopMode, std::uint64_t inFrames, std::uint64_t outFrames) noexcept {
+    if (stopMode < Immediate || stopMode > LoopEnd) return;
+    stopMode_ = static_cast<StopMode>(stopMode);
+    fadeInFrames_ = fadeIn ? inFrames : 0U;
+    fadeOutFrames_ = outFrames;
+}
+
+void LooperCore::PlaybackEnvelope::apply(float& left, float& right) noexcept {
+    if (!remaining) return;
+    // Include both endpoints. A single frame lands directly on the target.
+    --remaining;
+    const double fraction = duration <= 1U ? 0.0 :
+        static_cast<double>(remaining) / static_cast<double>(duration - 1U);
+    gain = static_cast<float>(pendingStop == Fade ? fadeOutStart * fraction : 1.0 - fraction);
+    left *= gain;
+    right *= gain;
+}
+
+void LooperCore::stopPlayback() noexcept {
+    playhead_ = 0U;
+    alignment_ = {};
+    state_ = LooperState::Stopped;
+    envelope_ = {};
+    tempo_.reset();
+}
+
 void LooperCore::applyCommand(const Command& command) {
     switch (command.type) {
     case CommandType::Record:
@@ -135,8 +198,18 @@ void LooperCore::applyCommand(const Command& command) {
             state_ = finalizedFrames_ > 0 ? LooperState::Stopped : LooperState::Empty;
             recordingMirror_ = nullptr; recordingMirrorFrames_ = 0U;
         } else if (state_ == LooperState::Playing || state_ == LooperState::Overdubbing) {
-            playhead_ = 0;
-            state_ = LooperState::Stopped;
+            if (stopPending() || stopMode_ == Immediate || (stopMode_ == Fade && !fadeOutFrames_)) {
+                stopPlayback();
+                break;
+            }
+            // Stop writing overdub PCM immediately. Only the existing phrase
+            // continues until its last frame or the end of the fade.
+            state_ = LooperState::Playing;
+            envelope_.pendingStop = stopMode_;
+            if (stopMode_ == Fade) {
+                envelope_.fadeOutStart = envelope_.gain;
+                envelope_.duration = envelope_.remaining = fadeOutFrames_;
+            }
         }
         break;
     case CommandType::FinishRecording:
@@ -160,22 +233,17 @@ void LooperCore::applyCommand(const Command& command) {
     case CommandType::ConfirmRecordTempoProvenance:
         break; // Owned by NativeAudioCore, not an individual looper.
     case CommandType::Play:
-        if (state_ == LooperState::Playing && loopTransportConfig_.oneShot && finalizedFrames_ > 0U) {
-            playhead_ = 0U;
-            vinylReadPosition_ = 0.0;
-            vinylSpeedRatio_ = 1.0;
-            vinylAcceleration_ = 0.0;
-            previousLoopTransportConfig_ = LoopTransportConfig{};
-            previousBeatShiftOffsetSamples_ = 0.0;
-            fadeStartVinylPosition_ = 0.0;
-            fadeStartVinylSpeed_ = 1.0;
-            transportFadeRemaining_ = loopTransportConfig_.mode == LoopTransportMode::Off ? 0U : transportFadeFrames_;
-        }
-        if (state_ == LooperState::Stopped && finalizedFrames_ > 0) {
+        if (finalizedFrames_ > 0U && (state_ == LooperState::Stopped ||
+            (state_ == LooperState::Playing && loopTransportConfig_.oneShot))) {
+            tempo_.reset();
+            envelope_ = {};
+            envelope_.duration = envelope_.remaining = fadeInFrames_;
+            if (fadeInFrames_) envelope_.gain = 0.0f;
             playhead_ = 0;
             vinylReadPosition_ = 0.0;
             vinylSpeedRatio_ = 1.0;
             vinylAcceleration_ = 0.0;
+            transportFadeRemaining_ = 0U;
             // A transport configured before recording may have had its
             // pending fade cleared with the old loop. Re-enter from the
             // canonical head over the configured short fade when playback
@@ -192,8 +260,11 @@ void LooperCore::applyCommand(const Command& command) {
         }
         break;
     case CommandType::ToggleOverdub:
-        if (loopTransportConfig_.oneShot || loopTransportConfig_.reverse) break;
+        if (stopPending() || loopTransportConfig_.oneShot || loopTransportConfig_.reverse) break;
         if (state_ == LooperState::Playing) {
+            // Overdub always writes sequentially on the canonical PCM cursor.
+            alignment_ = {};
+            tempo_.reset();
             state_ = LooperState::Overdubbing;
         } else if (state_ == LooperState::Overdubbing) {
             state_ = LooperState::Playing;
@@ -235,6 +306,7 @@ bool LooperCore::setLoopTransportConfig(const LoopTransportConfig& config) noexc
         loopTransportConfig_.brakePercent == config.brakePercent &&
         loopTransportConfig_.vinylMixPercent == config.vinylMixPercent) return true;
 
+    if (config.mode != LoopTransportMode::Off) alignment_ = {};
     const bool currentlyAudible = state_ == LooperState::Playing;
     previousLoopTransportConfig_ = currentlyAudible ? loopTransportConfig_ : LoopTransportConfig{};
     previousBeatShiftOffsetSamples_ = currentlyAudible ? beatShiftOffsetSamples_ : 0.0;
@@ -264,30 +336,40 @@ bool LooperCore::setDubMode(NativeDubMode mode) noexcept {
 }
 
 LooperCore::PlaybackCursor LooperCore::playbackCursor() const noexcept {
-    return {playhead_, transportFadeRemaining_, vinylReadPosition_, vinylSpeedRatio_, vinylAcceleration_};
+    return {playhead_, transportFadeRemaining_, vinylReadPosition_, vinylSpeedRatio_, vinylAcceleration_, tempo_, alignment_};
 }
 
 void LooperCore::commitPlaybackCursor(const PlaybackCursor& cursor) noexcept {
     playhead_ = cursor.playhead; transportFadeRemaining_ = cursor.fadeRemaining;
     vinylReadPosition_ = cursor.vinylPosition; vinylSpeedRatio_ = cursor.vinylSpeed;
     vinylAcceleration_ = cursor.vinylAcceleration;
+    tempo_ = cursor.tempo;
+    alignment_ = cursor.alignment;
 }
 
-void LooperCore::readPlayingFrame(PlaybackCursor& cursor, float& left, float& right) const noexcept {
+bool LooperCore::readPlayingFrame(PlaybackCursor& cursor, PlaybackEnvelope& envelope,
+    float& left, float& right) const noexcept {
     left = right = 0.0f;
-    if (finalizedFrames_ == 0U || cursor.playhead >= finalizedFrames_) return;
+    if (finalizedFrames_ == 0U || cursor.playhead >= finalizedFrames_) return true;
     const bool transported = loopTransportConfig_.mode == LoopTransportMode::BeatShift ||
         loopTransportConfig_.mode == LoopTransportMode::VinylFlick ||
         (cursor.fadeRemaining > 0U && previousLoopTransportConfig_.mode != LoopTransportMode::Off);
     if (!transported) {
-        const auto sourceFrame = loopTransportConfig_.reverse
-            ? finalizedFrames_ - 1U - cursor.playhead : cursor.playhead;
-        const auto offset = sourceFrame * channels_;
-        left = loopBuffer_[offset];
-        right = channels_ == 2U ? loopBuffer_[offset + 1U] : left;
+        cursor.tempo.read(loopBuffer_.data(), finalizedFrames_, channels_, sampleRate_,
+            cursor.playhead, loopTransportConfig_.reverse, left, right);
+        auto& fade = cursor.alignment;
+        if (fade.remaining) {
+            float oldLeft, oldRight;
+            fade.tempo.read(loopBuffer_.data(), finalizedFrames_, channels_, sampleRate_,
+                fade.head, loopTransportConfig_.reverse, oldLeft, oldRight);
+            fade.tempo.advance(fade.head, finalizedFrames_, false);
+            const float mix = static_cast<float>(--fade.remaining) / static_cast<float>(fade.total - 1);
+            left += (oldLeft - left) * mix;
+            right += (oldRight - right) * mix;
+        }
     } else {
-        readLoopAt(static_cast<double>(cursor.playhead), false, left, right);
-        const double canonicalPosition = static_cast<double>(cursor.playhead);
+        const double canonicalPosition = cursor.tempo.position(cursor.playhead);
+        readLoopAt(canonicalPosition, false, left, right);
         double transportedPosition = canonicalPosition;
         bool transportedLagrange = false;
         if (loopTransportConfig_.mode == LoopTransportMode::BeatShift) {
@@ -344,11 +426,10 @@ void LooperCore::readPlayingFrame(PlaybackCursor& cursor, float& left, float& ri
         advanceVinylPlatter(cursor);
         cursor.vinylPosition = wrappedLoopPosition(cursor.vinylPosition + cursor.vinylSpeed);
     }
-    if (loopTransportConfig_.oneShot) {
-        ++cursor.playhead;
-    } else {
-        cursor.playhead = (cursor.playhead + 1U) % finalizedFrames_;
-    }
+    envelope.apply(left, right);
+    const bool wrapped = cursor.tempo.advance(cursor.playhead, finalizedFrames_, loopTransportConfig_.oneShot);
+    return (wrapped && (loopTransportConfig_.oneShot || envelope.pendingStop == LoopEnd)) ||
+        (envelope.pendingStop == Fade && !envelope.remaining);
 }
 
 bool LooperCore::previewPlayback(float* destination, unsigned int frames,
@@ -358,13 +439,15 @@ bool LooperCore::previewPlayback(float* destination, unsigned int frames,
     std::fill_n(destination, static_cast<std::size_t>(frames) * outputChannels, 0.0f);
     if ((state_ != LooperState::Playing && state_ != LooperState::Overdubbing) || finalizedFrames_ == 0U) return false;
     if (state_ == LooperState::Overdubbing && dubMode_ == NativeDubMode::Replace2) return false;
+    auto envelope = envelope_;
     if (state_ == LooperState::Playing) {
         auto cursor = playbackCursor();
         for (unsigned int frame = 0U; frame < frames; ++frame) {
-            if (loopTransportConfig_.oneShot && cursor.playhead >= finalizedFrames_) break;
-            float left, right; readPlayingFrame(cursor, left, right);
+            float left, right;
+            const bool ended = readPlayingFrame(cursor, envelope, left, right);
             destination[static_cast<std::size_t>(frame) * outputChannels] = left;
             if (outputChannels == 2U) destination[static_cast<std::size_t>(frame) * 2U + 1U] = right;
+            if (ended) break;
         }
     } else {
         // The overdub renderer reads its canonical playhead directly rather
@@ -374,8 +457,9 @@ bool LooperCore::previewPlayback(float* destination, unsigned int frames,
         std::size_t previewHead = playhead_;
         for (unsigned int frame = 0U; frame < frames; ++frame) {
             const std::size_t offset = previewHead * channels_;
-            const float left = loopBuffer_[offset];
-            const float right = channels_ == 2U ? loopBuffer_[offset + 1U] : left;
+            float left = loopBuffer_[offset];
+            float right = channels_ == 2U ? loopBuffer_[offset + 1U] : left;
+            envelope.apply(left, right);
             destination[static_cast<std::size_t>(frame) * outputChannels] = left;
             if (outputChannels == 2U) destination[static_cast<std::size_t>(frame) * 2U + 1U] = right;
             if (++previewHead == finalizedFrames_) previewHead = 0U;
@@ -430,8 +514,9 @@ ProcessStats LooperCore::process(
 
         float playbackLeft = 0.0f;
         float playbackRight = 0.0f;
+        bool ended = false;
         if (state_ == LooperState::Playing) {
-            readPlayingFrame(cursor, playbackLeft, playbackRight);
+            ended = readPlayingFrame(cursor, envelope_, playbackLeft, playbackRight);
             cursorAdvanced = true;
         } else if (state_ == LooperState::Overdubbing && finalizedFrames_ > 0U && playhead_ < finalizedFrames_) {
             const auto loopOffset = playhead_ * channels_;
@@ -467,9 +552,9 @@ ProcessStats LooperCore::process(
         } else if (state_ == LooperState::Playing) {
             outputLeft = playbackLeft + (monitoringEnabled_ ? monitorLeft : 0.0f);
             outputRight = playbackRight + (monitoringEnabled_ ? monitorRight : 0.0f);
-            if (loopTransportConfig_.oneShot && cursor.playhead >= finalizedFrames_) {
-                state_ = LooperState::Stopped;
-                cursor.playhead = 0U;
+            if (ended) {
+                cursorAdvanced = false;
+                stopPlayback();
             }
         } else if (state_ == LooperState::Overdubbing) {
             const float storedLeft = dubMode_ == NativeDubMode::Overdub
@@ -490,6 +575,7 @@ ProcessStats LooperCore::process(
             // REPLACE1 retains the prerecorded track in the audible path while
             // its PCM is being overwritten. REPLACE2 mutes that loop reader;
             // both modes preserve the established live-monitor tap.
+            envelope_.apply(playbackLeft, playbackRight);
             outputLeft = clampSample(playbackLeft + monitorLeft);
             outputRight = clampSample(playbackRight + monitorRight);
         } else {
@@ -681,6 +767,10 @@ LoopMetadata LooperCore::metadata() const noexcept {
 }
 
 void LooperCore::restoreMetadata(const LoopMetadata& metadata) noexcept {
+    envelope_ = {};
+    alignment_ = {};
+    configuredSpeed_ = -1;
+    tempo_.reset();
     state_ = metadata.state;
     recordedFrames_ = std::min(metadata.recordedFrames, capacityFrames_);
     finalizedFrames_ = std::min(metadata.finalizedFrames, capacityFrames_);
@@ -721,6 +811,10 @@ bool LooperCore::swapImportedStereoStorage(
     // the old full-capacity store in the staging transaction for control-side
     // reclamation after this callback acknowledges the commit.
     loopBuffer_.swap(fullCapacitySamples);
+    envelope_ = {};
+    tempo_ = {};
+    alignment_ = {};
+    configuredSpeed_ = -1;
     state_ = frames == 0U ? LooperState::Empty : LooperState::Stopped;
     recordedFrames_ = frames;
     finalizedFrames_ = frames;
@@ -783,6 +877,10 @@ bool LooperCore::writeEmptyStereoLoopSlice(const float* source, std::size_t firs
 }
 
 void LooperCore::clearLoop() {
+    envelope_ = {};
+    tempo_ = {};
+    alignment_ = {};
+    configuredSpeed_ = -1;
     recordingMirror_ = nullptr; recordingMirrorFrames_ = 0U;
     setOverdubMirror(nullptr, 0U);
     state_ = LooperState::Empty;
