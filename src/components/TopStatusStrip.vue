@@ -80,9 +80,9 @@ import type { AudioUiStatus } from '../audio/AudioEngine';
 import { useUiLanguage } from '../composables/useUiLanguage';
 import UiDiagnosticText from './UiDiagnosticText.vue';
 
+import { deskEnabled as wiring } from '../composables/deskSettings';
 import { powerLight } from '../composables/panelPreferences';
 
-const wiring = new URLSearchParams(window.location.search).get('wiring') === '1';
 const { preference, setLanguage, t, feedback } = useUiLanguage();
 const controls = useRc505Controls();
 const quickClearError = ref(false);

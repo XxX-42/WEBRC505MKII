@@ -1,6 +1,6 @@
 # OnlineRC 桌面接线
 
-从 [浏览器接线页](http://127.0.0.1:5190/?audio=browser&ui=classic&wiring=1) 或 [本机接线页](http://127.0.0.1:5190/?audio=native&ui=classic&wiring=1) 进入。无 `wiring=1` 时保留原来的音频设置。设备名称和通道取决于这台电脑提供的接口。
+从 [本机接线页](http://127.0.0.1:5192/?audio=native&ui=classic&wiring=1) 或 [浏览器接线页](http://127.0.0.1:5192/?audio=browser&ui=classic&wiring=1) 进入。本机模式只使用接线面板，旧链接会自动更新为接线页地址。浏览器模式仍可按需启用接线页。设备名称和通道取决于这台电脑提供的接口。
 
 ## 先接一对输入和输出
 

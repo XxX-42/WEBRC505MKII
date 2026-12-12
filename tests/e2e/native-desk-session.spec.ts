@@ -24,7 +24,9 @@ test('Native desktop routing survives closing the UI and reopening an empty desk
     // Even a production preview must never send this test to a real host.
     await context.route('http://127.0.0.1:17755/**', route =>
       route.continue({ url: route.request().url().replace(':17755/', ':18755/') }));
-    await page.goto(url);
+    await page.goto('/?audio=native&ui=classic');
+    await expect(page).toHaveURL(url);
+    await expect(page.getByTestId('wiring-scene')).toHaveCount(1);
     const ui = (name: string) => page.getByTestId(name);
     await ui('desk-audio').click();
     await ui('desk-mode').selectOption('select');

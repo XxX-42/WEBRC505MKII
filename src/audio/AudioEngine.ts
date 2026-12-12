@@ -27,10 +27,11 @@ import type { NativeProjectImportCommitReceipt, ProjectArchive, ProjectRestoreOp
 import { Transport } from '../core/Transport';
 import { unsupportedTrackMarkState, type TrackMarkState, type TrackMarkActionResult } from './TrackMark';
 import type { TrackFxApplyStatus } from './TrackFxApplyStatus';
+import { AUDIO_MODE_KEY, resolveInitialMode, type AudioMode } from './audioMode';
+
 export type TrackFxMidiTarget = OscVocMidiTarget & { trackId?: number };
 export type { OscVocMidiTarget } from './nativeOscVocMidi';
-
-export type AudioMode = 'native' | 'browser';
+export type { AudioMode } from './audioMode';
 export type AudioBackend = NativeBackend | 'BROWSER';
 export type EngineTrack = TrackAudio | NativeTrackProxy;
 
@@ -156,20 +157,6 @@ export interface TrackFxStatus {
 }
 
 export type NativeUiStatus = AudioUiStatus;
-
-const AUDIO_MODE_KEY = 'webrc505_audio_mode';
-
-function resolveInitialMode(): AudioMode {
-  const params = new URLSearchParams(window.location.search);
-  const requested = params.get('audio');
-  if (requested === 'browser' || requested === 'native') {
-    localStorage.setItem(AUDIO_MODE_KEY, requested);
-    return requested;
-  }
-
-  const stored = localStorage.getItem(AUDIO_MODE_KEY);
-  return stored === 'browser' ? 'browser' : 'native';
-}
 
 function mapNativeDevices(devices: NativeDeviceInfo[]): AudioDeviceInfo[] {
   return devices.map((device) => ({
