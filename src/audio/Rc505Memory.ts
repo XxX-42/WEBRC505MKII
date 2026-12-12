@@ -1,4 +1,4 @@
-import { decodeProjectArchive, encodeProjectArchive, PROJECT_ARCHIVE_DEFAULT_TRANSPORT, PROJECT_ARCHIVE_LIMITS } from './projectArchive';
+import { decodeProjectArchive, encodeProjectArchive, projectArchiveManifestSha256, PROJECT_ARCHIVE_DEFAULT_TRANSPORT, PROJECT_ARCHIVE_LIMITS } from './projectArchive';
 import { withProjectArchiveMutationLock } from './projectArchiveMutationLock';
 
 export type Rc505Json = null | boolean | number | string | Rc505Json[] | { [key: string]: Rc505Json };
@@ -76,7 +76,14 @@ export function validateRc505MemoryMetadata(value: unknown): asserts value is Om
     }
   }
 }
+export async function assertMemoryArchiveIdentity(document: Rc505MemoryDocument): Promise<void> {
+  const expected = document.extensions.WEBRC.pcmManifestSha256;
+  if (expected !== undefined && expected !== await projectArchiveManifestSha256(document.archive)) {
+    throw new Error('Memory track audio or original tempo does not match its saved PCM manifest.');
+  }
+}
 async function validateArchive(document: Rc505MemoryDocument): Promise<void> {
+  await assertMemoryArchiveIdentity(document);
   const archive = await decodeProjectArchive(document.archive);
   if (archive.bpm !== document.semantics.tempo || archive.transport.timeSignatureNumerator !== document.semantics.meter[0]
     || archive.transport.timeSignatureDenominator !== document.semantics.meter[1]) {
@@ -314,12 +321,14 @@ export class Rc505Memory {
         transport: { ...PROJECT_ARCHIVE_DEFAULT_TRANSPORT, timeSignatureNumerator: live.transport.timeSignatureNumerator,
           timeSignatureDenominator: live.transport.timeSignatureDenominator },
       }, { version: live.version });
-      document = { ...incumbent, name, memoryNumber: options.slot, archive: empty };
+      document = { ...incumbent, name, memoryNumber: options.slot, archive: empty,
+        extensions: { WEBRC: { ...incumbent.extensions.WEBRC, pcmManifestSha256: await projectArchiveManifestSha256(empty) } } };
     }
     if (archive && bytes) {
       // Legacy files carry PCM/transport only. Keep the incumbent authored configuration.
       const label = [...archive.name.replace(/[\u0000-\u001f\u007f]/g, '')].slice(0, 12).join('');
       document = { ...incumbent, archive: bytes, memoryNumber: null, name: label,
+        extensions: { WEBRC: { ...incumbent.extensions.WEBRC, pcmManifestSha256: await projectArchiveManifestSha256(bytes) } },
         semantics: { ...incumbent.semantics, tempo: archive.bpm,
           meter: [archive.transport.timeSignatureNumerator, archive.transport.timeSignatureDenominator] } };
     }

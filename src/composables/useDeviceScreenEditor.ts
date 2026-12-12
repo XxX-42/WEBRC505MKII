@@ -1,5 +1,6 @@
 import { findOfficialRuntimeParameter, mergeOfficialParameterEdit, officialParameterDomain, resolveOfficialEffect } from '../audio/fx/official/parameters';
 import { computed, onScopeDispose, reactive, ref, watch } from 'vue';
+import { clearFxKnobPreview, fxKnobMode, setFxKnobMode } from './useRc505FxKnobMode';
 import { AudioEngine, type AudioDeviceInfo, type AudioDeviceSelection } from '../audio/AudioEngine';
 import { NativeProjectImportIndeterminateError, NativeProjectImportOutcomeUnknownError } from '../audio/NativeBridgeClient';
 import { ProjectMemory, type NativeProjectImportRecoveryOption } from '../audio/projectMemory';
@@ -28,6 +29,7 @@ import { useRhythmUiControls, rhythmUiState } from './rhythmUiState';
 import { useTrackFxTargetState } from './useTrackFxTargetState';
 import type { DeviceEditorPanel } from './createEnhancedDevicePanel';
 import { useRc505Controls } from './useRc505Controls';
+import { useRc505SettingFields } from './useRc505SettingFields';
 import { resolveNativeFxReadback } from '../ui/rc505/Rc505FxReadback';
 import { useRc505FxSwitchSettings } from './useRc505FxSwitchSettings';
 import { assertTrackFxApplyConfirmed } from '../audio/TrackFxApplyStatus';
@@ -37,6 +39,7 @@ import { useRc505LoopStatusColors } from './useRc505LoopStatusColors';
 import { RC505_LOOP_STATUS_PALETTE, type Rc505LoopStatusState } from '../ui/rc505/rc505ControlTypes';
 import { fullRc505FieldValue, rc505LcdFieldText } from '../ui/rc505/Rc505LcdFieldText';
 import { classicFxTypeLabel, rc505FxTypeChoices } from '../ui/rc505/rc505FxTypeChoices';
+import { rememberClassicFxSelection } from '../ui/rc505/rc505FxKnob';
 import { rc505FxLcdPages, rc505FxMixedEncoder } from '../ui/rc505/rc505FxLcdPages';
 
 export type DeviceScreenFieldKind = 'number' | 'enum' | 'boolean' | 'action';
@@ -271,6 +274,10 @@ export function useDeviceScreenEditor(options: DeviceScreenEditorOptions = {}) {
   const classic = options.surface === 'classic';
   const previewFx = classic && options.preview ? useClassicPanelPreview().fx : undefined;
   const inPreview = () => previewFx !== undefined && options.preview?.() === true;
+  if (previewFx) {
+    watch(inPreview, clearFxKnobPreview, { flush: 'sync' });
+    onScopeDispose(clearFxKnobPreview);
+  }
   const fxTargets = (location: FxLocation) => inPreview() ? previewFx?.[location] : undefined;
   const fxOptions = (location: FxLocation) => {
     const preview = fxTargets(location);
@@ -361,6 +368,8 @@ export function useDeviceScreenEditor(options: DeviceScreenEditorOptions = {}) {
   // Only the editor that issued a write may keep turning through its pending ACK.
   const dialWrites = reactive(new Map<string, { target: number; done: Promise<void> }>());
   const dialIdentity = () => engine.getMixerControlIdentity?.() ?? engine.getMode?.();
+  const rc505Bindings = useRc505SettingFields(engine, inPreview, () => currentTrackId.value,
+    () => { statusRevision.value; return String(dialIdentity()); }, () => semanticMemory.state.busy);
   const dialKey = (field: string) => `${dialIdentity()}:${currentTrackId.value}:${field}`;
   watch([() => device.state.page, pageIndex, currentTrackId, () => semanticMemory.state.busy,
     () => { statusRevision.value; return dialIdentity(); }], () => dialWrites.clear(), { flush: 'sync' });
@@ -373,6 +382,8 @@ export function useDeviceScreenEditor(options: DeviceScreenEditorOptions = {}) {
       return current.done;
     }
     const entry = reactive({ target: value, done: Promise.resolve() });
+    const mode = engine.getMode();
+    const identity = dialIdentity();
     dialWrites.set(key, entry);
     entry.done = (async () => {
       try {
@@ -381,7 +392,7 @@ export function useDeviceScreenEditor(options: DeviceScreenEditorOptions = {}) {
           sent = entry.target;
           await write(sent);
         } while (dialWrites.get(key) === entry && entry.target !== sent && !semanticMemory.state.busy
-          && engine.getMode() === 'native' && !inPreview());
+          && mode === engine.getMode() && identity === dialIdentity() && !inPreview());
       } finally {
         if (dialWrites.get(key) === entry) dialWrites.delete(key);
       }
@@ -495,6 +506,7 @@ export function useDeviceScreenEditor(options: DeviceScreenEditorOptions = {}) {
         }
       }
       if (!sameType) {
+        rememberClassicFxSelection(row);
         if (target === 'input' && engine.getMode() === 'browser' && isBrowserInputFilter(choice.type)) {
           row.value = row.namedParametersByType?.[choice.type]?.official_cutoff ?? DEFAULT_BROWSER_INPUT_FILTER_CUTOFF;
         }
@@ -1147,6 +1159,10 @@ export function useDeviceScreenEditor(options: DeviceScreenEditorOptions = {}) {
             if (dubModeBusy()) throw new Error('Finish recording before changing DUB MODE.');
             await engine.setNativeDubMode(bounceTarget, dubModes[target]!);
           });
+          if ('setWasmTrackMode' in audioTrack) return submitDial(dubKey, value, async target => {
+            if (dubModeBusy()) throw new Error('Finish recording before changing DUB MODE.');
+            await audioTrack.setWasmTrackMode({ dubMode: dubModes[target]! });
+          });
           audioTrack.track.dubMode = mode;
         }, { encoderValue: dubWrite?.target, disabled: dubModeBusy() || (engine.getMode() === 'native' && (!nativeDubMode || nativeDubPending)),
           reason: engine.getMode() === 'native'
@@ -1166,33 +1182,38 @@ export function useDeviceScreenEditor(options: DeviceScreenEditorOptions = {}) {
       reason: !bounce ? 'Bounce is unavailable in this audio mode.' : bounceBusy ? 'Finish recording or overdubbing before changing Bounce.' : engine.getMode() === 'native' ? 'Native Bounce reads the pre-insert track playback tap; hardware FX placement is unverified.' : 'Browser source audio is taken before Track FX.' }));
     const loopSyncBusy = !!(audioTrack as { historyBusy?: boolean } | undefined)?.historyBusy
       || audioTrack?.state === 'RECORDING' || audioTrack?.state === 'OVERDUBBING';
-    const nativeLoopSyncAvailable = engine.getMode() === 'native' && engine.getRecordPlaySettings?.().quantizeAvailable === true;
-    const nativeLoopSyncQuantizeReady = engine.getMode() !== 'native' || engine.getRecordPlaySettings?.().quantize === 'MEASURE';
-    const loopSyncValue = engine.getMode() === 'native' ? engine.getTrackLoopSync?.(bounceTarget) === true : audioTrack?.track.loopSyncSw === 'ON';
-    const nativeLoopSyncHasIncumbent = engine.getMode() === 'native' && !loopSyncValue && audioTrack?.state !== 'EMPTY';
-    fields.push(makeBooleanField('track-loop-sync', 'LOOP SYNC SW', loopSyncValue, (enabled) => {
-      if (currentTrackId.value !== bounceTarget) throw new Error('Track selection changed; select the track again.');
-      if (engine.getMode() === 'native') {
-        if (!audioTrack || (enabled && (!nativeLoopSyncAvailable || !nativeLoopSyncQuantizeReady))) throw new Error('Native LOOP SYNC requires the Native Rhythm measure source and REC QUANTIZE MEASURE.');
-        return engine.setTrackLoopSync(bounceTarget, enabled);
-      }
-      if (!audioTrack) throw new Error('Loop sync is unavailable in this audio mode.');
-      if ((audioTrack as { historyBusy?: boolean }).historyBusy || audioTrack.state === 'RECORDING' || audioTrack.state === 'OVERDUBBING') {
-        throw new Error('Finish recording or overdubbing before changing loop sync.');
-      }
-      audioTrack.track.loopSyncSw = enabled ? 'ON' : 'OFF';
-      audioTrack.updateSettings();
-    }, { disabled: !audioTrack || loopSyncBusy || (engine.getMode() === 'native' && !loopSyncValue && (!nativeLoopSyncAvailable || nativeLoopSyncHasIncumbent || !nativeLoopSyncQuantizeReady)),
-      reason: loopSyncBusy ? 'Finish recording or overdubbing before changing loop sync.' : engine.getMode() === 'native' && nativeLoopSyncHasIncumbent
-        ? 'This Native Rhythm slice can enable LOOP SYNC only on an empty track to preserve the existing phrase.' : engine.getMode() === 'native'
-        ? loopSyncValue && !nativeLoopSyncAvailable
-          ? 'Native Rhythm phase is unavailable. LOOP SYNC can be disabled here; synchronized transport remains unavailable.'
-          : !nativeLoopSyncQuantizeReady
-            ? 'Set REC QUANTIZE to MEASURE before enabling Native LOOP SYNC; OFF stop-length behavior is unavailable.'
-            : nativeLoopSyncAvailable
-              ? 'Native Rhythm-only slice: MEASURE starts recording and measure STOP finalizes it. LOOP SYNC PLAY remains unavailable until each track retains phase provenance; REC QUANTIZE OFF and manual LOOP LENGTH are also unavailable.'
-              : 'Native LOOP SYNC requires a running Native Rhythm measure source.'
-        : '' }));
+    const bindings = rc505Bindings();
+    const { transport, loop, tempo, inputs } = bindings.trackPages();
+    if (bindings.available) fields.push(loop[2]!);
+    else {
+      const nativeLoopSyncAvailable = engine.getMode() === 'native' && engine.getRecordPlaySettings?.().quantizeAvailable === true;
+      const nativeLoopSyncQuantizeReady = engine.getMode() !== 'native' || engine.getRecordPlaySettings?.().quantize === 'MEASURE';
+      const loopSyncValue = engine.getMode() === 'native' ? engine.getTrackLoopSync?.(bounceTarget) === true : audioTrack?.track.loopSyncSw === 'ON';
+      const nativeLoopSyncHasIncumbent = engine.getMode() === 'native' && !loopSyncValue && audioTrack?.state !== 'EMPTY';
+      fields.push(makeBooleanField('track-loop-sync', 'LOOP SYNC SW', loopSyncValue, (enabled) => {
+        if (currentTrackId.value !== bounceTarget) throw new Error('Track selection changed; select the track again.');
+        if (engine.getMode() === 'native') {
+          if (!audioTrack || (enabled && (!nativeLoopSyncAvailable || !nativeLoopSyncQuantizeReady))) throw new Error('Native LOOP SYNC requires the Native Rhythm measure source and REC QUANTIZE MEASURE.');
+          return engine.setTrackLoopSync(bounceTarget, enabled);
+        }
+        if (!audioTrack) throw new Error('Loop sync is unavailable in this audio mode.');
+        if ((audioTrack as { historyBusy?: boolean }).historyBusy || audioTrack.state === 'RECORDING' || audioTrack.state === 'OVERDUBBING') {
+          throw new Error('Finish recording or overdubbing before changing loop sync.');
+        }
+        audioTrack.track.loopSyncSw = enabled ? 'ON' : 'OFF';
+        audioTrack.updateSettings();
+      }, { disabled: !audioTrack || loopSyncBusy || (engine.getMode() === 'native' && !loopSyncValue && (!nativeLoopSyncAvailable || nativeLoopSyncHasIncumbent || !nativeLoopSyncQuantizeReady)),
+        reason: loopSyncBusy ? 'Finish recording or overdubbing before changing loop sync.' : engine.getMode() === 'native' && nativeLoopSyncHasIncumbent
+          ? 'This Native Rhythm slice can enable LOOP SYNC only on an empty track to preserve the existing phrase.' : engine.getMode() === 'native'
+          ? loopSyncValue && !nativeLoopSyncAvailable
+            ? 'Native Rhythm phase is unavailable. LOOP SYNC can be disabled here; synchronized transport remains unavailable.'
+            : !nativeLoopSyncQuantizeReady
+              ? 'Set REC QUANTIZE to MEASURE before enabling Native LOOP SYNC; OFF stop-length behavior is unavailable.'
+              : nativeLoopSyncAvailable
+                ? 'Native Rhythm-only slice: MEASURE starts recording and measure STOP finalizes it. LOOP SYNC PLAY remains unavailable until each track retains phase provenance; REC QUANTIZE OFF and manual LOOP LENGTH are also unavailable.'
+                : 'Native LOOP SYNC requires a running Native Rhythm measure source.'
+          : '' }));
+    }
     const oneShotBusy = loopSyncBusy || (audioTrack?.state !== undefined && audioTrack.state !== 'EMPTY' && audioTrack.state !== 'STOPPED');
     const nativeOneShot = engine.getMode() === 'native' ? engine.getNativeOneShot?.(bounceTarget) ?? null : null;
     const nativeTrackState = engine.getMode() === 'native' ? engine.getNativeTrackState?.(bounceTarget) ?? null : null;
@@ -1218,6 +1239,7 @@ export function useDeviceScreenEditor(options: DeviceScreenEditorOptions = {}) {
       if ((audioTrack as { historyBusy?: boolean }).historyBusy || (audioTrack.state !== 'EMPTY' && audioTrack.state !== 'STOPPED')) {
         throw new Error('Stop the track before changing 1SHOT.');
       }
+      if ('setWasmTrackMode' in audioTrack) return audioTrack.setWasmTrackMode({ oneShot: enabled ? 'ON' : 'OFF' });
       audioTrack.track.oneShot = enabled ? 'ON' : 'OFF';
       audioTrack.updateSettings();
     }, { disabled: oneShotDisabled,
@@ -1226,35 +1248,23 @@ export function useDeviceScreenEditor(options: DeviceScreenEditorOptions = {}) {
           : nativeOneShotBusy ? 'Stop the track before changing 1SHOT.' : ''
         : oneShotBusy ? 'Stop the track before changing 1SHOT.' : '' }));
     if (!classic) return chunks(fields);
-    const setting = (id: string, label: string, readback?: string): DeviceScreenField => {
+    const setting = (id: string, label: string): DeviceScreenField => {
       const key = 'track-' + id;
       const field = fields.find(item => item.key === key)
-        ?? makeEnumField(key, label, 0, [{ value: 0, label: readback ?? '--' }], () => {}, {
+        ?? makeEnumField(key, label, 0, [{ value: 0, label: '--' }], () => {}, {
           disabled: true, reason: 'The current audio runtime does not expose this RC-505 track control.',
         });
       switch (id) {
         case 'level': return { ...field, shortLabel: 'PLAY\nLEVEL' };
-        case 'start-mode':
-        case 'stop-mode':
-          return readback === 'IMMEDIATE' ? { ...field, shortValue: 'IMME-\nDIATE' } : field;
-        case 'tempo-sync': return { ...field, shortLabel: 'TEMPO\nSYNC SW' };
         case 'loop-sync': return { ...field, shortLabel: 'LOOP\nSYNC SW' };
-        case 'loop-sync-mode': return { ...field, shortLabel: 'SYNC\nMODE' };
         default: return field;
       }
     };
-    const browserSettings = engine.getMode() === 'browser' ? audioTrack?.track : undefined;
-    const measure = browserSettings?.measure;
+    if (!bindings.available) loop[2] = setting('loop-sync', 'LOOP SYNC SW');
     return [
       [setting('reverse', 'REVERSE'), setting('one-shot', '1SHOT'), setting('pan', 'PAN'), setting('level', 'PLAY LEVEL')],
-      [setting('start-mode', 'START MODE', browserSettings?.startMode), setting('stop-mode', 'STOP MODE', browserSettings?.stopMode),
-        setting('dub-mode', 'DUB MODE'), setting('fx-apply', 'FX')],
-      [setting('play-mode', 'PLAY MODE'), setting('measure', 'MEASURE', measure?.type === 'NOTE' ? String(measure.value) : measure?.type),
-        setting('loop-sync', 'LOOP SYNC SW'), setting('loop-sync-mode', 'LOOP SYNC MODE')],
-      [setting('tempo-sync', 'TEMPO SYNC SW', browserSettings?.tempoSyncSw), setting('tempo-sync-mode', 'MODE'),
-        setting('tempo-sync-speed', 'SPEED'), setting('bounce-in', 'BOUNCE IN')],
-      [setting('input-mic1', 'MIC 1'), setting('input-mic2', 'MIC 2'), setting('input-inst1-l', 'INST1 L'),
-        setting('input-inst1-r', 'INST1 R'), setting('input-inst2', 'INST2'), setting('input-rhythm', 'RHYTHM')],
+      [...transport, setting('dub-mode', 'DUB MODE'), setting('fx-apply', 'FX')],
+      loop, [...tempo, setting('bounce-in', 'BOUNCE IN')], inputs,
     ];
   }
 
@@ -1719,6 +1729,9 @@ export function useDeviceScreenEditor(options: DeviceScreenEditorOptions = {}) {
     });
     if (classicView?.kind === 'editor' && classicView.target === 'menu') {
       switch (classicView.category) {
+        case 'midi': return [[makeActionField('midi-settings', 'MIDI SYNC', () => {
+          window.dispatchEvent(new CustomEvent('rc505-open-midi-settings'));
+        }, { previewEditable: true })]];
         case 'input': return [[
           makeActionField('input-tools', 'SETUP', () => {
             useDevicePanel().classicDispatch({ type: 'OPEN_EDITOR', target: 'menu', category: 'input-setup' });
@@ -1782,7 +1795,10 @@ export function useDeviceScreenEditor(options: DeviceScreenEditorOptions = {}) {
           shortValue: loopIndicator.mode.value === 'LOOP_POSITION' ? 'LOOP\nPOS' : loopIndicator.mode.value,
           format: () => loopIndicator.mode.value,
           reason: 'APPROX · NOT HARDWARE-VERIFIED. LEVEL uses the current runtime track meter; unavailable providers stay unavailable. LOOP POSITION/LEVEL ring drawings are engineering approximations, not hardware-verified LED mappings.',
-         }), readOnlySetting('fx-knob-mode', 'FX KNOB\nMODE')],
+         }),
+        makeEnumField('fx-knob-mode', 'FX KNOB\nMODE', fxKnobMode.value === 'HOOK' ? 1 : 0,
+          fieldOptions(['IMMEDIATE', 'HOOK']), index => setFxKnobMode(index ? 'HOOK' : 'IMMEDIATE', inPreview()),
+          { previewEditable: true, shortValue: fxKnobMode.value === 'HOOK' ? 'HOOK' : 'IMME-\nDIATE' })],
         [readOnlySetting('auto-off', 'AUTO\nOFF'), readOnlySetting('memory-min', 'MIN'), readOnlySetting('memory-max', 'MAX')],
         firstColorPage.map(colorField), [colorField('blank')]];
     }
@@ -1819,24 +1835,16 @@ export function useDeviceScreenEditor(options: DeviceScreenEditorOptions = {}) {
         ]];
       }
       if (classicView.category === 'play') {
-        const unavailable = (key: string, label: string) => makeActionField(key, label, () => false, {
-          disabled: true, shortValue: '--', reason: 'The current runtime has no confirmed binding for this PLAY setting.',
-        });
-        const bindings = usePanelFocus();
+        // Changes on another channel can lock the global loop length.
+        for (let id = 1; id <= 5; id++) getDeviceTrackController(id)?.runtimeRevision.value;
         const tracks = fieldOptions(Array.from({ length: 5 }, (_, index) => `TRACK${index + 1}`));
-        return [
-          [unavailable('play-track-change', 'S.TRK CHANGE'),
-            makeEnumField('play-current-track', 'CURRENT TRACK', bindings.state.currentTrackId - 1, tracks,
-              index => { if (tracks[index]) bindings.setCurrentTrack(index + 1); }, { previewEditable: true }),
-            unavailable('play-fade-in', 'FADE TIME IN'), unavailable('play-fade-out', 'FADE TIME OUT')],
-          [],
-          [unavailable('play-loop-length', 'LOOP LENGTH'), unavailable('play-speed-change', 'SPEED CHANGE'),
-            unavailable('play-sync-adjust', 'SYNC ADJUST')],
-        ];
+        return rc505Bindings().playPages(makeEnumField('play-current-track', 'CURRENT TRACK', currentTrackId.value - 1, tracks,
+          index => { if (tracks[index]) focus.setCurrentTrack(index + 1); }, { previewEditable: true }));
       }
       const settings = engine.getRecordPlaySettings?.();
       const quantizeAvailable = settings?.quantizeAvailable ?? (engine.getMode?.() === 'browser' && settings?.available === true);
-      const nativeLoopSyncActive = engine.getMode?.() === 'native' && [1, 2, 3, 4, 5].some(trackId => engine.getTrackLoopSync?.(trackId) === true);
+      const nativeLoopSyncActive = engine.getMode?.() === 'native' && !engine.getRc505Settings?.()
+        && [1, 2, 3, 4, 5].some(trackId => engine.getTrackLoopSync?.(trackId) === true);
       const bounce = engine.getBrowserBounceSettings() ?? engine.getNativeBounceSettings();
       const bounceBusy = bounceSettingsBusy();
       return chunks([
@@ -1969,7 +1977,26 @@ export function useDeviceScreenEditor(options: DeviceScreenEditorOptions = {}) {
     if (device.state.page === 'input-fx') return input.fxUnavailableReason.value || '';
     if (device.state.page === 'track-fx') return trackFx.fxUnavailableReason.value || '';
     if (device.state.page === 'rhythm') return rhythm.message.value;
-    if (device.state.page === 'track' && classic) return '';
+    if (device.state.page === 'track' && classic) {
+      const audio = engine.tracks[currentTrackId.value - 1];
+      if (audio && !inPreview()) {
+        currentTrackController.value?.runtimeRevision.value;
+        const operation = 'wasmOperation' in audio ? audio.wasmOperation : null;
+        const scheduled = 'pendingFrame' in audio ? audio.pendingFrame :
+          operation?.operationStatus === 'scheduled' ? operation.pendingFrame : 0;
+        if (audio.pendingStopMode) return audio.pendingStopMode === 'LOOP' ? 'STOP AT LOOP END' : 'FADING OUT';
+        if (scheduled) return `TRACK ${currentTrackId.value} SCHEDULED · FRAME ${scheduled}`;
+        if (operation?.tempoPending) return 'SPEED CHANGE AT LOOP END';
+        if (pageIndex.value === 3 && 'originalRecordingBpm' in audio && audio.originalRecordingBpm == null
+          && engine.getTrackHasPhrase?.(currentTrackId.value) && engine.getRc505Settings?.()?.tracks[currentTrackId.value - 1]?.tempoSync) {
+          return 'Original tempo unknown. The loop cannot follow BPM.';
+        }
+      }
+      const selected = fields.value[selectedFieldIndex.value];
+      if (selected?.disabled && selected.reason) return selected.reason;
+      if (pageIndex.value === 4 && !inPreview()) return 'INPUT MIX combines MIC and INST. K1 selects the source. Press K1 to toggle.';
+      return '';
+    }
     if (device.state.page === 'track') return currentTrackController.value?.hqExportError.value || currentTrackController.value?.livePitchError.value || currentTrackController.value?.livePitchStatus.value || '';
     if (device.state.page === 'memory' && !classic) return memoryNotice.value;
     if (device.actionStatus.error || device.actionStatus.pending) return '';

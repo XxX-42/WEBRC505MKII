@@ -16,6 +16,9 @@ export class NativeTrackProxy {
   public readonly trackId: number;
   public readonly track: Track;
   public state: TrackState = TrackState.EMPTY;
+  /** Absolute host frame. Zero indicates that there is no scheduled transition. */
+  public pendingFrame = 0;
+  public pendingStopMode: 'FADE' | 'LOOP' | null = null;
   public get autoRecArmed(): boolean {
     const autoRec = this.engine.getNativeAutoRecStatus()?.tracks.find((item) => item.trackId === this.trackId);
     return autoRec?.armed === true && autoRec.armRequestedRevision > 0
@@ -175,6 +178,7 @@ export class NativeTrackProxy {
   public triggerRecord() {
     if (!this.transportEnabled) return;
 
+    if (this.pendingStopMode || this.state === TrackState.REC_FINISHING) return;
     if (this.state === TrackState.REC_STANDBY) return this.engine.stopTrack(this.trackId);
     if (this.state === TrackState.EMPTY) {
       if (this.autoRecArmed) return this.engine.stopTrack(this.trackId);
@@ -222,7 +226,9 @@ export class NativeTrackProxy {
     return this.engine.setMixerLevel(this.trackId as 1 | 2 | 3 | 4 | 5, this.track.playLevel);
   }
 
-  public syncNativeState(state: NativeLooperState, progress: number) {
+  public syncNativeState(state: NativeLooperState, progress: number, frame = 0, stopMode = 0, finishing = false) {
+    this.pendingFrame = Number.isSafeInteger(frame) && frame > 0 ? frame : 0;
+    this.pendingStopMode = stopMode === 1 ? 'FADE' : stopMode === 2 ? 'LOOP' : null;
     const autoRec = this.engine.getNativeAutoRecStatus()?.tracks.find((item) => item.trackId === this.trackId);
     const armedRevision = autoRec?.armRequestedRevision ?? 0;
     const unresolved = this.engine.hasUnresolvedNativeAutoRecOperation(this.trackId);
@@ -233,12 +239,16 @@ export class NativeTrackProxy {
       && !autoRec.armed && (autoRec.armAppliedRevision !== armedRevision
         || autoRec.cancelAppliedRevision < armedRevision && autoRec.triggerAppliedRevision < armedRevision);
     const armed = unresolved || state === 'Empty' && (hostArmApplied || hostArmTransitionPending);
-    // Only an acknowledged, current host arm is rendered as standby. A request alone never appears ready.
-    this.state = armed ? TrackState.REC_STANDBY : stateMap[state];
+    // A scheduled initial take is separate from an AUTO REC arm.
+    if (armed || (state === 'Empty' && this.pendingFrame)) this.state = TrackState.REC_STANDBY;
+    else if (state === 'Recording' && finishing && this.pendingFrame) this.state = TrackState.REC_FINISHING;
+    else this.state = stateMap[state];
     this.engine.updateTrackTelemetry(this.trackId, this.state, progress);
   }
 
   public resetTelemetry() {
+    this.pendingFrame = 0;
+    this.pendingStopMode = null;
     this.state = TrackState.EMPTY;
     this.engine.updateTrackTelemetry(this.trackId, this.state, 0);
   }

@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { mount } from '@vue/test-utils';
-import { nextTick, reactive, ref, shallowRef, watch } from 'vue';
+import { effectScope, nextTick, reactive, ref, shallowRef, watch } from 'vue';
 
 type Path = 'input' | 'track';
 const mouse = { button: 0, isPrimary: true, pointerId: 4, pointerType: 'mouse', clientX: 0, clientY: 100 };
@@ -109,6 +109,114 @@ describe.each(['input', 'track'] as const)('%s FX macro', path => {
       await nextTick();
       move(64);
       expect(h.setNamed).not.toHaveBeenCalled();
+    } finally { h.dispose(); }
+  });
+});
+describe('Classic FX KNOB MODE', () => {
+  afterEach(() => { localStorage.removeItem('webrc505_classic_fx_knob_mode'); });
+
+  it('defaults to IMMEDIATE, validates the preference and restores HOOK', async () => {
+    localStorage.setItem('webrc505_classic_fx_knob_mode', 'invalid');
+    const settings = await import('../../src/composables/useRc505FxKnobMode');
+    expect(settings.fxKnobMode.value).toBe('IMMEDIATE');
+    expect(settings.setFxKnobMode('unknown')).toBe(false);
+    expect(settings.setFxKnobMode('HOOK')).toBe(true);
+    expect(settings.setFxKnobMode('IMMEDIATE', true)).toBe(true);
+    expect(settings.fxKnobMode.value).toBe('IMMEDIATE');
+    settings.clearFxKnobPreview();
+    expect(settings.fxKnobMode.value).toBe('HOOK');
+    vi.resetModules();
+    const restored = await import('../../src/composables/useRc505FxKnobMode');
+    expect(restored.fxKnobMode.value).toBe('HOOK');
+    expect(restored.setFxKnobMode('IMMEDIATE')).toBe(true);
+    expect(localStorage.getItem('webrc505_classic_fx_knob_mode')).toBe('IMMEDIATE');
+  });
+
+  it.each(['input', 'track'] as const)('gates %s edits across slot changes, then keeps the newest Native target during ACK delay', async path => {
+    const h = await setup(path, 'native');
+    const { setFxKnobMode } = await import('../../src/composables/useRc505FxKnobMode');
+    try {
+      expect(h.knob.attributes('data-fx-knob-mode')).toBe('IMMEDIATE');
+      setFxKnobMode('HOOK');
+      h.activeSlot.value = 'B';
+      h.runtime.value = { ...h.runtime.value, acknowledgedParameters: h.level(75) };
+      await nextTick();
+      await h.knob.trigger('pointerdown', mouse);
+      move(80);
+      await nextTick();
+      expect(h.setNamed).not.toHaveBeenCalled();
+      expect(h.knob.attributes('data-fx-hook-waiting')).toBe('true');
+      expect(h.knob.attributes('aria-valuenow')).toBe('75');
+      expect(h.knob.attributes('data-fx-readback')).toBe('75');
+      expect(h.knob.attributes('aria-valuetext')).toContain('60');
+      window.dispatchEvent(Object.assign(new Event('pointerup'), mouse));
+      await h.knob.trigger('pointerdown', mouse);
+      move(64); move(52);
+      await nextTick();
+      expect(h.setNamed.mock.calls).toEqual([[1, h.level(78)], [1, h.level(84)]]);
+      expect(h.knob.attributes('data-fx-hook-waiting')).toBe('false');
+      expect(h.knob.attributes('data-fx-target-value')).toBe('84');
+      expect(h.runtime.value.acknowledgedParameters).toEqual(h.level(75));
+      setFxKnobMode('IMMEDIATE');
+      move(30);
+      await nextTick();
+      move(20);
+      expect(h.setNamed).toHaveBeenCalledTimes(2);
+      expect(h.knob.attributes('data-fx-target-value')).toBe('84');
+    } finally { h.dispose(); }
+  });
+
+  it('keeps independent angles when a new effect has a bipolar range or sparse host codes', async () => {
+    const { setFxKnobMode, useRc505FxKnobPickup } = await import('../../src/composables/useRc505FxKnobMode');
+    const { rc505FxKnob } = await import('../../src/ui/rc505/rc505FxKnob');
+    const scope = effectScope();
+    try {
+      scope.run(() => {
+        setFxKnobMode('HOOK');
+        const inputTarget = ref(25);
+        const inputBinding = shallowRef(rc505FxKnob('FLANGER'));
+        const input = useRc505FxKnobPickup(inputTarget, inputBinding, ref(true));
+        const track = useRc505FxKnobPickup(ref(75), shallowRef(rc505FxKnob('FLANGER')), ref(true));
+        inputBinding.value = rc505FxKnob('DYNAMICS');
+        inputTarget.value = 10;
+        expect(input.position.value).toBe(-10);
+        expect(input.move(0)).toBe(false);
+        expect(input.move(10)).toBe(true);
+        expect(track.position.value).toBe(75);
+        inputBinding.value = rc505FxKnob('BEAT REPEAT');
+        inputTarget.value = 0;
+        expect(input.position.value).toBeGreaterThan(0);
+        expect(input.move(1)).toBe(false);
+        expect(input.move(0)).toBe(true);
+        expect(inputBinding.value!.valueAt(input.position.value)).toBe(-1000);
+      });
+    } finally { scope.stop(); }
+  });
+
+  it('crosses a lower Browser target on a fast drag and re-arms after a separate LCD edit', async () => {
+    const h = await setup('input', 'browser');
+    const { setFxKnobMode } = await import('../../src/composables/useRc505FxKnobMode');
+    try {
+      setFxKnobMode('HOOK');
+      h.slots.value[0]!.namedParametersByType = { FLANGER: h.level(25) };
+      await nextTick();
+      await h.knob.trigger('pointerdown', mouse);
+      move(120);
+      await nextTick();
+      expect(h.slots.value[0]!.namedParametersByType.FLANGER).toEqual(h.level(25));
+      move(160); move(164);
+      await nextTick();
+      expect(h.slots.value[0]!.namedParametersByType.FLANGER).toEqual(h.level(18));
+      h.slots.value[0]!.namedParametersByType = { FLANGER: h.level(90) };
+      await nextTick();
+      move(130);
+      await nextTick();
+      expect(h.slots.value[0]!.namedParametersByType.FLANGER).toEqual(h.level(90));
+      expect(h.knob.attributes('data-fx-hook-waiting')).toBe('true');
+      setFxKnobMode('IMMEDIATE');
+      await nextTick();
+      await h.knob.trigger('keydown', { key: 'ArrowDown' });
+      expect(h.slots.value[0]!.namedParametersByType.FLANGER).toEqual(h.level(89));
     } finally { h.dispose(); }
   });
 });

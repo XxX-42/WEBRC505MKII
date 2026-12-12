@@ -50,10 +50,12 @@ describe('Browser AudioWorklet FX registry', () => {
     const postMessage = vi.fn();
     processor.port.postMessage = postMessage;
     processor.port.onmessage?.({
-      data: { type: 'configure', parameters: { freezeMode: 1 } },
+      data: { type: 'configure', revision: 7, parameters: { freezeMode: 1 } },
     });
     expect(postMessage).toHaveBeenCalledWith({
       type: 'error',
+      revision: 7,
+      rejected: true,
       message: 'Spectral FREEZE mode is unavailable; only micro-loop mode is wired.',
     });
     expect(processor.core.algorithm).toBe('freeze');

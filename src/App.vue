@@ -2,6 +2,7 @@
 import { computed, nextTick, onMounted, onUnmounted, ref } from 'vue';
 import TopStatusStrip from './components/TopStatusStrip.vue';
 import WebToolLayer from './components/WebToolLayer.vue';
+import MidiSyncSettings from './components/MidiSyncSettings.vue';
 import ClassicShell from './components/shells/ClassicShell.vue';
 import { AudioEngine, type AudioMode, type AudioUiStatus } from './audio/AudioEngine';
 import { useRc505Memory } from './composables/useRc505Memory';
@@ -17,6 +18,8 @@ const initInFlight = ref(false);
 const recoveryInFlight = ref(false);
 const initStarted = ref(false);
 const toolsOpen = ref(false);
+const midiSettingsOpen = ref(false);
+const openMidiSettings = () => { midiSettingsOpen.value = true; };
 const audioMode = ref<AudioMode>(engine.getMode());
 const uiStatus = ref<AudioUiStatus>(engine.getUiStatus());
 const bridgeDiagnostic = computed(() => {
@@ -195,6 +198,7 @@ onMounted(() => {
     initError.value = actionError.value || status.inputError || status.lastError;
   });
   window.addEventListener('rc505-toggle-tools', toggleTools);
+  window.addEventListener('rc505-open-midi-settings', openMidiSettings);
   window.addEventListener('rc505-restart-native-audio', restartNativeAudio);
   window.addEventListener('rc505-request-confirmation', handleConfirmationRequest);
   window.addEventListener('rc505-accept-confirmation', acceptScreenConfirmation);
@@ -215,6 +219,7 @@ onUnmounted(() => {
   resolveConfirmation?.(false);
   unsubscribeStatus?.();
   window.removeEventListener('rc505-toggle-tools', toggleTools);
+  window.removeEventListener('rc505-open-midi-settings', openMidiSettings);
   window.removeEventListener('rc505-restart-native-audio', restartNativeAudio);
   window.removeEventListener('rc505-request-confirmation', handleConfirmationRequest);
   window.removeEventListener('rc505-accept-confirmation', acceptScreenConfirmation);
@@ -243,6 +248,9 @@ onUnmounted(() => {
     <main class="app-main">
       <ClassicShell />
     </main>
+
+    <MidiSyncSettings v-if="midiSettingsOpen" :service="engine.rc505Midi" :mode="audioMode"
+      @close="midiSettingsOpen = false" />
 
     <div class="tool-dock" :class="{ 'tools-open': toolsOpen }">
       <WebToolLayer @setup-input="retryAudio" />

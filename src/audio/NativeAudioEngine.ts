@@ -1,5 +1,6 @@
 import { inputStrip, meterSignal, type MixerSignal } from './MixerSignal';
 import { nativeBridgeEndpoint } from './nativeBridgeEndpoint';
+import { type Rc505Settings, packRc505Settings, unpackRc505Settings } from './rc505Settings';
 import type { RecordPlaySettings, RecordPlaySettingsPatch } from './RecordPlaySettings';
 import { createNativeRc505MemoryRuntime } from './NativeRc505MemoryRuntime';
 import { ProjectMemoryStore } from './projectMemoryStore';
@@ -1795,6 +1796,30 @@ export class NativeAudioEngine {
       current.timeSignature[0] === expected.timeSignatureNumerator && current.timeSignature[1] === expected.timeSignatureDenominator;
   }
 
+  public getRc505MaxRecordSeconds(): number | null {
+    return this.latestStatus?.nativeLooperMaxRecordSeconds ?? null;
+  }
+
+  public getRc505Settings(): Rc505Settings | null {
+    return unpackRc505Settings(this.latestStatus?.rc505Settings);
+  }
+
+  public async setRc505Settings(settings: Rc505Settings): Promise<boolean> {
+    const host = this.latestStatus?.hostIncarnationId;
+    if (!this.getRc505Settings() || !isNativeHostIncarnationId(host) || this.nativeMemoryReadbackGeneration != null) return false;
+    try {
+      const values = packRc505Settings(settings);
+      const status = await this.bridge.setRc505Settings(values, host);
+      if (this.latestStatus?.hostIncarnationId !== host ||
+          (this.latestStatus.rc505SettingsAppliedRevision ?? 0) > status.rc505SettingsAppliedRevision!) return false;
+      this.applyStatus(status);
+      return true;
+    } catch (error) {
+      this.reportCommandFailure(error);
+      return false;
+    }
+  }
+
   public getRecordPlaySettings(): RecordPlaySettings {
     const settings = this.latestStatus?.nativeRecordPlay;
     const available = settings?.version === 1 && settings.recActionAvailable === true &&
@@ -1891,10 +1916,10 @@ export class NativeAudioEngine {
     if (Object.keys(patch).some(key => key !== 'recAction' && key !== 'quantize')) throw new Error('Unsupported Native record setting.');
     if (!this.getRecordPlaySettings().recActionAvailable) throw new Error(this.getRecordPlaySettings().reason);
     if (patch.quantize !== undefined && !this.getRecordPlaySettings().quantizeAvailable) throw new Error(this.getRecordPlaySettings().reason);
-    if (patch.quantize === 'OFF' && this.latestStatus?.nativeMemory?.loopSync?.some(Boolean)) {
+    if (!this.getRc505Settings() && patch.quantize === 'OFF' && this.latestStatus?.nativeMemory?.loopSync?.some(Boolean)) {
       throw new Error('Native REC QUANTIZE OFF cannot be combined with LOOP SYNC until OFF stop-length behavior is implemented.');
     }
-    if (patch.recAction === 'REC->DUB' && this.latestStatus?.nativeMemory?.loopSync?.some(Boolean)) {
+    if (!this.getRc505Settings() && patch.recAction === 'REC->DUB' && this.latestStatus?.nativeMemory?.loopSync?.some(Boolean)) {
       throw new Error('Native REC->DUB cannot be combined with LOOP SYNC; use REC->PLAY or disable LOOP SYNC.');
     }
     if (patch.recAction !== undefined || patch.quantize !== undefined) {
@@ -1909,9 +1934,25 @@ export class NativeAudioEngine {
     }
   }
 
-  public getTrackLoopSync(trackId: number): boolean { return this.latestStatus?.nativeMemory?.loopSync?.[trackId - 1] === true; }
+  public getTrackLoopSync(trackId: number): boolean {
+    const settings = this.getRc505Settings();
+    return settings ? settings.tracks[trackId - 1]?.loopSync === 1 : this.latestStatus?.nativeMemory?.loopSync?.[trackId - 1] === true;
+  }
+
+  // Older hosts require Rhythm-only scheduling and lack the integrated musical clock.
+  private requiresLegacyRhythmSchedule(trackId: number): boolean {
+    return !this.getRc505Settings() && this.getTrackLoopSync(trackId);
+  }
   public async setTrackLoopSync(trackId: number, enabled: boolean): Promise<void> {
     if (!this.assertNoUnresolvedNativeTransportBatch('change LOOP SYNC')) throw new Error(this.lastError);
+    const settings = this.getRc505Settings();
+    if (settings) {
+      const track = settings.tracks[trackId - 1];
+      if (!track || typeof enabled !== 'boolean') throw new RangeError('Invalid Native LOOP SYNC setting.');
+      track.loopSync = enabled ? 1 : 0;
+      if (!await this.setRc505Settings(settings)) throw new Error('Native LOOP SYNC setting was not acknowledged.');
+      return;
+    }
     if (enabled && this.getRecordPlaySettings().quantize !== 'MEASURE') {
       throw new Error('Set Native REC QUANTIZE to MEASURE before enabling LOOP SYNC.');
     }
@@ -1937,14 +1978,14 @@ export class NativeAudioEngine {
     if (!this.assertNoUnresolvedNativeTransportBatch('finish recording')) throw new Error(this.lastError);
     this.assertTempoRecoveryClear();
     this.assertPublishedProjectTempoCleanup();
-    if (this.getTrackLoopSync(trackId)) {
+    if (this.requiresLegacyRhythmSchedule(trackId)) {
       await this.stopTrack(trackId);
       return;
     }
     const finishToken = this.nativeRecordTempoTokenForTrack(trackId);
-    await this.dispatchStatusRequest(() => this.bridge.finishRecordingTrack(trackId, finishToken));
-    if (!finishToken) return;
-    const finishedTrack = this.latestStatus?.nativeTracks?.find(track => track.trackId === trackId);
+    const status = await this.dispatchTrackTransition(trackId, () => this.bridge.finishRecordingTrack(trackId, finishToken));
+    if (!status || !finishToken) return;
+    const finishedTrack = status.nativeTracks?.find(track => track.trackId === trackId);
     if (!finishedTrack || !Number.isSafeInteger(finishedTrack.contentRevision)) return;
     await this.confirmCommittedTakeTempo(trackId, finishToken, finishedTrack.contentRevision!);
   }
@@ -1960,7 +2001,12 @@ export class NativeAudioEngine {
     this.emitAll();
     try { await confirmation; }
     finally {
-      if (this.nativeTrackTempoConfirmationInFlight === confirmation) this.nativeTrackTempoConfirmationInFlight = null;
+      if (this.nativeTrackTempoConfirmationInFlight === confirmation) {
+        this.nativeTrackTempoConfirmationInFlight = null;
+        // The barrier has replayed any genuine user edits first. A host estimate
+        // is now safe to adopt synchronously under the normal echo guard.
+        if (this.latestStatus?.nativeRhythm) this.syncNativeRhythmBpm();
+      }
       this.emitAll();
     }
   }
@@ -2092,12 +2138,12 @@ export class NativeAudioEngine {
       this.applyStatus(armed);
       return;
     }
-    if (this.getTrackLoopSync(trackId) && this.getRecordPlaySettings().quantize === 'MEASURE') {
+    if (this.requiresLegacyRhythmSchedule(trackId) && this.getRecordPlaySettings().quantize === 'MEASURE') {
       await this.scheduleNativeRhythmAction(trackId, 'record');
       return;
     }
     // AUTO REC arm time is not take start time; the host samples tempo only when its input callback triggers.
-    await this.dispatchStatusRequest(() => this.bridge.recordTrack(trackId,
+    await this.dispatchTrackTransition(trackId, () => this.bridge.recordTrack(trackId,
       autoRecEnabled ? undefined : this.nativeRecordTempoToken()));
   }
 
@@ -2141,7 +2187,7 @@ export class NativeAudioEngine {
     const callbackAckSupported = this.latestStatus?.nativeTempoRecordProvenanceVersion === 1;
     let stopStatus: NativeStatus;
     let emergencyStop = false;
-    const synchronizedStop = wasRecording && this.getTrackLoopSync(trackId);
+    const synchronizedStop = wasRecording && this.requiresLegacyRhythmSchedule(trackId);
     const phaseSnapshot = this.latestStatus?.nativeRhythm?.phase;
     if (synchronizedStop && phaseSnapshot?.snapshotStable === true && phaseSnapshot.available === true) {
       stopStatus = await this.scheduleNativeRhythmAction(trackId, 'stop');
@@ -2183,7 +2229,9 @@ export class NativeAudioEngine {
         this.lastError = `Native Rhythm phase was unavailable; emergency STOP retained the captured PCM ${retainedSummary}. The phrase may not end on a measure boundary.`;
         this.emitAll();
       } else {
-        stopStatus = await this.dispatchStatusRequest(() => this.bridge.stopTrack(trackId, stopToken, callbackAckSupported, wasRecording));
+        const applied = await this.dispatchTrackTransition(trackId, () => this.bridge.stopTrack(trackId, stopToken, callbackAckSupported, wasRecording));
+        if (!applied) return;
+        stopStatus = applied;
       }
     }
     if (emergencyStop) return;
@@ -2234,17 +2282,17 @@ export class NativeAudioEngine {
     if (!this.assertNoUnresolvedNativeTransportBatch('start a track')) throw new Error(this.lastError);
     this.assertTempoRecoveryClear();
     this.assertPublishedProjectTempoCleanup();
-    if (this.getTrackLoopSync(trackId)) {
+    if (this.requiresLegacyRhythmSchedule(trackId)) {
       const availability = this.getRhythmSyncPlayAvailability(trackId);
       if (!availability.available) throw new Error(availability.reason);
       await this.scheduleNativeRhythmAction(trackId, 'play');
       return;
     }
-    await this.dispatchStatusRequest(() => this.bridge.playTrack(trackId));
+    await this.dispatchTrackTransition(trackId, () => this.bridge.playTrack(trackId));
   }
 
   public getRhythmSyncPhaseAvailability(trackId: number): {available: boolean; reason: string} {
-    if (!this.getTrackLoopSync(trackId)) return { available: true, reason: '' };
+    if (!this.requiresLegacyRhythmSchedule(trackId)) return { available: true, reason: '' };
     const phase = this.latestStatus?.nativeRhythm?.phase;
     if (!this.latestStatus?.nativeRhythm?.enabled || !phase?.available || phase.snapshotStable !== true ||
         phase.frameSchedulingAvailable !== true || !Number.isSafeInteger(phase.nextMeasureFrame) ||
@@ -2255,7 +2303,7 @@ export class NativeAudioEngine {
   }
 
   public getRhythmSyncPlayAvailability(trackId: number): {available: boolean; reason: string} {
-    if (!this.getTrackLoopSync(trackId)) return { available: true, reason: '' };
+    if (!this.requiresLegacyRhythmSchedule(trackId)) return { available: true, reason: '' };
     const status = this.latestStatus;
     const track = status?.nativeTracks?.find(candidate => candidate.trackId === trackId);
     const provenance = track?.phaseProvenance;
@@ -2303,15 +2351,16 @@ export class NativeAudioEngine {
     if (!this.assertNoUnresolvedNativeTransportBatch('toggle overdub')) throw new Error(this.lastError);
     this.assertTempoRecoveryClear();
     this.assertPublishedProjectTempoCleanup();
-    if (this.getTrackLoopSync(trackId)) throw new Error('Native LOOP SYNC overdub is unsupported in this slice.');
-    await this.dispatchStatusRequest(() => this.bridge.toggleTrackOverdub(trackId));
+    if (this.requiresLegacyRhythmSchedule(trackId)) throw new Error('This Native host does not support LOOP SYNC overdub.');
+    if (this.latestStatus?.rc505PendingStopMode?.[trackId - 1]) return;
+    await this.dispatchTrackTransition(trackId, () => this.bridge.toggleTrackOverdub(trackId));
   }
 
   public async clearTrack(trackId = 1) {
     if (!this.assertNoUnresolvedNativeTransportBatch('clear a track')) throw new Error(this.lastError);
     this.assertTempoRecoveryClear();
     this.assertPublishedProjectTempoCleanup();
-    await this.dispatchStatusRequest(() => this.bridge.clearTrack(trackId));
+    await this.dispatchTrackTransition(trackId, () => this.bridge.clearTrack(trackId));
   }
 
   public async undoTrack(trackId = 1) {
@@ -2404,6 +2453,7 @@ export class NativeAudioEngine {
     try {
       const status = await this.bridge.scheduleNativeTransportBatch(action);
       this.applyStatus(status, false);
+      if (status.nativeTransportBatchNoTargets) return;
       const acknowledgement = status.nativeTransportBatchAcknowledgement;
       if (!acknowledgement || acknowledgement.action !== action || acknowledgement.trackMask === 0 ||
           acknowledgement.revisions.length !== 5 || acknowledgement.appliedAbsoluteFrame <= 0) {
@@ -3287,6 +3337,27 @@ export class NativeAudioEngine {
     }
   }
 
+  // A delayed STOP or finish reply must not repaint a cleared or re-recorded track.
+  private readonly trackTransitions = new Map<number, symbol>();
+
+  private async dispatchTrackTransition(trackId: number, request: () => Promise<NativeStatus>): Promise<NativeStatus | null> {
+    if (!this.getRc505Settings()) return this.dispatchStatusRequest(request);
+    const intent = Symbol();
+    this.trackTransitions.set(trackId, intent);
+    try {
+      const status = await request();
+      if (this.trackTransitions.get(trackId) !== intent) return null;
+      this.applyStatus(status);
+      return status;
+    } catch (error) {
+      if (this.trackTransitions.get(trackId) !== intent) return null;
+      this.reportCommandFailure(error);
+      throw error;
+    } finally {
+      if (this.trackTransitions.get(trackId) === intent) this.trackTransitions.delete(trackId);
+    }
+  }
+
   private async dispatchStatusRequest<T extends NativeStatus>(request: () => Promise<T>): Promise<T> {
     try {
       const status = await request();
@@ -3864,7 +3935,9 @@ export class NativeAudioEngine {
   }
 
   private syncNativeRhythmBpm() {
-    if (this.suppressRecoveryTempoSync || this.recoveryTempoAdoptionBlocked ||
+    // During take confirmation Transport defers BPM notifications. An adoption
+    // here would fire after syncingNativeRhythmBpm resets and echo to the host.
+    if (this.nativeTrackTempoConfirmationInFlight || this.suppressRecoveryTempoSync || this.recoveryTempoAdoptionBlocked ||
         this.nativeMemoryTransportSyncSuppressions > 0 || this.syncingNativeRhythmBpm) return;
     const status = this.latestStatus;
     const rhythm = status?.nativeRhythm;
@@ -3959,7 +4032,16 @@ export class NativeAudioEngine {
       }
     }
 
+    const settings = this.getRc505Settings();
     for (const track of this.tracks) {
+      const index = track.trackId - 1;
+      const applied = settings?.tracks[index];
+      if (applied) {
+        track.track.loopSyncSw = applied.loopSync ? 'ON' : 'OFF';
+        track.track.tempoSyncSw = applied.tempoSync ? 'ON' : 'OFF';
+        track.track.startMode = applied.startMode ? 'FADE' : 'IMMEDIATE';
+        track.track.stopMode = applied.stopMode === 2 ? 'LOOP' : applied.stopMode === 1 ? 'FADE' : 'IMMEDIATE';
+      }
       const reported = status.nativeTracks?.find((entry) => entry.trackId === track.trackId);
       this.bridge.hasUnresolvedNativeTrackPanOperation?.(track.trackId, status);
       const pan = this.getNativeTrackPanStatus(track.trackId);
@@ -3969,7 +4051,10 @@ export class NativeAudioEngine {
         && Number.isSafeInteger(dubMode.appliedRevision)) track.track.dubMode = dubMode.applied;
       const state = reported?.state ?? (track.trackId === 1 ? status.state : 'Empty');
       const progress = reported?.loopProgress ?? (track.trackId === 1 ? status.loopProgress : 0);
-      track.syncNativeState(state, progress);
+      const record = status.nativeRecordPlay;
+      const finish = record?.finishRequested?.[index];
+      const finishing = !!finish && finish !== record?.finishApplied?.[index] && finish !== record?.finishCancelled?.[index];
+      track.syncNativeState(state, progress, status.rc505PendingFrame?.[index], status.rc505PendingStopMode?.[index], finishing);
     }
 
     this.emitAll();

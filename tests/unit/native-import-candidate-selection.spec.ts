@@ -28,6 +28,8 @@ function recovery(operationId: string, state: ProjectRecoveryMetadata['state']):
 async function settle() { await nextTick(); await Promise.resolve(); await nextTick(); }
 
 function field(editor: ReturnType<typeof useDeviceScreenEditor>, key: string) {
+  // NEXT stops on the last page. The candidate selector is on the first.
+  panel.setEditorPageIndex(0);
   for (let page = 0; page < editor.pageCount.value; page += 1) {
     const found = editor.fields.value.find((item) => item.key === key);
     if (found) return found;

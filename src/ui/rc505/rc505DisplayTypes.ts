@@ -55,7 +55,7 @@ export const RC505_MENU_ROOT_ITEMS: readonly Rc505DisplayRootItem[] = [
   { id: 'ctl-func', label: 'CTL FUNC', target: 'menu' },
   { id: 'assign', label: 'ASSIGN', reason: 'Assign settings are not exposed by the current audio controller.' },
   { id: 'usb', label: 'USB', target: 'menu' },
-  { id: 'midi', label: 'MIDI', reason: 'MIDI settings are not exposed by the current audio controller.' },
+  { id: 'midi', label: 'MIDI', target: 'menu' },
   { id: 'setup', label: 'SETUP', target: 'menu' },
   { id: 'factory-reset', label: 'FACTORY RESET', target: 'menu' },
 ];

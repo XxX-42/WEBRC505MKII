@@ -21,13 +21,16 @@ describe('software mixer provider', () => {
     const main = { value: 1, setValueAtTime: vi.fn() };
     const master = { value: 0.8, setValueAtTime: vi.fn() };
     const tracks = Array.from({ length: 5 }, () => ({ track: { playLevel: 100 }, updateSettings: vi.fn() }));
-    const provider = { mainGainNode: {gain: main}, masterGainNode: {gain: master}, context: { currentTime: 3 }, tracks };
-    BrowserAudioEngine.prototype.setMixerLevel.call(provider as any, 'MAIN', 50);
+    // Exercise the real gain getters without opening an AudioContext.
+    const provider: BrowserAudioEngine = Object.assign(Object.create(BrowserAudioEngine.prototype), {
+      mainGainNode: { gain: main }, masterGainNode: { gain: master }, context: { currentTime: 3 }, tracks,
+    });
+    provider.setMixerLevel('MAIN', 50);
     expect(main.setValueAtTime).toHaveBeenCalledWith(0.5, 3);
     expect(master.setValueAtTime).not.toHaveBeenCalled();
-    BrowserAudioEngine.prototype.setMixerLevel.call(provider as any, 'MASTER', 75);
+    provider.setMixerLevel('MASTER', 75);
     expect(master.setValueAtTime).toHaveBeenCalledWith(0.75, 3);
-    BrowserAudioEngine.prototype.setMixerLevel.call(provider as any, 3, 25);
+    provider.setMixerLevel(3, 25);
     expect(tracks[2]!.track.playLevel).toBe(25);
     expect(tracks[2]!.updateSettings).toHaveBeenCalledOnce();
     expect(tracks[1]!.track.playLevel).toBe(100);

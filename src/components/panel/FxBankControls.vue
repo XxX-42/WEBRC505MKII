@@ -17,7 +17,11 @@
       <HardwareKnob
         class="fx-bank-knob"
         appearance="classic"
-        :model-value="displayedKnobValue"
+        :model-value="capPosition"
+        :data-fx-knob-mode="fxKnobMode"
+        :data-fx-hook-waiting="hookWaiting"
+        :style="hookWaiting ? { '--hook-angle': targetAngle } : undefined"
+        v-bind="hookReadout"
         :confirmed-revision="knobResetRevision"
         :confirmed-only="!preview && !!knob"
         :label="knobLabel"
@@ -39,7 +43,7 @@
         :size="140"
         :disabled="panelLocked || (!preview && valueDisabled)"
         :disabled-reason="valueDisabledReason"
-        :interaction-context-key="interactionContextKey"
+        :interaction-context-key="gestureKey"
         :aria-label="`${title} selected effect value`"
         data-hardware-control="knob"
         @update:model-value="updateKnobValue"
@@ -114,6 +118,7 @@ import { getBrowserInputFxControls, getBrowserTrackFxControls, isBrowserInputFil
 import { useDevicePanel } from '../../composables/useDevicePanel';
 import { useClassicPanelPreview } from '../../composables/useClassicPanelPreview';
 import { createDefaultFxPresetSlots } from '../../ui/rc505/Rc505FxBankStore';
+import { fxKnobMode, useRc505FxKnobPickup } from '../../composables/useRc505FxKnobMode';
 import { useFxPanelState } from '../../composables/useFxPanelState';
 import { useTrackFxTargetState } from '../../composables/useTrackFxTargetState';
 import { useRc505Controls } from '../../composables/useRc505Controls';
@@ -236,8 +241,10 @@ function currentKnobContext() {
     engine.getMode(), engine.getMixerControlIdentity(), knob.value?.key ?? 'amount', knobEpoch.value].join(':');
 }
 const interactionContextKey = computed(currentKnobContext);
-let renderedKnobContext = interactionContextKey.value;
-watch(interactionContextKey, context => { renderedKnobContext = context; }, { flush: 'post' });
+// Switching the pickup policy cancels a gesture but cannot invalidate an ACK.
+const gestureKey = computed(() => interactionContextKey.value + ':' + fxKnobMode.value);
+let renderedKnobContext = gestureKey.value;
+watch(gestureKey, context => { renderedKnobContext = context; }, { flush: 'post' });
 const nativeReadback = computed(() => resolveNativeFxReadback(nativeStatus.value));
 const nativeKnobPending = computed(() => !props.preview && !!knob.value && engine.getMode() === 'native'
   && !!sharedBank.nativeNamedParametersPending.value);
@@ -318,15 +325,27 @@ const displayedKnobValue = computed(() => {
       (lastConfirmed.value?.context === interactionContextKey.value ? lastConfirmed.value.value : null);
   return value == null ? binding.min : binding.position(value) ?? binding.min;
 });
+const pickupEnabled = computed(() => !panelLocked.value && !!activeFx.value?.type && activeFx.value.type !== 'NONE'
+  && (props.preview || !valueDisabled.value));
+const { position: capPosition, waiting: hookWaiting, targetAngle, move: moveCap } =
+  useRc505FxKnobPickup(displayedKnobValue, knob, pickupEnabled);
+const hookReadout = computed(() => {
+  if (!hookWaiting.value) return {};
+  const label = (position: number) => knob.value?.labelAt(position) ?? Math.round(position) + '%';
+  const hint = 'HOOK · ' + label(capPosition.value) + ' → ' + label(displayedKnobValue.value);
+  return { 'aria-valuenow': displayedKnobValue.value, 'aria-valuetext': hint, title: hint };
+});
+
 // Browser snapshots are plain objects. Read again after the bank watcher has
 // forwarded a knob or LCD edit, without waiting for the 100 ms status poll.
 watch(() => !props.preview && engine.getMode() === 'browser' && knob.value ? named.value?.[knob.value.key] : undefined,
   () => { revision.value++; }, { flush: 'post' });
 
 function updateKnobValue(position: number): void {
-  if (!Number.isFinite(position) || panelLocked.value || renderedKnobContext !== currentKnobContext()) return;
+  if (!Number.isFinite(position) || panelLocked.value || renderedKnobContext !== currentKnobContext() + ':' + fxKnobMode.value) return;
   const slot = activeFx.value;
   if (!slot?.type || slot.type === 'NONE' || (!props.preview && valueDisabled.value)) return;
+  if (!moveCap(position)) return;
   if (props.location === 'track' && !props.preview && trackTarget.target.value !== 'shared') trackTarget.selectTarget('shared');
   const binding = knob.value;
   if (!binding) {
@@ -578,6 +597,19 @@ onUnmounted(() => { cancelAll(); controls.setFxBusy(props.location, false); cont
   pointer-events: none;
 }
 .bank-body :deep(.fx-bank-knob .knob-cap) { z-index: 1; }
+.bank-body :deep(.fx-bank-knob[data-fx-hook-waiting="true"] .knob-stage)::after {
+  content: '';
+  position: absolute;
+  left: calc(50% - 2px);
+  top: -12px;
+  width: 4px;
+  height: 6px;
+  background: #ffcc72;
+  border-radius: 1px;
+  transform-origin: 2px 82px;
+  transform: rotate(var(--hook-angle));
+  pointer-events: none;
+}
 .bank-body :deep(.knob-label) { color: #e0e3e8; font-size: 12px; line-height: 1.05; }
 .fx-slot-row :deep(.button-label) { font-size: 12px; }
 .fx-slot-row :deep(.fx-slot-button) {

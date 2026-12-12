@@ -5,6 +5,9 @@ import { TrackAudio } from '../../src/audio/TrackAudio';
 import { useDevicePanel } from '../../src/composables/useDevicePanel';
 import { useDeviceScreenEditor } from '../../src/composables/useDeviceScreenEditor';
 import { useRc505Memory } from '../../src/composables/useRc505Memory';
+import { defaultRc505Settings, type Rc505Settings } from '../../src/audio/rc505Settings';
+import { Transport } from '../../src/core/Transport';
+import { usePanelFocus } from '../../src/composables/usePanelFocus';
 
 const fixture = vi.hoisted(() => ({ engine: null as any, controller: null as any }));
 vi.mock('../../src/audio/AudioEngine', () => ({ AudioEngine: { getInstance: () => fixture.engine } }));
@@ -44,6 +47,140 @@ beforeEach(() => {
     getDevices: vi.fn(async () => ({ inputs: [], outputs: [] })) };
 });
 afterEach(() => { scopes.splice(0).forEach(scope => scope.stop()); panel.goHome(); useRc505Memory().state.busy = false; });
+
+describe('Classic TRACK and PLAY settings', () => {
+  let state: Rc505Settings;
+  beforeEach(() => {
+    state = defaultRc505Settings();
+    Object.assign(fixture.engine, {
+      getRc505Settings: () => state,
+      setRc505Settings: vi.fn(async (next: Rc505Settings) => { state = next; return true; }),
+      getRc505MaxRecordSeconds: () => 10 * Transport.getInstance().getMeasureDuration(),
+    });
+  });
+  afterEach(() => { usePanelFocus().setCurrentTrack(1); });
+
+  it('sets the shared FX knob pickup behavior from SETUP K4 without changing the Memory', async () => {
+    const { editor } = createEditor('setup', 'menu');
+    const knob = () => editor.fields.value[3]!;
+    expect(knob().key).toBe('fx-knob-mode');
+    expect(knob().value).toBe(0);
+    knob().setValue!(1);
+    await settle();
+    expect(knob().shortValue).toBe('HOOK');
+    expect(localStorage.getItem('webrc505_classic_fx_knob_mode')).toBe('HOOK');
+    knob().setValue!(0);
+    await settle();
+    expect(knob().value).toBe(0);
+    expect(fixture.engine.setRc505Settings).not.toHaveBeenCalled();
+  });
+
+  it.each(['native', 'browser'])('edits track 2 timing, speed and isolated input routes on %s', async mode => {
+    fixture.engine.getMode = () => mode;
+    fixture.engine.tracks.push({ track: new Track(2), state: 'STOPPED' });
+    usePanelFocus().setCurrentTrack(2);
+    const { editor } = createEditor('track');
+    const edit = (index: number, value: number) => editor.fields.value[index]!.setValue!(value);
+    editor.stepPage(1);
+    expect(editor.fields.value[0]?.shortValue).toBe('IMME-\nDIATE');
+    edit(0, 1); edit(1, 2); await settle();
+    expect(state.tracks[1]).toMatchObject({ startMode: 1, stopMode: 2 });
+    editor.stepPage(1);
+    expect(editor.fields.value[1]?.reason).toContain('LOOP SYNC SW');
+    edit(0, 1); edit(2, 100); await settle();
+    expect(editor.fields.value[1]).toMatchObject({ disabled: false, shortValue: 'FREE', max: 10 });
+    edit(1, -3); edit(3, 2); await settle();
+    expect(state.tracks[1]).toMatchObject({ playMode: 1, measure: -5, loopMode: 2, loopSync: 1 });
+    expect(editor.fields.value[1]?.shortValue).toBe('1/16');
+    edit(1, 10); await settle();
+    expect(state.tracks[1]?.measure).toBe(10);
+    editor.stepPage(1);
+    expect(editor.fields.value[1]?.reason).toContain('TEMPO SYNC');
+    edit(0, 100); await settle();
+    edit(1, 1); edit(2, 2); await settle();
+    expect(state.tracks[1]).toMatchObject({ tempoMode: 1, tempoSync: 1, speed: 2 });
+    editor.stepPage(1);
+    expect(editor.fields.value.map(f => f.label)).toEqual(['INPUT MIX', 'RHYTHM']);
+    edit(0, 0); edit(1, 100); await settle();
+    expect(state.tracks[1]?.inputMask).toBe(64);
+    expect(state.tracks[0]).toEqual(defaultRc505Settings().tracks[0]);
+  });
+
+  it('keeps ALL START and ALL STOP independent and applies note fades and loop length', async () => {
+    const { editor } = createEditor('play', 'memory');
+    const edit = (index: number, value: number) => editor.fields.value[index]!.setValue!(value);
+    expect(editor.fields.value[2]?.options?.map(o => o.value).slice(0, 5)).toEqual([-5, -4, -3, -2, 1]);
+    edit(0, 2); edit(2, -2); edit(3, 64); await settle();
+    expect(state).toMatchObject({ singleChange: 2, fadeIn: -2, fadeOut: 64 });
+    editor.stepPage(1);
+    expect(editor.fields.value).toHaveLength(10);
+    edit(0, 0); edit(2, 0); edit(9, 0); await settle();
+    expect(state).toMatchObject({ allStart: 26, allStop: 15 });
+    editor.stepPage(1);
+    edit(0, 25362); edit(2, 1); await settle();
+    edit(1, 1); await settle();
+    expect(state).toMatchObject({ loopLength: 25362, speedChange: 1, syncAdjust: 1 });
+    expect(editor.fields.value[2]?.reason).toContain('IMMEDIATE');
+  });
+
+  it('shows pending playback without treating it as already playing', async () => {
+    fixture.engine.tracks[0].wasmOperation = { operationStatus: 'scheduled', pendingFrame: 288000 };
+    const { editor } = createEditor('track');
+    editor.stepPage(1); editor.stepPage(1); await settle();
+    expect(editor.status.value).toContain('SCHEDULED · FRAME 288000');
+    expect(editor.fields.value[2]).toMatchObject({ disabled: true });
+    expect(editor.fields.value[2]?.reason).toContain('pending transition');
+  });
+
+  it('cancels queued targets on Memory change and rejects stale fields from a different runtime', async () => {
+    const { editor } = createEditor('track');
+    editor.stepPage(1);
+    const start = editor.fields.value[0]!;
+    start.setValue!(1);
+    useRc505Memory().state.busy = true;
+    await settle();
+    useRc505Memory().state.busy = false;
+    const stop = editor.fields.value[1]!;
+    fixture.engine.getMode = () => 'native';
+    stop.setValue!(2);
+    await settle();
+    expect(fixture.engine.setRc505Settings).not.toHaveBeenCalled();
+  });
+
+  it('routes Browser 1SHOT and DUB MODE to the worklet adapter', async () => {
+    fixture.engine.tracks[0].state = 'STOPPED';
+    const update = fixture.engine.tracks[0].setWasmTrackMode = vi.fn(async () => {});
+    const { editor } = createEditor('track');
+    editor.fields.value[1]!.setValue!(100); await settle();
+    editor.stepPage(1);
+    editor.fields.value[2]!.setValue!(2); await settle();
+    expect(update.mock.calls).toEqual([[{ oneShot: 'ON' }], [{ dubMode: 'REPLACE2' }]]);
+  });
+
+  it('coalesces unsent dial edits against the next confirmed state and rolls back rejection', async () => {
+    let ack!: () => void;
+    fixture.engine.setRc505Settings.mockImplementationOnce(async (next: Rc505Settings) => {
+      await new Promise<void>(resolve => { ack = resolve; });
+      state = next;
+      state.tracks[4]!.speed = 2;
+      return true;
+    });
+    const { editor } = createEditor('play', 'memory');
+    const edit = (index: number, value: number) => editor.fields.value[index]!.setValue!(value);
+    edit(2, 5); await settle();
+    edit(2, 20); edit(2, 10); edit(3, 6); await settle();
+    expect(editor.fields.value[2]).toMatchObject({ encoderValue: 10, value: 2 });
+    expect(fixture.engine.setRc505Settings).toHaveBeenCalledOnce();
+    ack(); await settle(); await settle();
+    expect(state).toMatchObject({ fadeIn: 10, fadeOut: 6 });
+    expect(state.tracks[4]?.speed).toBe(2);
+    expect(fixture.engine.setRc505Settings).toHaveBeenCalledTimes(2);
+    fixture.engine.setRc505Settings.mockResolvedValueOnce(false);
+    edit(2, 8); await settle(); await settle();
+    expect(editor.fields.value[2]?.shortValue).toBe('10MEAS');
+    expect(editor.status.value).toContain('rejected');
+  });
+});
 
 describe('continuous Native LCD dials', () => {
   function delayedPan() {

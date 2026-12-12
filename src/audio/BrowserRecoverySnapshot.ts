@@ -148,6 +148,7 @@ export interface BrowserRecoverySnapshot {
     tracks: readonly WasmClosedTrack[];
     allocatedLoopBytes: number;
     trackFxApply: readonly boolean[];
+    rc505Settings?: number[];
     recordPlay: Readonly<BrowserMemoryConfiguration['recordPlay']>;
     autoRec: Readonly<BrowserAutoRecSettings>;
     bounce: Readonly<BrowserBounceSettings>;

@@ -18,7 +18,7 @@ type Columns = Header & (
   | { kind: 'mixer'; rows: readonly Row[]; suffix: string }
   | { kind: 'reset-disabled' }
   | { kind: 'bounce'; enabled: boolean | null; tracks: readonly boolean[]; focus: string }
-  | { kind: 'routing'; labels: readonly string[] }
+  | { kind: 'routing'; selected: number; inputs: readonly { label: string; enabled: boolean | null }[] }
   | { kind: 'play-track-groups'; groups: readonly { label: string; selected: number; values: readonly (boolean | null)[] }[] }
   | { kind: 'info'; heading: string; rows: readonly Row[] }
 );
@@ -638,14 +638,18 @@ export function drawRc505Lcd(frame: Rc505LcdRaster, scene: Rc505LcdScene, resolu
     case 'routing':
       text(raster, 'ON', 2, 24, 17);
       text(raster, 'OFF', 2, 35, 17);
-      [23, 36, 50, 63, 84, 111].forEach((x, i) => {
-        drawSwitch(raster, x, null, 1);
-        if (i < 4) text(raster, '12LR'[i]!, x - 4, 43, 8, 'center');
+      scene.inputs.forEach(({ label, enabled }, i) => {
+        const width = Math.floor(108 / scene.inputs.length);
+        const left = 19 + i * width;
+        const x = left + Math.floor(width / 2);
+        drawSwitch(raster, x, enabled, 1);
+        if (i === scene.selected) {
+          raster.fillRect(x - 4, 41, 8, 2, 1);
+          text(raster, label + ' ' + (enabled === null ? '--' : enabled ? 'ON' : 'OFF'), 0, 13, 128, 'center');
+        }
+        const caption = label.replace('MIC ', 'M').replace('INST', 'I').replace('RHYTHM', width < 32 ? 'RHY' : 'RHYTHM');
+        columnText(raster, caption, left, 46, width);
       });
-      text(raster, 'MIC', 16, 51, 26, 'center');
-      text(raster, 'INST1', 43, 51, 27, 'center');
-      text(raster, 'INST2', 71, 51, 26, 'center');
-      columnText(raster, 'RHYTHM', 96, 51);
       text(raster, 'INPUT', 0, 59, 128, 'center');
       break;
     case 'info':

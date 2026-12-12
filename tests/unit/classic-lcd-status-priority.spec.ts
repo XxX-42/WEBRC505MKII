@@ -3,6 +3,9 @@ import { flushPromises, mount, type VueWrapper } from '@vue/test-utils';
 import { nextTick } from 'vue';
 import type { NativeBridgeClient, NativeRhythmConfig } from '../../src/audio/NativeBridgeClient';
 import { nativeRhythmStatus } from '../helpers/nativeRhythmStatus';
+// Compile the Vue panel at collection time. Load a fresh copy with each
+// fixture's mocked engine below, so cold SFC transforms cannot race page input.
+import '../../src/components/panel/CenterMainPanel.vue';
 
 const wrappers: VueWrapper[] = [];
 afterEach(() => {
@@ -14,6 +17,7 @@ afterEach(() => {
 });
 
 async function mountNativeControls(initial = nativeRhythmStatus({ patternIndex: 198, kitIndex: 13, variation: 'C', section: 'intro', swingPercent: 67, quantizeGrid: '1/8', volume: 73 }), mixer = { available: false, main: 100, reason: 'Mixer readback unavailable.' }) {
+  vi.resetModules();
   window.localStorage.clear();
   const { NativeRhythmEngine } = await import('../../src/audio/NativeRhythmEngine');
   let status = initial;

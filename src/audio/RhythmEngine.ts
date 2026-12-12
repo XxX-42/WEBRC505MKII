@@ -95,7 +95,12 @@ export class RhythmEngine {
   private readonly notifyStatus: () => void;
   private transportListenerAttached = false;
   private readonly onBpmChange = (): void => {
-    if (this.isPlaying && this.workletNode) this.configureWorklet(this.workletNode);
+    if (!this.isPlaying || !this.workletNode) return;
+    if (this.useCpp) {
+      this.workletNode.port.postMessage({ type: 'tempo', requestId: this.phaseRequestId, bpm: this.transport.bpm });
+    } else {
+      this.configureWorklet(this.workletNode);
+    }
   };
 
   constructor(context: AudioContext, notifyStatus: () => void = () => undefined, phaseEpochBuffer?: SharedArrayBuffer,

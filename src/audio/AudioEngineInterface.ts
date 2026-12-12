@@ -20,6 +20,8 @@ export interface BrowserBounceSourceMix {
 }
 
 export interface IAudioEngine {
+    getRc505Settings?(): import('./rc505Settings').Rc505Settings | null;
+    setRc505Settings?(settings: import('./rc505Settings').Rc505Settings): Promise<boolean>;
     getRecordPlaySettings?(): RecordPlaySettings;
     getTrackLoopSync?(trackId: number): boolean;
     setTrackLoopSync?(trackId: number, enabled: boolean): void | Promise<void>;

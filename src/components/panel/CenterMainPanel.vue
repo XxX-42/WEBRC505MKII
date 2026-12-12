@@ -157,9 +157,11 @@
             </div>
             <span v-if="loopFxGroup" class="lcd-loop-fx-caption" aria-hidden="true">FX</span>
           </div>
-          <div v-if="isTrackInputPage && !lcdDetail && !tempoScreen" class="lcd-input-routing" role="group" aria-label="Track input routing">
-            <div v-for="field in screenFields" :key="field.key" :data-field-key="field.key" aria-disabled="true" :title="field.reason">
-              <ClassicLcdEditorGlyph kind="unknown-switch" />
+          <div v-if="isTrackInputPage && !lcdDetail && !tempoScreen" class="lcd-input-routing" role="group" aria-label="Track input routing"
+            :style="{ gridTemplateColumns: 'repeat(' + screenFields.length + ', minmax(0, 1fr))' }">
+            <div v-for="(field, index) in screenFields" :key="field.key" :data-field-key="field.key" :aria-disabled="field.disabled"
+              :data-selected="index === selectedInputIndex" :title="field.reason">
+              <span>{{ field.shortValue }}</span>
               <b>{{ field.label }}</b>
             </div>
           </div>
@@ -167,7 +169,7 @@
             <div v-for="(group, index) in playTrackGroups" :key="group.label"
               :data-play-track-group="index" :data-selected-track="group.selected + 1">
               {{ group.label }}: track {{ group.selected + 1 }}.
-              {{ preview ? (group.values[group.selected] ? 'ON' : 'OFF') : 'Track participation controls unavailable.' }}
+              {{ group.values[group.selected] == null ? group.reason : group.values[group.selected] ? 'ON' : 'OFF' }}
             </div>
           </div>
           <LcdFieldGrid v-if="isClassicEditor && !isTrackInputPage && !isPlayTrackGroups" v-show="!lcdDetail && !tempoScreen" layout="parameter-dials" :fields="screenFields" :selected-index="screenEditor.selectedFieldIndex.value"
@@ -566,11 +568,16 @@ const isPlayTrackGroups = computed(() => {
   return view.kind === 'editor' && view.category === 'play' && view.pageIndex === 1;
 });
 const playGroupSelections = ref([0, 0]);
+const selectedInputIndex = computed(() => Math.min(screenEditor.selectedFieldIndex.value, Math.max(0, screenFields.value.length - 1)));
 const previewParticipation = ref<boolean[][]>([Array(5).fill(true), Array(5).fill(true)]);
-const playTrackGroups = computed(() => ['ALL START', 'ALL STOP'].map((label, index) => ({
-  label, selected: playGroupSelections.value[index] ?? 0,
-  values: props.preview ? previewParticipation.value[index]! : Array<boolean | null>(5).fill(null),
-})));
+const playTrackGroups = computed(() => ['ALL START', 'ALL STOP'].map((label, index) => {
+  const selected = playGroupSelections.value[index] ?? 0;
+  const fields = screenFields.value.slice(index * 5, index * 5 + 5);
+  return {
+    label, selected, reason: fields[selected]?.reason ?? '',
+    values: props.preview ? previewParticipation.value[index]! : fields.map(field => field.disabled ? null : field.value >= 50),
+  };
+}));
 watch(() => props.preview, () => { previewParticipation.value = [Array(5).fill(true), Array(5).fill(true)]; });
 const fxPlayLocation = computed(() => classicView.value.kind === 'play'
   ? classicScreenId.value === 'input-fx' ? 'input' : classicScreenId.value === 'track-fx' ? 'track' : null
@@ -633,6 +640,7 @@ const menuRootSelected = computed(() => classicView.value.kind === 'menu-root');
 const loopRootSelected = computed(() => classicView.value.kind === 'loop-root');
 const isRhythmEditorSelected = computed(() => classicView.value.kind === 'editor' && classicView.value.target === 'rhythm');
 const isTrackInputPage = computed(() => classicView.value.kind === 'editor' && classicView.value.target === 'track' && classicView.value.pageIndex === 4);
+watch(isTrackInputPage, active => { if (active) screenEditor.selectField(0); });
 const hardwarePageArrows = computed(() => {
   const view = classicView.value;
   const picturedEditor = view.kind === 'editor' && (
@@ -1156,7 +1164,10 @@ const lcdScene = computed<Rc505LcdScene>(() => {
     ...header, kind: 'mixer', rows: lcdDataRows.value, suffix: view.pageIndex === 0 ? 'IN' : view.pageIndex > 2 ? 'OUT' : '',
   };
   if (isPlayTrackGroups.value) return { ...header, status: undefined, kind: 'play-track-groups', groups: playTrackGroups.value };
-  if (isTrackInputPage.value) return { ...header, kind: 'routing', labels: screenFields.value.map(field => field.label) };
+  if (isTrackInputPage.value) return {
+    ...header, kind: 'routing', selected: selectedInputIndex.value,
+    inputs: screenFields.value.map(field => ({ label: field.label, enabled: field.disabled ? null : field.value >= 50 })),
+  };
   if (view.kind === 'editor' && view.category === 'input') return {
     ...header, kind: 'root', rows: screenFields.value.map(({ key, label }) => ({ key, label, value: '' })),
     groupFx: false, track: currentTrackId.value,
@@ -1243,23 +1254,41 @@ const screenControls = computed<ScreenControl[]>(() => {
     onRotate: delta => { dispatchClassic({ type: 'ENCODER_ROTATE', encoderIndex: index, delta }); },
     onPress: () => { dispatchClassic({ type: 'ENCODER_PRESS', encoderIndex: index }); },
   }));
+  if (isTrackInputPage.value) {
+    const selected = selectedInputIndex.value;
+    const field = screenFields.value[selected];
+    const used = screenFields.value.length;
+    const control: ScreenControl = {
+      key: 'track-input-source', label: field?.label ?? 'INPUT', value: selected + 1,
+      min: 1, max: used, step: 1, color: 'white', disabled: screenFields.value.every(item => item.disabled),
+      canRotate: true, previewEditable: true, reason: field?.reason ?? '',
+      display: field?.shortValue ?? '--',
+      onRotate: delta => screenEditor.selectField(Math.max(0, Math.min(used - 1, selected + Math.trunc(delta)))),
+      onPress: () => {
+        if (!field || field.disabled) return;
+        setScreenField(selected, field.value >= 50 ? 0 : 100);
+      },
+    };
+    return [control, ...[2, 3, 4].map(i => infoControl('input-empty-' + i, '', '', 'Turn K1 to select. Press K1 to toggle.'))];
+  }
   if (isPlayTrackGroups.value) return [0, 0, 1, 1].map((groupIndex, index) => {
     const group = playTrackGroups.value[groupIndex]!;
-    const disabled = memory.state.busy;
+    const disabled = memory.state.busy || group.values[group.selected] == null;
     return {
       key: `play-group-${index}`, label: `${group.label} TRACK`, value: group.selected + 1,
       min: 1, max: 5, step: 1, color: 'white', disabled, canRotate: true, previewEditable: true,
-      reason: disabled ? 'Memory is busy.' : props.preview ? '' : 'Track participation cannot be changed on this runtime.',
+      reason: memory.state.busy ? 'Memory is busy.' : group.reason,
       display: `TRACK ${group.selected + 1}`,
       onRotate: (delta) => {
         if (Number.isFinite(delta)) playGroupSelections.value[groupIndex] = Math.max(0, Math.min(4, group.selected + Math.trunc(delta)));
       },
-      onPress: props.preview ? () => {
-        if (!disabled) {
+      onPress: () => {
+        if (disabled) return;
+        if (props.preview) {
           const tracks = previewParticipation.value[groupIndex]!;
           tracks[group.selected] = !tracks[group.selected];
-        }
-      } : undefined,
+        } else setScreenField(groupIndex * 5 + group.selected, group.values[group.selected] ? 0 : 100);
+      },
     };
   });
   if (isClassicEditor.value) {
@@ -1420,6 +1449,10 @@ function dispatchClassic(action: Rc505DisplayAction): Rc505DisplayState {
   clearTrackLocate();
   const next = device.classicDispatch(action);
   syncClassicPanel(next);
+  if (next.view.kind === 'editor' && next.view.category === 'midi'
+    && (action.type === 'ENCODER_PRESS' || action.type === 'ENTER')) {
+    window.dispatchEvent(new CustomEvent('rc505-open-midi-settings'));
+  }
   return next;
 }
 
@@ -1564,7 +1597,9 @@ function hasActiveTracks(): boolean {
     TrackState.REC_STANDBY,
     TrackState.REC_FINISHING,
   ];
-  return engine.tracks.some((track) => activeStates.includes(track.state));
+  return engine.tracks.some(track => activeStates.includes(track.state)
+    || ('pendingFrame' in track && track.pendingFrame > 0)
+    || ('wasmOperation' in track && track.wasmOperation?.operationStatus === 'scheduled'));
 }
 
 function syncPlaybackState(): void {

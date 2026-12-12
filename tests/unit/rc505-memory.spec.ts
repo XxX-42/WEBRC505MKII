@@ -1,6 +1,6 @@
 import { webcrypto } from 'node:crypto';
 import { beforeAll, afterAll, describe, expect, it, vi } from 'vitest';
-import { encodeProjectArchive, decodeProjectArchive, PROJECT_ARCHIVE_DEFAULT_TRANSPORT } from '../../src/audio/projectArchive';
+import { encodeProjectArchive, decodeProjectArchive, projectArchiveManifestSha256, PROJECT_ARCHIVE_DEFAULT_TRANSPORT } from '../../src/audio/projectArchive';
 import { Rc505Memory, Rc505MemoryCommittedError, encodeRc505Memory, decodeRc505Memory, type Rc505MemoryDocument, type Rc505MemoryRuntime, type Rc505MemoryPersistence } from '../../src/audio/Rc505Memory';
 
 beforeAll(() => {
@@ -20,6 +20,19 @@ async function document(number: number | null = null): Promise<Rc505MemoryDocume
   };
 }
 describe('independent RC505 semantic Memory envelope', () => {
+  it('binds the original tempo and the exact stereo PCM independently of the current BPM', async () => {
+    const d = await document();
+    const archive = (originalTempoBpm: number | null, first = 0.5) => encodeProjectArchive({ name: 'TAKE', bpm: 120,
+      tracks: [{ originalTempoBpm, pcm: Float32Array.of(first, -0.25, 0.125, -0.75), sampleRate: 48000, channels: 2,
+        frameCount: 2 }, null, null, null, null] }, { version: 2 });
+    d.archive = await archive(95.75);
+    d.extensions.WEBRC.pcmManifestSha256 = await projectArchiveManifestSha256(d.archive);
+    const saved = await decodeRc505Memory(await encodeRc505Memory(d));
+    expect((await decodeProjectArchive(saved.archive)).tracks[0]!.originalTempoBpm).toBe(95.75);
+    for (const replacement of [await archive(120), await archive(null), await archive(95.75, -0.5)]) {
+      await expect(encodeRc505Memory({ ...saved, archive: replacement })).rejects.toThrow(/PCM manifest/);
+    }
+  });
   it('preserves exact v1 bytes, stereo content and separate extension name', async () => {
     const original = await document(2);
     const restored = await decodeRc505Memory(await encodeRc505Memory(original));
@@ -273,6 +286,13 @@ describe('portable semantic projects', () => {
       archive: original.archive, name: 'Legacy archi', memoryNumber: null, semantics: original.semantics,
     }), '1');
     expect(h.memory.dirty).toBe(true);
+    const before = original.archive.slice();
+    await h.memory.importProject(original.archive, { decision: 'discard' });
+    const restored = vi.mocked(h.runtime.prepare).mock.calls[1]![0];
+    expect((await decodeProjectArchive(restored.archive)).tracks[0]!.originalTempoBpm).toBeNull();
+    expect(restored.extensions.WEBRC.pcmManifestSha256).toBe(await projectArchiveManifestSha256(before));
+    expect(original.archive).toEqual(before);
+    expect(h.store.write).not.toHaveBeenCalled();
   });
   it('leaves incumbent and recovery unchanged on corrupt input or CANCEL', async () => {
     const h = await harness();

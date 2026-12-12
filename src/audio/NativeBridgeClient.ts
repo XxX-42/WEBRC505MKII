@@ -1,3 +1,4 @@
+import { unpackRc505Settings } from './rc505Settings';
 import { nativeBridgeEndpoint } from './nativeBridgeEndpoint';
 import { NATIVE_CATALOG_FX_LABELS } from './nativeFxCatalog';
 import { PROJECT_ARCHIVE_LIMITS } from './projectArchive';
@@ -275,6 +276,17 @@ export interface NativeCallbackTelemetry {
 }
 
 export interface NativeStatus extends NativeAudioRouteFields {
+  /** Present on hosts using the shared RC-505 clock. Values reflect the audio callback. */
+  rc505Settings?: number[];
+  rc505SettingsRequestedRevision?: number;
+  rc505SettingsAppliedRevision?: number;
+  rc505SettingsAcceptedRevision?: number;
+  rc505PendingStopMode?: number[];
+  rc505PendingFrame?: number[];
+  /** Next aligned start per track in absolute host frames. Zero permits immediate start. */
+  rc505NextStartFrame?: number[];
+  /** Client-only result when the fresh ALL selection is empty. */
+  nativeTransportBatchNoTargets?: boolean;
   systemUiLanguage?: string;
   requestedBufferFrames?: number;
   inputBufferFrames?: number;
@@ -305,7 +317,7 @@ export interface NativeStatus extends NativeAudioRouteFields {
     recAction: 'REC->PLAY' | 'REC->DUB'; requestedRevision: number; appliedRevision: number;
     finishRequested: number[]; finishApplied: number[]; finishCancelled?: number[];
     stopRequested?: number[]; stopApplied?: number[]; stopCommittedRevision?: number[]; stopCancelled?: number[];
-    acceptedStopRequestRevision?: number };
+    acceptedStopRequestRevision?: number; acceptedFinishRequestRevision?: number };
   nativeLoopFrameScheduling?: { version: 1; available: boolean; acceptedTrackId?: number;
     batchTransportAvailable?: boolean; batchTransportReason?: string;
     acceptedRevision?: number; acceptedBatchId?: number; acceptedBatchMask?: number;
@@ -782,6 +794,27 @@ interface BridgeResponse {
 
 export const NATIVE_BRIDGE_REQUEST_TIMEOUT_MS = 5_000;
 
+// An accepted musical action may be more than one HTTP timeout in the future.
+// Budget once per observed target. A frozen frame cursor must still time out.
+function callbackPollDelay() {
+  let deadline = Date.now() + NATIVE_BRIDGE_REQUEST_TIMEOUT_MS;
+  let targetFrame = 0;
+  return (status: NativeStatus, target = 0): number => {
+    const frame = status.nativeSampleFrame;
+    let remainingMs = 0;
+    if (Number.isSafeInteger(target) && Number.isSafeInteger(frame) && frame! >= 0 &&
+        Number.isFinite(status.sampleRate) && status.sampleRate > 0 && target > frame!) {
+      remainingMs = Math.ceil((target - frame!) * 1000 / status.sampleRate);
+      if (target > targetFrame) {
+        targetFrame = target;
+        deadline = Date.now() + remainingMs + NATIVE_BRIDGE_REQUEST_TIMEOUT_MS;
+      }
+    }
+    // Poll at normal UI cadence until the last few milliseconds before the boundary.
+    return Date.now() >= deadline ? 0 : Math.min(100, Math.max(10, remainingMs - 20));
+  };
+}
+
 export class NativeBridgeRequestTimeoutError extends Error {
   public readonly path: string;
   public readonly method: string;
@@ -943,7 +976,7 @@ export class NativeBridgeClient {
           Array.isArray(stopRevisions) && stopRevisions.length === 5 && stopRevisions.every((value, index) =>
             Number.isSafeInteger(value) && ((mask & (1 << index)) !== 0 ? value > 0 : value === 0)) &&
           handoff.every((item, index) => item === null || item.stopRevision === stopRevisions[index]);
-        const validMask = mask > 0 && (mask & ~0x1f) === 0 && (mask & (mask - 1)) !== 0;
+        const validMask = mask > 0 && mask <= 0x1f;
         const validRevisions = revisions.length === 5 && revisions.every((value, index) =>
           Number.isSafeInteger(value) && (value as number) >= 0 &&
           ((mask & (1 << index)) !== 0 ? (batchId === null ? (value as number) === 0 : (value as number) > 0) : (value as number) === 0));
@@ -1052,6 +1085,13 @@ export class NativeBridgeClient {
     if (!Array.isArray(expectedStopRevisions) || expectedStopRevisions.length !== 5) {
       throw new Error('Native status lacks five per-track STOP revision baselines; ALL was not submitted.');
     }
+    const rc505 = unpackRc505Settings(before.rc505Settings);
+    if (before.rc505Settings !== undefined && (!rc505 ||
+        before.rc505SettingsRequestedRevision !== before.rc505SettingsAppliedRevision)) {
+      throw new Error('Native ALL participation settings are invalid or pending.');
+    }
+    const switches = rc505 ? action === 'play' ? rc505.allStart : rc505.allStop : 31;
+    let selectedSingle = false;
     let trackMask = 0;
     let provenanceMask = 0;
     const provenanceBpm = [0, 0, 0, 0, 0];
@@ -1075,8 +1115,13 @@ export class NativeBridgeClient {
       const eligible = action === 'play'
         ? track.state === 'Stopped' && Number.isSafeInteger(track.loopLengthSamples) && track.loopLengthSamples! > 0
         : ['Recording', 'Playing', 'Overdubbing'].includes(track.state);
-      if (eligible) {
-        if (before.nativeMemory.loopSync[index]) {
+      if (eligible && (switches & (1 << index)) !== 0) {
+        if (action === 'play' && rc505?.tracks[index]?.playMode === 1) {
+          // Match Rc505Transport::allMask. The callback handles switching an active SINGLE.
+          if (selectedSingle) continue;
+          selectedSingle = true;
+        }
+        if (!rc505 && before.nativeMemory.loopSync[index]) {
           throw new Error(`ALL ${action.toUpperCase()} is not available while Track ${index + 1} has LOOP SYNC enabled.`);
         }
         trackMask |= 1 << index;
@@ -1093,7 +1138,8 @@ export class NativeBridgeClient {
         }
       }
     }
-    if ((trackMask & (trackMask - 1)) === 0) throw new Error(`ALL ${action.toUpperCase()} requires at least two eligible Native tracks.`);
+    if (rc505 && trackMask === 0) return { ...before, nativeTransportBatchNoTargets: true };
+    if (!rc505 && (trackMask & (trackMask - 1)) === 0) throw new Error(`ALL ${action.toUpperCase()} requires at least two eligible Native tracks.`);
     if (!Number.isSafeInteger(before.sampleRate) || before.sampleRate <= 0 ||
         !Number.isSafeInteger(before.bufferFrames) || before.bufferFrames <= 0) {
       throw new Error('Native status lacks an audio frame clock; ALL was not submitted.');
@@ -1110,8 +1156,22 @@ export class NativeBridgeClient {
     if (!Number.isFinite(leadFrames) || leadFrames * 1000 / before.sampleRate > 250) {
       throw new Error('Native ALL clock observation is too old for low-latency scheduling; no batch was submitted. Retry after the bridge responds promptly.');
     }
-    const absoluteFrame = sampleFrame! + leadFrames;
-    if (!Number.isSafeInteger(absoluteFrame) || absoluteFrame <= sampleFrame!) throw new Error('Native ALL target frame is outside the safe integer range.');
+    const earliestFrame = sampleFrame! + leadFrames;
+    if (!Number.isSafeInteger(earliestFrame) || earliestFrame <= sampleFrame!) throw new Error('Native ALL target frame is outside the safe integer range.');
+    let absoluteFrame = earliestFrame;
+    if (action === 'play' && before.rc505NextStartFrame !== undefined) {
+      const starts = before.rc505NextStartFrame;
+      if (!Array.isArray(starts) || starts.length !== 5 || !starts.every(frame => Number.isSafeInteger(frame) && frame >= 0)) {
+        throw new Error('Native ALL start requires five valid alignment frames.');
+      }
+      // Keep one exact batch receipt. The 250 ms limit applies to the age of
+      // the clock observation, not to the wait for a musical boundary.
+      const aligned = Math.max(...starts.map((frame, index) => (trackMask & (1 << index)) ? frame : 0));
+      if (aligned && aligned < earliestFrame) {
+        throw new Error('Native ALL start boundary is too close for safe scheduling. Retry on the next boundary.');
+      }
+      if (aligned) absoluteFrame = aligned;
+    }
     const intentId = createNativeRhythmIntentId();
     const unknownReceipt: NativeTransportBatchReceipt = { batchId: null, trackMask, action, intentId,
       hostIncarnationId, absoluteFrame, revisions: [0, 0, 0, 0, 0], recordingTempoTokens };
@@ -1269,7 +1329,7 @@ export class NativeBridgeClient {
     }
     const body = JSON.stringify({ hostIncarnationId: receipt.hostIncarnationId, batchId: receipt.batchId,
       trackMask: receipt.trackMask, intentId: receipt.intentId, revisions: receipt.revisions });
-    const deadline = Date.now() + NATIVE_BRIDGE_REQUEST_TIMEOUT_MS;
+    const pollDelay = callbackPollDelay();
     let currentStatus = initialStatus;
     for (;;) {
       let receiptStatus: { ok: boolean; state?: number; batchId?: number; trackMask?: number; intentId?: string;
@@ -1338,9 +1398,10 @@ export class NativeBridgeClient {
         this.setPendingNativeTransportBatch(null);
         throw new Error(`Native ALL ${receipt.action.toUpperCase()} batch reached terminal state ${receiptStatus.state}; inspect every track before another command.`);
       }
-      if (Date.now() >= deadline) throw new NativeTransportBatchOutcomeUnknownError(receipt, currentStatus,
+      const delay = pollDelay(currentStatus, receipt.absoluteFrame);
+      if (!delay) throw new NativeTransportBatchOutcomeUnknownError(receipt, currentStatus,
         new Error('Timed out waiting for every member callback acknowledgement; do not replay the batch.'));
-      await new Promise(resolve => setTimeout(resolve, 10));
+      await new Promise(resolve => setTimeout(resolve, delay));
       currentStatus = await this.getStatus();
     }
   }
@@ -1783,6 +1844,33 @@ export class NativeBridgeClient {
     return this.request<NativeStatus>('/v1/engine/stop', { method: 'POST' });
   }
 
+  public async setRc505Settings(values: number[], hostIncarnationId: string): Promise<NativeStatus> {
+    if (!isNativeHostIncarnationId(hostIncarnationId) || !unpackRc505Settings(values)) {
+      throw new RangeError('Invalid Native RC-505 settings or host identity.');
+    }
+    let status = await this.request<NativeStatus>('/v1/rc505-settings', {
+      method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Native-Host-Incarnation': hostIncarnationId },
+      body: JSON.stringify({ values }),
+    });
+    const revision = status.rc505SettingsAcceptedRevision;
+    if (!Number.isSafeInteger(revision) || revision! < 0) throw new Error('Native RC-505 settings receipt is unavailable.');
+    const deadline = Date.now() + NATIVE_BRIDGE_REQUEST_TIMEOUT_MS;
+    for (;;) {
+      if (status.hostIncarnationId !== hostIncarnationId) throw new Error('Native host changed during RC-505 settings update.');
+      if (status.rc505SettingsRequestedRevision !== revision) throw new Error('Native RC-505 settings were superseded.');
+      if (status.rc505SettingsAppliedRevision === revision) {
+        const actual = status.rc505Settings;
+        if (actual?.length !== values.length || !values.every((value, index) => actual[index] === value)) {
+          throw new Error('Native RC-505 settings callback values do not match the submitted revision.');
+        }
+        return status;
+      }
+      if (Date.now() >= deadline) throw new Error('Native RC-505 settings callback acknowledgement timed out.');
+      await new Promise(resolve => setTimeout(resolve, 10));
+      status = await this.getStatus();
+    }
+  }
+
   public async setRecordAction(recAction: 'REC->PLAY' | 'REC->DUB'): Promise<NativeStatus> {
     if (recAction !== 'REC->PLAY' && recAction !== 'REC->DUB') throw new RangeError('Invalid REC ACTION');
     let status = await this.request<NativeStatus>('/v1/record/settings', { method: 'POST', body: JSON.stringify({ recAction }) });
@@ -1800,6 +1888,7 @@ export class NativeBridgeClient {
   public async setRecordSettings(settings: Partial<{recAction: 'REC->PLAY' | 'REC->DUB'; quantize: 'OFF' | 'MEASURE'}>): Promise<NativeStatus> {
     if (Object.keys(settings).length !== 1 || Object.keys(settings).some((key) => key !== 'recAction' && key !== 'quantize'))
       throw new RangeError('Invalid Native record settings.');
+    if (settings.recAction !== undefined) return this.setRecordAction(settings.recAction);
     return this.request<NativeStatus>('/v1/record/settings', { method: 'POST', body: JSON.stringify(settings) });
   }
 
@@ -2189,16 +2278,21 @@ export class NativeBridgeClient {
     if (!Number.isInteger(trackId) || trackId < 1 || trackId > 5) throw new RangeError('Invalid Native REC completion track');
     const body = { trackId, ...(tempo ? { tempoBpm: tempo.bpm, tempoRevision: tempo.revision } : {}) };
     let status = await this.request<NativeStatus>('/v1/transport/finish-record', { method: 'POST', body: JSON.stringify(body) });
-    const revision = status.nativeRecordPlay?.finishRequested[trackId - 1];
+    const host = status.hostIncarnationId;
+    const revision = status.nativeRecordPlay?.acceptedFinishRequestRevision ?? status.nativeRecordPlay?.finishRequested[trackId - 1];
     if (!Number.isSafeInteger(revision) || revision! <= 0) throw new Error('Native REC completion acknowledgement is unavailable.');
-    const deadline = Date.now() + NATIVE_BRIDGE_REQUEST_TIMEOUT_MS;
+    const pollDelay = callbackPollDelay();
     for (;;) {
+      if (status.hostIncarnationId !== host) throw new Error('Native host changed during REC completion.');
+      if (status.nativeRecordPlay?.finishRequested[trackId - 1] !== revision) throw new Error('Native REC completion was superseded.');
       if (status.nativeRecordPlay?.finishCancelled?.[trackId - 1] === revision) throw new Error('Native REC completion was cancelled by a runtime reset; recording state must be checked before retry.');
       const track = status.nativeTracks?.find(track => track.trackId === trackId);
-      const expected = status.nativeRecordPlay?.recAction === 'REC->DUB' ? 'Overdubbing' : 'Playing';
+      const canDub = !track?.loopTransportAppliedOneShot && !track?.loopTransportAppliedReverse;
+      const expected = status.nativeRecordPlay?.recAction === 'REC->DUB' && canDub ? 'Overdubbing' : 'Playing';
       if (status.nativeRecordPlay?.finishApplied[trackId - 1] === revision && track && (track.state === expected || track.state === 'Empty')) return status;
-      if (Date.now() >= deadline) throw new Error('Native REC completion callback acknowledgement timed out; do not resend automatically.');
-      await new Promise(resolve => setTimeout(resolve, 10)); status = await this.getStatus();
+      const delay = pollDelay(status, status.rc505PendingFrame?.[trackId - 1]);
+      if (!delay) throw new Error('Native REC completion callback acknowledgement timed out; do not resend automatically.');
+      await new Promise(resolve => setTimeout(resolve, delay)); status = await this.getStatus();
     }
   }
 
@@ -2586,7 +2680,7 @@ export class NativeBridgeClient {
   }
 
   private async waitForRhythmSchedule(receipt: NativeRhythmScheduleReceipt & { revision: number }): Promise<NativeStatus> {
-    const deadline = Date.now() + NATIVE_BRIDGE_REQUEST_TIMEOUT_MS;
+    const pollDelay = callbackPollDelay();
     let status: NativeStatus | null = null;
     try {
       for (;;) {
@@ -2608,8 +2702,9 @@ export class NativeBridgeClient {
           this.pendingRhythmSchedule = null;
           throw new Error(`Native Rhythm-scheduled REC/STOP failed (fault ${item.fault}).`);
         }
-        if (Date.now() >= deadline) throw new Error('Native callback ACK wait timed out.');
-        await new Promise(resolve => setTimeout(resolve, 10));
+        const delay = pollDelay(status, receipt.absoluteFrame);
+        if (!delay) throw new Error('Native callback ACK wait timed out.');
+        await new Promise(resolve => setTimeout(resolve, delay));
       }
     } catch (error) {
       try {
@@ -2740,7 +2835,7 @@ export class NativeBridgeClient {
     if (!callbackAckSupported) return status;
     const revision = status.nativeRecordPlay?.acceptedStopRequestRevision;
     if (!Number.isSafeInteger(revision) || revision! <= 0) throw new Error('Native STOP callback acknowledgement is unavailable.');
-    const deadline = Date.now() + NATIVE_BRIDGE_REQUEST_TIMEOUT_MS;
+    const pollDelay = callbackPollDelay();
     for (;;) {
       if (status.hostIncarnationId !== initialStatus.hostIncarnationId) throw new Error('Native host changed during STOP.');
       if (status.nativeRecordPlay?.stopRequested?.[trackId - 1] !== revision) throw new Error('Native STOP request was superseded before callback acknowledgement.');
@@ -2755,8 +2850,10 @@ export class NativeBridgeClient {
         // Only finishing a take publishes a committed revision. Playback,
         // overdub and idle STOP publish the applied revision with commit 0.
         const committed = committedRevision === revision && stoppedTrack?.state === 'Stopped';
+        const pendingMode = status.rc505PendingStopMode?.[trackId - 1];
+        const stopping = (pendingMode === 1 || pendingMode === 2) && stoppedTrack?.state === 'Playing';
         const ordinary = !requireCommit && committedRevision === 0 &&
-          (stoppedTrack?.state === 'Stopped' || stoppedTrack?.state === 'Empty');
+          (stopping || stoppedTrack?.state === 'Stopped' || stoppedTrack?.state === 'Empty');
         if (stoppedTrack && (committed || ordinary) &&
             Number.isSafeInteger(stoppedTrack.contentRevision) &&
             Number.isSafeInteger(stoppedTrack.loopLengthSamples) && stoppedTrack.loopLengthSamples! >= 0) {
@@ -2768,8 +2865,9 @@ export class NativeBridgeClient {
       if (Number.isSafeInteger(appliedRevision) && appliedRevision! > revision!) {
         throw new Error('Native STOP callback acknowledgement for this request was superseded.');
       }
-      if (Date.now() >= deadline) throw new Error('Native STOP callback acknowledgement timed out; do not resend automatically.');
-      await new Promise(resolve => setTimeout(resolve, 10)); status = await this.getStatus();
+      const delay = pollDelay(status, status.rc505PendingFrame?.[trackId - 1]);
+      if (!delay) throw new Error('Native STOP callback acknowledgement timed out; do not resend automatically.');
+      await new Promise(resolve => setTimeout(resolve, delay)); status = await this.getStatus();
     }
   }
 

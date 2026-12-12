@@ -321,6 +321,10 @@ export function cppFxParameters(effectId: string, parameters: BrowserFxParameter
         // Old Browser projects could store a value between two divisions.
         mapped[nativeKey] = beatDivisions.reduce((nearest, beats) =>
           Math.abs(beats - value) < Math.abs(nearest - value) ? beats : nearest);
+      } else if (effectId === 'phaser' && key === 'phaserStages' && Number.isFinite(value)) {
+        // Preserve the legacy JS reader's <6 threshold for intermediate stored
+        // values. An explicit 12-stage C++ preset is already valid.
+        mapped[nativeKey] = value === 12 ? 12 : value < 6 ? 4 : 8;
       } else if (nativeKey === 'step_count') {
         const rounded = Math.round(value);
         mapped[nativeKey] = rounded <= 2 ? 4 << Math.max(0, rounded) : rounded < 6 ? 4 : rounded < 12 ? 8 : 16;

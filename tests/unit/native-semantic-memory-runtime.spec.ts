@@ -4,10 +4,11 @@ import { NativeAudioEngine } from '../../src/audio/NativeAudioEngine';
 import { resolveNativeFxReadback } from '../../src/ui/rc505/Rc505FxReadback';
 import { createNativeRc505MemoryRuntime } from '../../src/audio/NativeRc505MemoryRuntime';
 import { Rc505MemoryCommittedError, decodeRc505Memory } from '../../src/audio/Rc505Memory';
-import { encodeProjectArchive } from '../../src/audio/projectArchive';
+import { encodeProjectArchive, projectArchiveManifestSha256 } from '../../src/audio/projectArchive';
 import { Transport } from '../../src/core/Transport';
 import { ProjectMemoryStore } from '../../src/audio/projectMemoryStore';
 import { NativeBridgeClient, type NativeStatus } from '../../src/audio/NativeBridgeClient';
+import { defaultRc505Settings, packRc505Settings } from '../../src/audio/rc505Settings';
 
 function fixture(archiveBpm = 120) {
   const hostIncarnationId = 'a'.repeat(32);
@@ -93,6 +94,124 @@ afterEach(() => {
 });
 
 describe('Native semantic Memory runtime', () => {
+  function scheduledFixture() {
+    const h = fixture();
+    const settings = defaultRc505Settings();
+    Object.assign(settings.tracks[1]!, { startMode: 1, stopMode: 2, measure: 4, loopSync: 1,
+      loopMode: 1, tempoSync: 1, tempoMode: 1, speed: 2, inputMask: 65 });
+    Object.assign(settings, { fadeIn: -4, fadeOut: 13, loopLength: 16, allStart: 3, allStop: 7 });
+    const status = h.hostStatus();
+    status.rc505Settings = packRc505Settings(settings);
+    status.rc505SettingsRequestedRevision = status.rc505SettingsAppliedRevision = 2;
+    status.nativeMemory!.loopSync = [false, true, false, false, false];
+    status.nativeMemory!.recQuantize = 'OFF';
+    status.nativeRecordPlay = { recActionAvailable: true, recAction: 'REC->DUB', quantize: 'OFF',
+      requestedRevision: 1, appliedRevision: 1 } as NativeStatus['nativeRecordPlay'];
+    return h;
+  }
+
+  it('saves the callback settings and confirms them twice before installing the Native Memory', async () => {
+    const h = scheduledFixture();
+    const document = await h.runtime.capture();
+    expect(document.semantics.fields['track.2.startMode']?.value).toBe('FADE');
+    expect(document.semantics.fields['track.2.stopMode']?.value).toBe('LOOP');
+    expect(document.semantics.fields['track.2.inputMask']?.value).toBe(65);
+    expect(document.semantics.fields['play.fadeIn']?.value).toBe(-4);
+    const prepared = await h.runtime.prepare(document, h.runtime.revision());
+    const sent = await decodeRc505Memory(h.bridge.beginProjectArchiveImport.mock.calls[0]![0] as Uint8Array);
+    expect(sent.extensions.WEBRC.nativeMemory).toMatchObject({ rc505Settings: h.hostStatus().rc505Settings });
+    await prepared.commit(); await prepared.dispose();
+    expect(h.install).toHaveBeenCalledOnce();
+  });
+
+  it.each([null, 93.5])('verifies the restored take tempo %s against the matching track revision', async (originalTempoBpm) => {
+    const h = scheduledFixture();
+    const status = h.hostStatus();
+    status.projectArchiveV2Supported = true;
+    const document = await h.runtime.capture();
+    document.archive = await encodeProjectArchive({ name: 'Loop', bpm: 120, tracks: [
+      { sampleRate: 48000, channels: 2, frameCount: 2, pcm: Float32Array.of(0, 1, 0, -1), originalTempoBpm },
+      null, null, null, null,
+    ] }, { version: 2 });
+    document.extensions.WEBRC.pcmManifestSha256 = await projectArchiveManifestSha256(document.archive);
+    const candidate = await h.runtime.prepare(document, h.runtime.revision());
+    h.bridge.commitPreparedMemory.mockImplementationOnce(async () => {
+      Object.assign(status.nativeTracks![0]!, { state: 'Stopped', loopLengthSamples: 2, contentRevision: 1 });
+    });
+    const getTrackMetadata = vi.fn(async () => ({ trackId: 1, frameCount: 2, sampleRate: 48000, channels: 2,
+      contentRevision: 1, originalTempoBpm: originalTempoBpm ?? 120 }));
+    Object.assign(h.bridge, { getTrackMetadata });
+    if (originalTempoBpm === null) {
+      await expect(candidate.commit()).rejects.toThrow(/original tempo failed/);
+      expect(h.install).not.toHaveBeenCalled();
+    } else {
+      await candidate.commit();
+      expect(h.install).toHaveBeenCalledOnce();
+    }
+    expect(getTrackMetadata).toHaveBeenCalledWith(1);
+    await candidate.dispose();
+  });
+
+  it('refuses missing, malformed or contradictory settings before Native upload', async () => {
+    const h = scheduledFixture();
+    const document = await h.runtime.capture();
+    const other = fixture();
+    await expect(other.runtime.prepare(document, other.runtime.revision())).rejects.toThrow(/cannot restore RC-505/);
+    expect(other.bridge.beginProjectArchiveImport).not.toHaveBeenCalled();
+    for (const change of [
+      (d: typeof document) => { (d.extensions.WEBRC.nativeMemory as any).rc505Settings.pop(); },
+      (d: typeof document) => { (d.extensions.WEBRC.nativeMemory as any).rc505Settings[14] = 0; },
+      (d: typeof document) => { delete d.semantics.fields['play.allStart']; },
+      (d: typeof document) => { d.semantics.fields['track.2.startMode']!.value = 'IMMEDIATE'; },
+    ]) {
+      const bad = structuredClone(document);
+      change(bad);
+      await expect(h.runtime.prepare(bad, h.runtime.revision())).rejects.toThrow(/RC-505/);
+    }
+    expect(h.bridge.beginProjectArchiveImport).not.toHaveBeenCalled();
+  });
+
+  it('migrates legacy Native LOOP SYNC without mutating the original document', async () => {
+    const old = fixture();
+    old.hostStatus().nativeMemory!.loopSync = [false, false, true, false, false];
+    old.hostStatus().nativeMemory!.recQuantize = 'MEASURE';
+    old.hostStatus().nativeRecordPlay = { recActionAvailable: true, recAction: 'REC->PLAY', quantize: 'MEASURE',
+      requestedRevision: 1, appliedRevision: 1 } as NativeStatus['nativeRecordPlay'];
+    const source = await old.runtime.capture();
+    const original = JSON.stringify(source);
+    const h = scheduledFixture();
+    const prepared = await h.runtime.prepare(source, h.runtime.revision());
+    const sent = await decodeRc505Memory(h.bridge.beginProjectArchiveImport.mock.calls[0]![0] as Uint8Array);
+    const migrated = defaultRc505Settings();
+    Object.assign(migrated.tracks[2]!, { loopSync: 1, loopMode: 1 });
+    expect(sent.extensions.WEBRC.nativeMemory).toMatchObject({ rc505Settings: packRc505Settings(migrated) });
+    expect(JSON.stringify(source)).toBe(original);
+    await prepared.dispose();
+  });
+
+  it('rejects pending edits, stale candidates and incorrect post-commit settings', async () => {
+    const h = scheduledFixture();
+    h.hostStatus().rc505PendingFrame = [0, 10500, 0, 0, 0];
+    expect(h.runtime.canSwitch().allowed).toBe(false);
+    await expect(h.runtime.capture()).rejects.toThrow(/scheduled Native track actions/);
+    h.hostStatus().rc505PendingFrame = [0, 0, 0, 0, 0];
+    h.hostStatus().rc505SettingsRequestedRevision = 3;
+    expect(h.runtime.canSwitch().allowed).toBe(false);
+    await expect(h.runtime.capture()).rejects.toThrow(/callback acknowledgement/);
+    h.hostStatus().rc505SettingsAppliedRevision = 3;
+    const doc = await h.runtime.capture();
+    const stale = await h.runtime.prepare(doc, h.runtime.revision());
+    h.hostStatus().rc505SettingsRequestedRevision = h.hostStatus().rc505SettingsAppliedRevision = 5;
+    await expect(stale.commit()).rejects.toThrow(/stale/);
+    expect(h.bridge.commitPreparedMemory).not.toHaveBeenCalled();
+    await stale.dispose();
+    const second = scheduledFixture();
+    const candidate = await second.runtime.prepare(doc, second.runtime.revision());
+    second.bridge.commitPreparedMemory.mockImplementationOnce(async () => { second.hostStatus().rc505Settings![10] = 0; });
+    await expect(candidate.commit()).rejects.toThrow(/RC-505 settings failed/);
+    expect(second.install).not.toHaveBeenCalled();
+    await candidate.dispose();
+  });
   it('retains active INPUT THRU for internal slot commits only', async () => {
     const h = fixture();
     h.hostStatus().monitoringEnabled = true;

@@ -3,6 +3,7 @@
     class="track-strip"
     :class="{ selected: panelReady && isCurrentTrack, disabled: !trackTransportReady, 'lights-off': !panelReady }"
     :data-track-id="trackId"
+    :data-pending-stop="preview ? undefined : pendingStopMode ?? undefined"
   >
     <header class="track-strip-header">
       <span class="track-label">{{ trackId }}</span>
@@ -63,10 +64,10 @@
           class="stop-disc"
           :class="{ 'is-pressed': stopPressActive, 'is-busy': stopOperationBusy, 'locate-track': panelReady && controls.state.locateTrack === trackId }"
           type="button"
-          :disabled="!preview && !resolvedControls.stop.enabled"
+          :disabled="!preview && !resolvedControls.stop.enabled && !canQueueQuickClear"
           :aria-busy="stopOperationBusy ? 'true' : undefined"
           :data-hardware-role="resolvedControls.stop.hardwareRole"
-          :title="resolvedControls.stop.unavailableReason || trackInteractionDisabledReason || (controls.state.quickClear ? 'Double-click or hold to clear this track' : 'Hold to clear this track')"
+          :title="canQueueQuickClear ? 'Double-click to clear this track after STOP' : resolvedControls.stop.unavailableReason || trackInteractionDisabledReason || (controls.state.quickClear ? 'Double-click or hold to clear this track' : 'Hold to clear this track')"
           :aria-label="undoLayer ? `Track ${trackId} MARK BACK unavailable` : 'Stop track (hold to clear)'"
           data-hardware-control="button"
           @pointerdown="handleStopPointerDown"
@@ -238,6 +239,8 @@ const trackController = useTrackStripState(props.trackId, () => semanticMemory.s
 });
 const {
   trackState,
+  pendingStopMode,
+  stopAwaitingAck,
   autoRecArmed,
   runtimeRevision,
   playLevel,
@@ -269,6 +272,11 @@ const {
   handleStopKeyUp,
 } = trackController;
 
+// A take's tempo confirmation can briefly lock transport between the clicks.
+// Only this strip's own STOP may accept a queued CLEAR during that lock.
+const canQueueQuickClear = computed(() => stopAwaitingAck.value && waitingForTransport.value
+  && controls.state.quickClear && !undoLayer.value && !semanticMemory.state.busy && !controlOperationPending.value);
+
 function handleStopMouseDown(event: MouseEvent): void {
   // The click count is on mousedown, not pointerup. Leave the first STOP
   // immediate and reserve the second click for the browser's dblclick.
@@ -276,7 +284,7 @@ function handleStopMouseDown(event: MouseEvent): void {
 }
 
 function handleStopDoubleClick(): void {
-  if (!controls.state.quickClear || stopPressActive.value || !resolvedControls.value.stop.enabled) return;
+  if (!controls.state.quickClear || stopPressActive.value || (!resolvedControls.value.stop.enabled && !canQueueQuickClear.value)) return;
   if (displayedTrackState.value === TrackState.EMPTY && hasDisplayedPhrase.value === false) {
     return;
   }
@@ -322,15 +330,17 @@ const captureWarmupBlocksAction = computed(() => {
   return audioEngine.getMode() === 'browser' && status.inputCaptureWarming === true
     && (trackState.value === TrackState.EMPTY || trackState.value === TrackState.PLAYING);
 });
-const recordActionReady = computed(() => trackTransportReady.value && !captureWarmupBlocksAction.value && !recordActionPending.value);
+const recordActionReady = computed(() => trackTransportReady.value && !captureWarmupBlocksAction.value
+  && !recordActionPending.value && !pendingStopMode.value);
 const trackInteractionDisabledReason = computed(() => audioReady.value
   ? disabledReason.value
   : audioEngine.getUiStatus().message || 'Start audio before using track transport.');
-const recordActionDisabledReason = computed(() => recordActionPending.value
-  ? 'Waiting for the Native REC acknowledgement.'
-  : captureWarmupBlocksAction.value
-    ? 'Shared input capture pre-roll is warming. Recording and overdubbing are disabled until the input timeline is ready.'
-    : trackInteractionDisabledReason.value);
+const recordActionDisabledReason = computed(() => {
+  if (pendingStopMode.value) return 'Overdub is unavailable during a pending stop. Press STOP again to stop immediately.';
+  if (recordActionPending.value) return 'Waiting for the Native REC acknowledgement.';
+  if (captureWarmupBlocksAction.value) return 'Shared input capture pre-roll is warming. Recording and overdubbing are disabled until the input timeline is ready.';
+  return trackInteractionDisabledReason.value;
+});
 
 function resolveControls(operationPending: boolean) {
   if (props.preview) {
@@ -470,6 +480,7 @@ onMounted(() => {
 onUnmounted(() => { cancelClearFlash(); unsubscribeAudioStatus?.(); unregisterTrackController?.(); });
 
 const stateLabel = computed(() => {
+  if (!props.preview && pendingStopMode.value) return pendingStopMode.value === 'FADE' ? 'FADE OUT' : 'LOOP END';
   switch (displayedTrackState.value) {
     case TrackState.EMPTY:
       return 'EMPTY';

@@ -1,8 +1,10 @@
 import { Transport } from '../core/Transport';
-import { decodeProjectArchive } from './projectArchive';
+import { decodeProjectArchive, projectArchiveManifestSha256 } from './projectArchive';
 import { Rc505MemoryCommittedError, encodeRc505Memory, rc505MemoryContentKey, type Rc505Json, type Rc505MemoryDocument, type Rc505MemoryField, type Rc505MemoryRuntime } from './Rc505Memory';
 import { isNativeHostIncarnationId, nativeProjectArchiveSha256, type NativeBridgeClient, type NativeCatalogSlotStatus, type NativeDubMode, type NativeStatus } from './NativeBridgeClient';
 import { ProjectMemoryStore } from './projectMemoryStore';
+import { checkedMemorySettings, memoryPlaybackFields } from './Rc505MemorySettings';
+import { defaultRc505Settings, packRc505Settings } from './rc505Settings';
 
 export interface NativeMemoryPort {
   bridge: NativeBridgeClient;
@@ -26,6 +28,9 @@ export interface NativeMemoryPort {
 const copyJson = (value: unknown): Rc505Json => JSON.parse(JSON.stringify(value)) as Rc505Json;
 
 function stopped(status: NativeStatus | null): { allowed: boolean; reason: string } {
+  if (status?.rc505PendingFrame?.some(Boolean) || status?.rc505PendingStopMode?.some(Boolean)) {
+    return { allowed: false, reason: 'Wait for scheduled Native track actions before switching Memory.' };
+  }
   if (status?.nativeAutoRec?.tracks?.some((track) => track.armed)) {
     return { allowed: false, reason: 'Cancel every armed Native AUTO REC track before switching Memory.' };
   }
@@ -111,12 +116,27 @@ function panSnapshot(port: NativeMemoryPort, status: NativeStatus): { values: nu
   }
   return { values: [...memory.trackPans], revisions };
 }
+function schedulerReadback(status: NativeStatus): number[] | undefined {
+  const { rc505Settings: wire, rc505SettingsRequestedRevision: requested, rc505SettingsAppliedRevision: applied } = status;
+  if (wire === undefined && requested === undefined && applied === undefined) return undefined;
+  if (!Number.isSafeInteger(requested) || requested! < 0 || requested !== applied) {
+    throw new Error('Wait for Native RC-505 settings callback acknowledgement before Memory operations.');
+  }
+  const settings = checkedMemorySettings(wire);
+  const sync = status.nativeMemory?.loopSync;
+  if (sync && settings.tracks.some((track, i) => !!track.loopSync !== sync[i])) {
+    throw new Error('Native RC-505 settings disagree with LOOP SYNC readback.');
+  }
+  return packRc505Settings(settings);
+}
+
 function nativeSettings(status: NativeStatus, pans?: number[]): Record<string, Rc505Json> {
   const native = status.nativeMemory;
   if (native?.version !== 1 || native.loopTransports.length !== 5 || !status.nativeRhythm) {
     throw new Error('Native host does not support atomic semantic Memory; update the host.');
   }
   assertLoopTransportReadback(status);
+  const rc505Settings = schedulerReadback(status);
   const bounce = status.nativeBounce;
   if (!bounce || bounce.requestedRevision !== bounce.appliedRevision || bounce.bounceIn.length !== 5 || bounce.bounceTrack.length !== 5) {
     throw new Error('Wait for Native Bounce callback acknowledgement before Memory capture.');
@@ -153,10 +173,10 @@ function nativeSettings(status: NativeStatus, pans?: number[]): Record<string, R
   if (native.loopSync !== undefined && (native.loopSync.length !== 5 || native.loopSync.some((enabled) => typeof enabled !== 'boolean'))) {
     throw new Error('Native LOOP SYNC Memory readback must contain five acknowledged track values.');
   }
-  if (native.loopSync?.some(Boolean) && native.recQuantize !== 'MEASURE') {
+  if (!rc505Settings && native.loopSync?.some(Boolean) && native.recQuantize !== 'MEASURE') {
     throw new Error('Native Memory cannot capture REC QUANTIZE OFF or unavailable with LOOP SYNC enabled.');
   }
-  if (native.loopSync?.some(Boolean) && record?.recAction === 'REC->DUB') {
+  if (!rc505Settings && native.loopSync?.some(Boolean) && record?.recAction === 'REC->DUB') {
     throw new Error('Native Memory cannot capture REC->DUB with LOOP SYNC enabled; use REC->PLAY or disable LOOP SYNC.');
   }
   let autoRec: { enabled: boolean; sensitivity: number } | undefined;
@@ -186,6 +206,7 @@ function nativeSettings(status: NativeStatus, pans?: number[]): Record<string, R
     }
   }
   return {
+    ...(rc505Settings ? { rc505Settings } : {}),
     ...(record?.recActionAvailable ? { recAction: record.recAction } : {}),
     ...(autoRec ? { autoRec } : {}),
     ...(native.recQuantize === 'OFF' || native.recQuantize === 'MEASURE' ? { recQuantize: native.recQuantize } : {}),
@@ -217,7 +238,7 @@ export function createNativeRc505MemoryRuntime(port: NativeMemoryPort): Rc505Mem
   let preservedHostIncarnationId: string | null = null;
   const revision = () => {
     const status = port.status();
-    return `${status?.hostIncarnationId ?? 'unknown'}:${status?.projectContentRevision ?? 'unknown'}:${Transport.getInstance().projectMutationRevision}:${port.editRevision()}:${JSON.stringify(status?.nativeTracks?.map((track) => (track as typeof track & { pan?: unknown }).pan) ?? null)}`;
+    return `${status?.hostIncarnationId ?? 'unknown'}:${status?.projectContentRevision ?? 'unknown'}:${Transport.getInstance().projectMutationRevision}:${port.editRevision()}:${status?.rc505SettingsRequestedRevision}:${status?.rc505SettingsAppliedRevision}:${JSON.stringify(status?.nativeTracks?.map((track) => (track as typeof track & { pan?: unknown }).pan) ?? null)}`;
   };
   let contentHost: string | undefined;
   let contentSettings = '';
@@ -261,7 +282,7 @@ export function createNativeRc505MemoryRuntime(port: NativeMemoryPort): Rc505Mem
     canSwitch: () => {
       if (port.pendingEdits?.()) return { allowed: false, reason: 'Wait for pending Native FX or PAN edits before switching Memory.' };
       const status = port.status();
-      try { if (status) { assertNoPendingAutoRec(port, status); panSnapshot(port, status); } }
+      try { if (status) { assertNoPendingAutoRec(port, status); panSnapshot(port, status); schedulerReadback(status); } }
       catch (error) { return { allowed: false, reason: error instanceof Error ? error.message : String(error) }; }
       if ([1, 2, 3, 4, 5].some((trackId) => port.bridge.hasUnresolvedNativeAutoRecOperation(trackId, status))) {
         return { allowed: false, reason: 'Cancel or reconcile every Native AUTO REC arm before switching Memory.' };
@@ -291,10 +312,15 @@ export function createNativeRc505MemoryRuntime(port: NativeMemoryPort): Rc505Mem
       const tempo = transport.bpm;
       const meter: [number, number] = [...transport.timeSignature];
       const archive = await port.archive();
+      const pcmManifestSha256 = await projectArchiveManifestSha256(archive);
       const after = await port.bridge.getStatus();
       assertStopped(after);
       assertNoPendingAutoRec(port, after);
       const afterPans = panSnapshot(port, after);
+      if (initial.rc505SettingsAppliedRevision !== after.rc505SettingsAppliedRevision ||
+          rc505MemoryContentKey(settings.rc505Settings) !== rc505MemoryContentKey(schedulerReadback(after))) {
+        throw new Error('Native RC-505 settings changed during Memory capture.');
+      }
       if (JSON.stringify(initialPans) !== JSON.stringify(afterPans)) throw new Error('Native PAN changed during Memory capture.');
       if (initial.hostIncarnationId !== after.hostIncarnationId || before !== after.projectContentRevision || after.projectContentRevisionSnapshotStable !== true
         || local !== port.editRevision() || transportRevision !== Transport.getInstance().projectMutationRevision) {
@@ -341,10 +367,15 @@ export function createNativeRc505MemoryRuntime(port: NativeMemoryPort): Rc505Mem
         fields[`track.${track}.bounceIn`] = { value: bounceSettings.bounceIn[track - 1]!, availability: 'supported' };
         fields[`track.${track}.bounceTrack`] = { value: bounceSettings.bounceTrack[track - 1]!, availability: 'supported' };
       }
+      if (settings.rc505Settings !== undefined) {
+        for (const [address, value] of Object.entries(memoryPlaybackFields(checkedMemorySettings(settings.rc505Settings)))) {
+          fields[address] = { value, availability: 'supported' };
+        }
+      }
       port.publish(after);
       return { version: 1, memoryNumber: null, name: '', archive,
         semantics: { tempo, meter, fields },
-        extensions: { WEBRC: { ...structuredClone(preservedExtensions), nativeMemory: settings, nativeOutputState: outputSettings(initial) } } };
+        extensions: { WEBRC: { ...structuredClone(preservedExtensions), pcmManifestSha256, nativeMemory: settings, nativeOutputState: outputSettings(initial) } } };
     },
     prepare: async (document: Rc505MemoryDocument, expectedRevision: string, source) => {
       if (port.pendingEdits?.() || revision() !== expectedRevision) throw new Error('Native Memory changed before preparation.');
@@ -363,6 +394,7 @@ export function createNativeRc505MemoryRuntime(port: NativeMemoryPort): Rc505Mem
       assertNoPendingAutoRec(port, current);
       assertLoopTransportReadback(current);
       const currentPans = panSnapshot(port, current);
+      const currentScheduler = schedulerReadback(current);
       if (!isNativeHostIncarnationId(expectedHostIncarnationId) || !isNativeHostIncarnationId(current.hostIncarnationId) ||
           current.hostIncarnationId !== expectedHostIncarnationId ||
           current.projectContentRevision !== expectedHostRevision || current.projectContentRevisionSnapshotStable !== true) {
@@ -370,6 +402,9 @@ export function createNativeRc505MemoryRuntime(port: NativeMemoryPort): Rc505Mem
       }
       if (!document.extensions.WEBRC.nativeMemory) throw new Error('This Memory has no Native engine settings.');
       const settings = document.extensions.WEBRC.nativeMemory as Record<string, Rc505Json>;
+      if (settings.rc505Settings !== undefined && !currentScheduler) {
+        throw new Error('This Native host cannot restore RC-505 settings.');
+      }
       const savedPans = settings.trackPans;
       if (savedPans !== undefined && (!Array.isArray(savedPans) || savedPans.length !== 5 ||
           savedPans.some((value) => !Number.isInteger(value) || (value as number) < -50 || (value as number) > 50))) {
@@ -439,12 +474,12 @@ export function createNativeRc505MemoryRuntime(port: NativeMemoryPort): Rc505Mem
         throw new Error('Native Memory requires five LOOP SYNC booleans.');
       }
       const effectiveRecQuantize = targetRecQuantize ?? current.nativeMemory?.recQuantize;
-      if (Array.isArray(targetLoopSync) && targetLoopSync.some(Boolean) && effectiveRecQuantize !== 'MEASURE') {
+      if (!currentScheduler && Array.isArray(targetLoopSync) && targetLoopSync.some(Boolean) && effectiveRecQuantize !== 'MEASURE') {
         throw new Error('Native Memory cannot combine REC QUANTIZE OFF or unavailable with LOOP SYNC; select MEASURE.');
       }
       const effectiveLoopSync = Array.isArray(targetLoopSync) ? targetLoopSync : current.nativeMemory?.loopSync;
       const effectiveRecAction = settings.recAction ?? current.nativeRecordPlay?.recAction;
-      if (effectiveLoopSync?.some(Boolean) && effectiveRecAction === 'REC->DUB') {
+      if (!currentScheduler && effectiveLoopSync?.some(Boolean) && effectiveRecAction === 'REC->DUB') {
         throw new Error('Native Memory cannot combine REC->DUB with LOOP SYNC; use REC->PLAY or disable LOOP SYNC.');
       }
       if (targetRecQuantize !== undefined) {
@@ -469,6 +504,27 @@ export function createNativeRc505MemoryRuntime(port: NativeMemoryPort): Rc505Mem
       if (Array.isArray(targetLoopSync) && current.nativeMemory?.loopSync?.length !== 5) {
         throw new Error('Connected Native host cannot confirm all five LOOP SYNC settings before Memory import.');
       }
+      let targetScheduler: number[] | undefined;
+      if (settings.rc505Settings !== undefined) {
+        const playback = checkedMemorySettings(settings.rc505Settings);
+        if (Array.isArray(targetLoopSync) && playback.tracks.some((track, i) => !!track.loopSync !== targetLoopSync[i])) {
+          throw new Error('Native Memory RC-505 settings disagree with LOOP SYNC.');
+        }
+        for (const [address, value] of Object.entries(memoryPlaybackFields(playback))) {
+          const field = document.semantics.fields[address];
+          if (field?.availability !== 'supported' || rc505MemoryContentKey(field.value) !== rc505MemoryContentKey(value)) {
+            throw new Error(`Native Memory RC-505 semantic field is missing or inconsistent: ${address}.`);
+          }
+          expectedFields[address] = value;
+        }
+        targetScheduler = packRc505Settings(playback);
+      } else if (currentScheduler) {
+        const legacy = defaultRc505Settings();
+        if (Array.isArray(targetLoopSync)) legacy.tracks.forEach((track, i) => {
+          if (targetLoopSync[i]) { track.loopSync = 1; track.loopMode = 1; }
+        });
+        targetScheduler = packRc505Settings(legacy);
+      }
       const bounceSettings = settings.bounce as { bounceSw: boolean; bounceIn: boolean[]; bounceTrack: boolean[] };
       expectedFields['record.bounceSw'] = bounceSettings.bounceSw;
       for (let track = 1; track <= 5; track += 1) {
@@ -491,12 +547,17 @@ export function createNativeRc505MemoryRuntime(port: NativeMemoryPort): Rc505Mem
         }
       }
       for (const [address, field] of Object.entries(document.semantics.fields)) {
-        if (field.availability === 'supported' && (!(address in expectedFields) || JSON.stringify(field.value) !== JSON.stringify(expectedFields[address]))) {
+        if (field.availability === 'supported' && (!(address in expectedFields) || rc505MemoryContentKey(field.value) !== rc505MemoryContentKey(expectedFields[address]))) {
           throw new Error(`Native Memory has an unsupported or inconsistent semantic field: ${address}`);
         }
       }
       const decodedArchive = await decodeProjectArchive(document.archive);
       const importHostStatus = await port.bridge.getStatus();
+      assertStopped(importHostStatus);
+      if (importHostStatus.rc505SettingsAppliedRevision !== current.rc505SettingsAppliedRevision ||
+          rc505MemoryContentKey(schedulerReadback(importHostStatus)) !== rc505MemoryContentKey(currentScheduler)) {
+        throw new Error('Native RC-505 settings changed during Memory preparation.');
+      }
       if (importHostStatus.monitoringEnabled !== thru) throw new Error('Native INPUT THRU changed before Memory preparation; no import was submitted.');
       if (JSON.stringify(panSnapshot(port, importHostStatus)) !== JSON.stringify(currentPans)) {
         throw new Error('Native PAN changed during Memory preparation; no import was submitted.');
@@ -514,10 +575,18 @@ export function createNativeRc505MemoryRuntime(port: NativeMemoryPort): Rc505Mem
       if (!rhythm || typeof rhythm !== 'object' || Array.isArray(rhythm) || typeof rhythm.enabled !== 'boolean') {
         throw new Error('Native Memory Rhythm configuration is invalid.');
       }
-      const quietRhythm = { ...rhythm, enabled: false };
+      // PCM-only imports inherit the selected kit/pattern, but the project
+      // tempo belongs to the incoming archive, not the previous Memory.
+      const quietRhythm = { ...rhythm, enabled: false, bpm: decodedArchive.bpm };
       const targetExtensions = structuredClone(document.extensions.WEBRC);
-      targetExtensions.nativeMemory = { ...settings, rhythm: quietRhythm };
+      targetExtensions.nativeMemory = { ...settings, rhythm: quietRhythm,
+        ...(targetScheduler ? { rc505Settings: targetScheduler } : {}) };
       const targetFields = structuredClone(document.semantics.fields);
+      if (targetScheduler && settings.rc505Settings === undefined) {
+        for (const [address, value] of Object.entries(memoryPlaybackFields(checkedMemorySettings(targetScheduler)))) {
+          targetFields[address] = { value, availability: 'supported' };
+        }
+      }
       const rhythmField = targetFields['rhythm.settings'];
       if (rhythmField?.availability === 'supported') rhythmField.value = quietRhythm;
       const bytes = await encodeRc505Memory({ ...document,
@@ -570,8 +639,16 @@ export function createNativeRc505MemoryRuntime(port: NativeMemoryPort): Rc505Mem
             throw new Error('Native Memory candidate is stale because project or transport changed before commit.');
           }
           try {
-          if (currentPans && JSON.stringify(panSnapshot(port, await port.bridge.getStatus())) !== JSON.stringify(currentPans)) {
-            throw new Error('Native PAN changed before Memory commit; the candidate was not committed.');
+          if (currentPans || currentScheduler) {
+            const latest = await port.bridge.getStatus();
+            assertStopped(latest);
+            if (currentPans && JSON.stringify(panSnapshot(port, latest)) !== JSON.stringify(currentPans)) {
+              throw new Error('Native PAN changed before Memory commit; the candidate was not committed.');
+            }
+            if (currentScheduler && (latest.rc505SettingsAppliedRevision !== current.rc505SettingsAppliedRevision ||
+                rc505MemoryContentKey(schedulerReadback(latest)) !== rc505MemoryContentKey(currentScheduler))) {
+              throw new Error('Native RC-505 settings changed before Memory commit.');
+            }
           }
           await port.bridge.commitPreparedMemory(generation, acceptance.hostIncarnationId);
           const result = await port.bridge.waitForProjectArchiveImport(generation, acceptance.hostIncarnationId, 10_000);
@@ -588,6 +665,12 @@ export function createNativeRc505MemoryRuntime(port: NativeMemoryPort): Rc505Mem
           port.committed?.(generation);
           const deadline = Date.now() + 10_000;
           const readbackAcknowledged = (status: NativeStatus): boolean => {
+            if (targetScheduler) {
+              if (status.rc505SettingsRequestedRevision !== status.rc505SettingsAppliedRevision) return false;
+              if (rc505MemoryContentKey(schedulerReadback(status)) !== rc505MemoryContentKey(targetScheduler)) {
+                throw new Error('Native Memory committed, but RC-505 settings failed same-host readback.');
+              }
+            }
             let readbackPans: ReturnType<typeof panSnapshot>;
             try { readbackPans = panSnapshot(port, status); } catch { return false; }
             const panAcknowledged = !targetPans || !!readbackPans && targetPans.every((value, index) => readbackPans!.values[index] === value);
@@ -639,6 +722,23 @@ export function createNativeRc505MemoryRuntime(port: NativeMemoryPort): Rc505Mem
             }
             if (readbackAcknowledged(status)) {
               const acknowledgedPans = panSnapshot(port, status);
+              if (targetScheduler) {
+                for (const [index, track] of decodedArchive.tracks.entries()) {
+                  const live = status.nativeTracks?.find(item => item.trackId === index + 1);
+                  if (!track) {
+                    if (live?.state !== 'Empty') throw new Error(`Native Track ${index + 1} was not cleared by Memory restore.`);
+                    continue;
+                  }
+                  const metadata = await port.bridge.getTrackMetadata(index + 1);
+                  const bpm = metadata.originalTempoBpm ?? null;
+                  const original = track.originalTempoBpm;
+                  if (metadata.trackId !== index + 1 || metadata.contentRevision !== live?.contentRevision ||
+                      metadata.sampleRate !== track.sampleRate || metadata.frameCount !== track.frameCount ||
+                      (bpm === null || original === null ? bpm !== original : Math.abs(bpm - original) > 0.0001)) {
+                    throw new Error(`Native Track ${index + 1} PCM or original tempo failed Memory readback.`);
+                  }
+                }
+              }
               if (transport.projectMutationRevision !== operationStartTransportMutationRevision) {
                 throw new Error('Native Memory committed, but transport changed during callback acknowledgement; imported transport was not applied and archive BPM was not synchronized to Native rhythm, preserving the user edit.');
               }
@@ -656,6 +756,10 @@ export function createNativeRc505MemoryRuntime(port: NativeMemoryPort): Rc505Mem
               // Close the window between the ACK poll and semantic installation
               // with a second, final readback from the same host incarnation.
               const finalStatus = await port.bridge.getStatus();
+              if (targetScheduler && status.nativeTracks?.some(track =>
+                finalStatus.nativeTracks?.find(item => item.trackId === track.trackId)?.contentRevision !== track.contentRevision)) {
+                throw new Error('Native PCM changed during Memory readback.');
+              }
               if (!isNativeHostIncarnationId(finalStatus.hostIncarnationId) || finalStatus.hostIncarnationId !== acceptance.hostIncarnationId) {
                 throw new Error('Native host restarted before Memory installation; generation status is unverifiable and no stale settings were installed.');
               }
