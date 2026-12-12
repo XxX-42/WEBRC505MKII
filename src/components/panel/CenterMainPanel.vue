@@ -541,14 +541,21 @@ const playTracks = computed(() => {
     return { id, state, progress, progressUnavailable, description: `Track ${id}: ${transport} · ${phraseLabel(id)}${selected}${progressText}` } as const;
   });
 });
+const playPeakHold = new MixerPeakHold();
 const playMeters = computed(() => {
   capabilityRevision.value;
   if (playScreenId.value !== 'loop-level') return [];
   return [1, 2, 3, 4, 5].map(id => {
     const meter = engine.getTrackMeter?.(id);
     const peak = meter?.available && Number.isFinite(meter.peak) && meter.peak >= 0 ? Math.min(1, meter.peak) : null;
-    const stereo = meter?.available ? meter.stereo : undefined;
-    return { id, segments: peak === null ? null : Math.ceil(peak * 8), stereo, description: formatRc505TrackMeter(meter) };
+    const stereo = (!props.preview ? engine.getMixerSignal?.('TRACK' + id)?.stereo : undefined)
+      ?? (meter?.available ? meter.stereo : undefined);
+    const identity = engine.getMixerControlIdentity?.() ?? '';
+    const now = performance.now();
+    const left = playPeakHold.read(identity, id + 'L', stereo?.[0], now);
+    const right = playPeakHold.read(identity, id + 'R', stereo?.[1], now);
+    const heldStereo = left !== undefined && right !== undefined ? [left, right] as const : undefined;
+    return { id, heldStereo, segments: peak === null ? null : Math.ceil(peak * 8), stereo, description: formatRc505TrackMeter(meter) };
   });
 });
 const currentTrackId = computed(() => focusState.currentTrackId);
@@ -994,9 +1001,7 @@ const mixerInput = computed(() => {
 function selectedInput(channel: string) {
   const input = mixerInput.value;
   if (!input?.inputLabel) return undefined;
-  const mapped = RC505_MIXER_PAGES[0]!.channels.some(name => name === input.inputLabel);
-  // A single host capture stream occupies the first strip under its own name.
-  return channel === (mapped ? input.inputLabel : 'MIC1') ? input : undefined;
+  return input.inputLabel === channel ? input : undefined;
 }
 async function toggleInputMute() {
   const input = mixerInput.value;
@@ -1014,7 +1019,7 @@ function mixerReading(channel: string, fallback?: { meter?: number; stereo?: rea
   return { meter, stereo, muted: signal?.muted, heldPeak: mixerPeakHold.read(identity, channel, meter, performance.now()) };
 }
 
-const lcdDataRows = computed<LcdDataRow[]>(() => {
+const runtimeRows = computed<LcdDataRow[]>(() => {
   capabilityRevision.value;
   const view = classicView.value;
   if (view.kind === 'confirm') return [{ key: 'confirm', label: 'ACTION', value: 'CONFIRM OR EXIT' }];
@@ -1089,7 +1094,7 @@ const lcdDataRows = computed<LcdDataRow[]>(() => {
     if (page.id === 'inputs') return page.channels.map((channel) => {
       const input = selectedInput(channel);
       return {
-        key: 'mixer-' + channel, label: input?.inputLabel ?? channel, ...mixerReading(channel),
+        key: 'mixer-' + channel, label: channel, ...mixerReading(channel),
         value: input?.muted ? 'MUTE' : input?.meter !== undefined ? 'INPUT' : 'UNAVAILABLE',
         disabled: !input?.canMute, reason: input?.canMute ? 'Press to mute the selected capture input.' :
           'No independent input control for this channel.',
@@ -1119,6 +1124,14 @@ const lcdDataRows = computed<LcdDataRow[]>(() => {
   return [];
 });
 
+// The device mixer has fixed strips, even without a cable. Nominal fader
+// positions follow eng04 figs. 240–252. Never use these as engine readback.
+const lcdDataRows = computed(() => classicView.value.kind !== 'mixer' ? runtimeRows.value
+  : runtimeRows.value.map(row => ({
+    ...row, gain: row.gain ?? (/^INST[12]$/.test(row.label) ? 90 : 100),
+    meter: row.meter ?? 0,
+  })));
+
 const lcdScene = computed<Rc505LcdScene>(() => {
   const view = classicView.value;
   if (view.kind === 'confirm') return {
@@ -1137,7 +1150,7 @@ const lcdScene = computed<Rc505LcdScene>(() => {
       kind: 'play', screen, bpm: bpm.value.toFixed(1), number: playMemoryNumber.value, name: playMemoryName.value || '--',
       current: currentTrackId.value, trackState: state,
       tracks: playTracks.value.map(({ id, state, progress, progressUnavailable }) => ({ id, state, progress, progressUnavailable })),
-      meters: playMeters.value.map(({ segments, stereo }) => ({ segments, stereo })),
+      meters: playMeters.value.map(({ segments, stereo, heldStereo }) => ({ segments, stereo, heldStereo })),
       fxLabel: fx ? pageTitle.value + (bank ? '-' + bank : '') : undefined,
       slots: fx ? fxPlaySlots.value.map(slot => ({ label: slot.displayType, active: slot.active === 'ON' })) : [],
     };
@@ -1161,7 +1174,7 @@ const lcdScene = computed<Rc505LcdScene>(() => {
     ...header, kind: 'root', rows: screenFields.value.map(({ key, label }) => ({ key, label, value: '' })),
     groupFx: false, track: currentTrackId.value,
   };
-  if (view.kind === 'editor' && view.category === 'factory-reset') return { ...header, kind: 'reset-disabled' };
+  if (view.kind === 'editor' && view.category === 'factory-reset') return { ...header, kind: 'reset', executable: false, scope: 'MEMORY+SYSTEM' };
   if (view.kind === 'editor' && view.category === 'rec' && view.pageIndex > 0) {
     const fields = screenEditor.bounceFields.value;
     return { ...header, kind: 'bounce', enabled: fields[0] ? fields[0].value >= 50 : null,
@@ -1175,8 +1188,9 @@ const lcdScene = computed<Rc505LcdScene>(() => {
       const { shortLabel, shortValue } = rc505LcdFieldText(field);
       return {
         key: field.key, label: shortLabel, value: shortValue, dial: normalizedRc505LcdDial(field),
-        kind: field.key === 'fx-switch-mode' ? 'boolean' : field.kind,
-        checked: field.key === 'fx-switch-mode' ? field.value === 1 : field.value >= 50,
+        kind: ['fx-switch-mode', 'rec-action', 'record-quantize'].includes(field.key) ? 'boolean' : field.kind,
+        checked: field.key === 'rec-action' ? field.value === 0
+          : ['fx-switch-mode', 'record-quantize'].includes(field.key) ? field.value === 1 : field.value >= 50,
         disabled: field.disabled, details: hasRc505LcdFieldDetails(field),
       };
     }),

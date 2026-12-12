@@ -78,6 +78,7 @@
               <small v-if="configurationError" class="native-status-error" role="alert" :title="t(configurationError)">{{ t(configurationError) }}</small>
             </div>
 
+            <CaptureInputMeter />
             <div class="setting-group monitoring-group">
               <label class="setting-label monitoring-label">
                 <input
@@ -128,6 +129,7 @@ import { computed, onMounted, onUnmounted, reactive, ref, watch } from 'vue';
 import { AudioEngine } from '../audio/AudioEngine';
 import type { NativeAudioInterface, NativeAudioRouteCatalog, NativeStatus } from '../audio/NativeBridgeClient';
 import { readNativeRouteCatalog, saveNativeRouteCatalog } from '../audio/nativeRouteCatalogCache';
+import CaptureInputMeter from './CaptureInputMeter.vue';
 import { useUiLanguage } from '../composables/useUiLanguage';
 import HardwareButton from './ui/HardwareButton.vue';
 

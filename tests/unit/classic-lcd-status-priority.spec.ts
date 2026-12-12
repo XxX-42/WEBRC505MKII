@@ -1,6 +1,7 @@
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { flushPromises, mount, type VueWrapper } from '@vue/test-utils';
 import { nextTick } from 'vue';
+import type { MixerSignal } from '../../src/audio/MixerSignal';
 import type { NativeBridgeClient, NativeRhythmConfig } from '../../src/audio/NativeBridgeClient';
 import { nativeRhythmStatus } from '../helpers/nativeRhythmStatus';
 
@@ -13,7 +14,7 @@ afterEach(() => {
   vi.doUnmock('../../src/composables/useDeviceScreenEditor');
 });
 
-async function mountNativeControls(initial = nativeRhythmStatus({ patternIndex: 198, kitIndex: 13, variation: 'C', section: 'intro', swingPercent: 67, quantizeGrid: '1/8', volume: 73 }), mixer = { available: false, main: 100, reason: 'Mixer readback unavailable.' }) {
+async function mountNativeControls(initial = nativeRhythmStatus({ patternIndex: 198, kitIndex: 13, variation: 'C', section: 'intro', swingPercent: 67, quantizeGrid: '1/8', volume: 73 }), mixer = { available: false, main: 100, reason: 'Mixer readback unavailable.' }, input?: MixerSignal) {
   window.localStorage.clear();
   const { NativeRhythmEngine } = await import('../../src/audio/NativeRhythmEngine');
   let status = initial;
@@ -38,6 +39,7 @@ async function mountNativeControls(initial = nativeRhythmStatus({ patternIndex: 
     }),
     getUiStatus: () => uiStatus,
     getOutputLevel: () => 100,
+    getMixerSignal: (name: string) => name === 'INPUT' ? input : undefined,
     getMixerState: () => ({ ...mixer, master: 100, tracks: [100, 100, 100, 100, 100] }),
     getTrackHistoryStatus: () => ({ canUndo: false, canRedo: false, busy: false, unavailableReason: 'No history fixture' }),
     getTrackCapabilities: () => ({
@@ -74,6 +76,31 @@ async function mountNativeControls(initial = nativeRhythmStatus({ patternIndex: 
 
 
 describe('Classic LCD runtime status priority', () => {
+  describe.each([undefined, 'USB', 'AUDIO', 'MIC2'])('MIXER with input %s', inputLabel => {
+    let center: VueWrapper;
+    beforeEach(async () => {
+      const input = inputLabel ? { inputLabel, muted: true, meter: 0.42, canMute: true } : undefined;
+      center = (await mountNativeControls(undefined, undefined, input)).center;
+      const { useDevicePanel } = await import('../../src/composables/useDevicePanel');
+      const panel = useDevicePanel();
+      panel.classicDispatch({ type: 'EXIT' });
+      panel.classicDispatch({ type: 'ENTER' });
+      await nextTick();
+    });
+
+    it('keeps fixed strips and only applies readings to the matching jack', () => {
+      const strips = center.findAll('[data-mixer-channel]');
+      expect(strips.map(row => row.attributes('data-mixer-channel'))).toEqual(['MIC1', 'MIC2', 'INST1', 'INST2']);
+      expect(strips.map(row => row.get('.lcd-mixer-gain').text())).toEqual(['100', '100', '90', '90']);
+      for (const row of strips) {
+        const matches = row.attributes('data-mixer-channel') === inputLabel;
+        expect(row.attributes('data-meter-peak')).toBe(matches ? '0.42' : '0');
+        expect(row.attributes('data-input-muted')).toBe(matches ? 'true' : undefined);
+        expect(row.classes().includes('is-disabled')).toBe(!matches);
+      }
+    });
+  });
+
   it.each([
     [{ available: true, main: 73, reason: '' }, '73%', 'Independent software MAIN gain scales loop playback and rhythm; monitoring bypasses MAIN.', false],
     [{ available: false, main: 100, reason: 'Host does not expose mixer readback.' }, 'UNAVAILABLE', 'Host does not expose mixer readback.', true],
@@ -89,7 +116,7 @@ describe('Classic LCD runtime status priority', () => {
     await nextTick();
     expect(panel.classicState.value.view).toMatchObject({ kind: 'mixer', pageIndex: 3 });
     const row = center.get('[data-mixer-channel="MAIN"]');
-    expect(row!.text()).toContain(value === 'UNAVAILABLE' ? '--' : value.replace('%', ''));
+    expect(row!.text()).toContain(value === 'UNAVAILABLE' ? '100' : value.replace('%', ''));
     expect(row!.attributes('title')).toBe(reason);
     expect(row!.classes().includes('is-disabled')).toBe(disabled);
   });

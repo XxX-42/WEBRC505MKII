@@ -1,0 +1,988 @@
+{
+  "216": {
+    "page": 8,
+    "title": "MEMORY NUMBER",
+    "referenceSha256": "1dc9a42d44b4327a6564e358d650ecc75797d9c99530afc3a898398bd069ac81",
+    "old": {
+      "lost": 171,
+      "added": 0,
+      "different": 171
+    },
+    "matched": {
+      "lost": 0,
+      "added": 0,
+      "different": 0
+    },
+    "projected": [
+      0,
+      0,
+      0,
+      0,
+      0
+    ],
+    "native": {
+      "lost": 171,
+      "added": 0,
+      "different": 171
+    },
+    "browserBefore": 171,
+    "browserAfter": 171
+  },
+  "298": {
+    "page": 9,
+    "title": "MEMORY NUMBER · memory selection example",
+    "referenceSha256": "02ec34bbc665e1153882189a8a17077ceefbbb01fbba523444940a58f5bee35d",
+    "old": {
+      "lost": 136,
+      "added": 0,
+      "different": 136
+    },
+    "matched": {
+      "lost": 0,
+      "added": 0,
+      "different": 0
+    },
+    "projected": [
+      0,
+      0,
+      0,
+      0,
+      0
+    ],
+    "native": {
+      "lost": 136,
+      "added": 0,
+      "different": 136
+    },
+    "browserBefore": 136,
+    "browserAfter": 136
+  },
+  "220": {
+    "page": 8,
+    "title": "TRACK STATUS",
+    "referenceSha256": "ee703bf54410ccee73dad07fe636ab8431c1c9491d0ae5c88d540b1f67dcec0d",
+    "old": {
+      "lost": 171,
+      "added": 0,
+      "different": 171
+    },
+    "matched": {
+      "lost": 0,
+      "added": 0,
+      "different": 0
+    },
+    "projected": [
+      0,
+      0,
+      0,
+      0,
+      0
+    ],
+    "native": {
+      "lost": 1457,
+      "added": 18,
+      "different": 1475
+    },
+    "browserBefore": 1475,
+    "browserAfter": 1475
+  },
+  "272": {
+    "page": 8,
+    "title": "LOOP TRACKS",
+    "referenceSha256": "51a6167e079f7871d8c0d5945414367f1b07309d653ed27420316d5a92bea851",
+    "old": {
+      "lost": 171,
+      "added": 0,
+      "different": 171
+    },
+    "matched": {
+      "lost": 0,
+      "added": 0,
+      "different": 0
+    },
+    "projected": [
+      0,
+      0,
+      0,
+      0,
+      0
+    ],
+    "native": {
+      "lost": 849,
+      "added": 65,
+      "different": 914
+    },
+    "browserBefore": 914,
+    "browserAfter": 914
+  },
+  "276": {
+    "page": 8,
+    "title": "LOOP STATUS",
+    "referenceSha256": "efff9e880c6ac2ff92852c144e69e0fe1571f7fe995c3a2560c1c3b70062fb24",
+    "old": {
+      "lost": 171,
+      "added": 0,
+      "different": 171
+    },
+    "matched": {
+      "lost": 0,
+      "added": 0,
+      "different": 0
+    },
+    "projected": [
+      0,
+      0,
+      0,
+      0,
+      0
+    ],
+    "native": {
+      "lost": 531,
+      "added": 405,
+      "different": 936
+    },
+    "browserBefore": 936,
+    "browserAfter": 936
+  },
+  "280": {
+    "page": 8,
+    "title": "LOOP LEVEL",
+    "referenceSha256": "7fdcacf5fe1489c38adfa4795f8e235a8d6a1bea8b13d9fd11bd4b724a3f5ad9",
+    "old": {
+      "lost": 225,
+      "added": 54,
+      "different": 279
+    },
+    "matched": {
+      "lost": 0,
+      "added": 0,
+      "different": 0
+    },
+    "projected": [
+      0,
+      0,
+      0,
+      0,
+      0
+    ],
+    "native": {
+      "lost": 1386,
+      "added": 0,
+      "different": 1386
+    },
+    "browserBefore": 1356,
+    "browserAfter": 1356
+  },
+  "284": {
+    "page": 8,
+    "title": "INPUT FX",
+    "referenceSha256": "4a97984e9ca03a0b0a071f4e8bfe3a9c0565a5bd9e19aabca2cdc5e9cc0fa295",
+    "old": {
+      "lost": 171,
+      "added": 0,
+      "different": 171
+    },
+    "matched": {
+      "lost": 0,
+      "added": 0,
+      "different": 0
+    },
+    "projected": [
+      0,
+      0,
+      0,
+      0,
+      0
+    ],
+    "native": {
+      "lost": 990,
+      "added": 288,
+      "different": 1278
+    },
+    "browserBefore": 1154,
+    "browserAfter": 1154
+  },
+  "224": {
+    "page": 8,
+    "title": "TRACK FX",
+    "referenceSha256": "430871f031d93fdce4ee1d23076a4d6fd3d013e4d2292e97d6eb9731427d4360",
+    "old": {
+      "lost": 171,
+      "added": 0,
+      "different": 171
+    },
+    "matched": {
+      "lost": 0,
+      "added": 0,
+      "different": 0
+    },
+    "projected": [
+      0,
+      0,
+      0,
+      0,
+      0
+    ],
+    "native": {
+      "lost": 1136,
+      "added": 105,
+      "different": 1241
+    },
+    "browserBefore": 1241,
+    "browserAfter": 1241
+  },
+  "240": {
+    "page": 8,
+    "title": "MIXER · inputs",
+    "referenceSha256": "48b16d8e11cdb857db967208813a6925ad28e8762354cee029a5f3642cca0cca",
+    "old": {
+      "lost": 0,
+      "added": 0,
+      "different": 0
+    },
+    "matched": {
+      "lost": 0,
+      "added": 0,
+      "different": 0
+    },
+    "projected": [
+      0,
+      0,
+      0,
+      0,
+      0
+    ],
+    "native": {
+      "lost": 805,
+      "added": 28,
+      "different": 833
+    },
+    "browserBefore": 1087,
+    "browserAfter": 833
+  },
+  "252": {
+    "page": 8,
+    "title": "MIXER · tracks 1–4",
+    "referenceSha256": "8860219042f5b2a7fa038316c7ded1235f57e24f7e1d1358f924feb4fcdfe814",
+    "old": {
+      "lost": 0,
+      "added": 0,
+      "different": 0
+    },
+    "matched": {
+      "lost": 0,
+      "added": 0,
+      "different": 0
+    },
+    "projected": [
+      0,
+      0,
+      0,
+      0,
+      0
+    ],
+    "native": {
+      "lost": 514,
+      "added": 129,
+      "different": 643
+    },
+    "browserBefore": 683,
+    "browserAfter": 689
+  },
+  "244": {
+    "page": 8,
+    "title": "MIXER · outputs",
+    "referenceSha256": "40c91215d841e201518f909b0d734efc1d2ac22f528af5d7148950f9c6b79b80",
+    "old": {
+      "lost": 0,
+      "added": 0,
+      "different": 0
+    },
+    "matched": {
+      "lost": 0,
+      "added": 0,
+      "different": 0
+    },
+    "projected": [
+      0,
+      0,
+      0,
+      0,
+      0
+    ],
+    "native": {
+      "lost": 704,
+      "added": 0,
+      "different": 704
+    },
+    "browserBefore": 886,
+    "browserAfter": 704
+  },
+  "248": {
+    "page": 8,
+    "title": "MIXER · master",
+    "referenceSha256": "ec7fd3b0834a51370aaf6cc2559860b08ad525e6820a62a467caed3e92166d43",
+    "old": {
+      "lost": 0,
+      "added": 0,
+      "different": 0
+    },
+    "matched": {
+      "lost": 0,
+      "added": 0,
+      "different": 0
+    },
+    "projected": [
+      0,
+      0,
+      0,
+      0,
+      0
+    ],
+    "native": {
+      "lost": 483,
+      "added": 38,
+      "different": 521
+    },
+    "browserBefore": 594,
+    "browserAfter": 540
+  },
+  "355": {
+    "page": 11,
+    "title": "TEMPO prompt",
+    "referenceSha256": "d498625fca6b5b2ab87b995338244d7d570b62aa1008f8c233ea4ab23198b21d",
+    "old": {
+      "lost": 189,
+      "added": 68,
+      "different": 257
+    },
+    "matched": {
+      "lost": 0,
+      "added": 0,
+      "different": 0
+    },
+    "projected": [
+      0,
+      0,
+      0,
+      0,
+      0
+    ],
+    "native": {
+      "lost": 136,
+      "added": 0,
+      "different": 136
+    },
+    "browserBefore": 257,
+    "browserAfter": 136
+  },
+  "424": {
+    "page": 15,
+    "title": "RHYTHM · pattern",
+    "referenceSha256": "5e48d224dd2c05cb31be5320b49cd72d1a925c805b3e9573bd4441bca09a4d1b",
+    "old": {
+      "lost": 27,
+      "added": 21,
+      "different": 48
+    },
+    "matched": {
+      "lost": 0,
+      "added": 0,
+      "different": 0
+    },
+    "projected": [
+      0,
+      0,
+      0,
+      0,
+      0
+    ],
+    "native": {
+      "lost": 47,
+      "added": 115,
+      "different": 162
+    },
+    "browserBefore": 158,
+    "browserAfter": 115
+  },
+  "428": {
+    "page": 15,
+    "title": "RHYTHM · beat / triggers",
+    "referenceSha256": "52fc97c9ddd51778282dafaeb520bf2036a3ffd563be7db4846eee16bbb0afda",
+    "old": {
+      "lost": 24,
+      "added": 23,
+      "different": 47
+    },
+    "matched": {
+      "lost": 0,
+      "added": 0,
+      "different": 0
+    },
+    "projected": [
+      0,
+      0,
+      0,
+      0,
+      0
+    ],
+    "native": {
+      "lost": 682,
+      "added": 13,
+      "different": 695
+    },
+    "browserBefore": 733,
+    "browserAfter": 695
+  },
+  "367": {
+    "page": 12,
+    "title": "WRITE · choose WRITE or CLEAR",
+    "referenceSha256": "2436fe6f5a765980c4f38ee004694fe0c99494545496ac7de8b0a318198649d7",
+    "old": {
+      "lost": 35,
+      "added": 35,
+      "different": 70
+    },
+    "matched": {
+      "lost": 0,
+      "added": 0,
+      "different": 0
+    },
+    "projected": [
+      0,
+      0,
+      0,
+      0,
+      0
+    ],
+    "native": {
+      "lost": 0,
+      "added": 0,
+      "different": 0
+    },
+    "browserBefore": 70,
+    "browserAfter": 0
+  },
+  "371": {
+    "page": 12,
+    "title": "WRITE · destination",
+    "referenceSha256": "8181cee8a3a2778f7053d8e1a004eae9b097bf90088e7cc287186350c69c20c1",
+    "old": {
+      "lost": 0,
+      "added": 0,
+      "different": 0
+    },
+    "matched": {
+      "lost": 0,
+      "added": 0,
+      "different": 0
+    },
+    "projected": [
+      0,
+      0,
+      0,
+      0,
+      0
+    ],
+    "native": {
+      "lost": 0,
+      "added": 0,
+      "different": 0
+    },
+    "browserBefore": 0,
+    "browserAfter": 0
+  },
+  "375": {
+    "page": 12,
+    "title": "CLEAR · destination",
+    "referenceSha256": "910495bbdac1b0004825f30f0d1bb1302d13a662192bc306cb4bf79b2328f13f",
+    "old": {
+      "lost": 0,
+      "added": 0,
+      "different": 0
+    },
+    "matched": {
+      "lost": 0,
+      "added": 0,
+      "different": 0
+    },
+    "projected": [
+      0,
+      0,
+      0,
+      0,
+      0
+    ],
+    "native": {
+      "lost": 0,
+      "added": 0,
+      "different": 0
+    },
+    "browserBefore": 0,
+    "browserAfter": 0
+  },
+  "384": {
+    "page": 13,
+    "title": "LOOP · first categories",
+    "referenceSha256": "38425fb307e0c13b585e7c736399d287ae7c50bf305c43c1322b70ace5c6386d",
+    "old": {
+      "lost": 129,
+      "added": 125,
+      "different": 254
+    },
+    "matched": {
+      "lost": 0,
+      "added": 0,
+      "different": 0
+    },
+    "projected": [
+      0,
+      0,
+      0,
+      0,
+      0
+    ],
+    "native": {
+      "lost": 0,
+      "added": 0,
+      "different": 0
+    },
+    "browserBefore": 254,
+    "browserAfter": 0
+  },
+  "388": {
+    "page": 13,
+    "title": "LOOP · second categories",
+    "referenceSha256": "fca71b180e384113a6955f28a893cb2f076051a28f6c44af9aa56e9ef52fdf1a",
+    "old": {
+      "lost": 164,
+      "added": 163,
+      "different": 327
+    },
+    "matched": {
+      "lost": 0,
+      "added": 0,
+      "different": 0
+    },
+    "projected": [
+      0,
+      0,
+      0,
+      0,
+      0
+    ],
+    "native": {
+      "lost": 0,
+      "added": 0,
+      "different": 0
+    },
+    "browserBefore": 327,
+    "browserAfter": 0
+  },
+  "392": {
+    "page": 13,
+    "title": "REC · action / quantize / auto rec",
+    "referenceSha256": "d7808030d0417d718ce7d036bb3b48ed1dd943c359fce8cd1670d83a23ffce2a",
+    "old": {
+      "lost": 218,
+      "added": 213,
+      "different": 431
+    },
+    "matched": {
+      "lost": 0,
+      "added": 0,
+      "different": 0
+    },
+    "projected": [
+      0,
+      0,
+      0,
+      0,
+      0
+    ],
+    "native": {
+      "lost": 56,
+      "added": 127,
+      "different": 183
+    },
+    "browserBefore": 653,
+    "browserAfter": 189
+  },
+  "396": {
+    "page": 13,
+    "title": "REC · bounce",
+    "referenceSha256": "3de7ae27be896ac8b12ec8e730edc767af31e63e87304de85a6de05122b3452b",
+    "old": {
+      "lost": 136,
+      "added": 58,
+      "different": 194
+    },
+    "matched": {
+      "lost": 0,
+      "added": 0,
+      "different": 0
+    },
+    "projected": [
+      0,
+      0,
+      0,
+      0,
+      0
+    ],
+    "native": {
+      "lost": 150,
+      "added": 69,
+      "different": 219
+    },
+    "browserBefore": 335,
+    "browserAfter": 219
+  },
+  "410": {
+    "page": 14,
+    "title": "TRACK · reverse / 1shot / pan / level",
+    "referenceSha256": "d1ba61ae12c838a8e58a2929fedc3c17d060a180da92f139ad3a4407d2f6c6a6",
+    "old": {
+      "lost": 67,
+      "added": 61,
+      "different": 128
+    },
+    "matched": {
+      "lost": 0,
+      "added": 0,
+      "different": 0
+    },
+    "projected": [
+      0,
+      0,
+      0,
+      0,
+      0
+    ],
+    "native": {
+      "lost": 44,
+      "added": 47,
+      "different": 91
+    },
+    "browserBefore": 290,
+    "browserAfter": 205
+  },
+  "414": {
+    "page": 14,
+    "title": "TRACK · start/stop/dub/FX",
+    "referenceSha256": "0af14d0fe78f66b7154a4e7245e079cf8019f50db7f60b6953e0a02cd7e613ef",
+    "old": {
+      "lost": 144,
+      "added": 143,
+      "different": 287
+    },
+    "matched": {
+      "lost": 0,
+      "added": 0,
+      "different": 0
+    },
+    "projected": [
+      0,
+      0,
+      0,
+      0,
+      0
+    ],
+    "native": {
+      "lost": 417,
+      "added": 72,
+      "different": 489
+    },
+    "browserBefore": 609,
+    "browserAfter": 455
+  },
+  "544": {
+    "page": 11,
+    "title": "INPUT FX editor · LPF example",
+    "referenceSha256": "285e23b1fdf0039db63cd7246cc8f4bedac82ae72dbdf403c9f035a3ee61a22f",
+    "old": {
+      "lost": 56,
+      "added": 52,
+      "different": 108
+    },
+    "matched": {
+      "lost": 0,
+      "added": 0,
+      "different": 0
+    },
+    "projected": [
+      0,
+      0,
+      0,
+      0,
+      0
+    ],
+    "native": {
+      "lost": 300,
+      "added": 192,
+      "different": 492
+    },
+    "browserBefore": 146,
+    "browserAfter": 38
+  },
+  "546": {
+    "page": 11,
+    "title": "TRACK FX editor · Beat Scatter example",
+    "referenceSha256": "2b1171bbddd10fc3cdc2cf415e1a4e2858cb0389463abfbe5f688f29855266ce",
+    "old": {
+      "lost": 88,
+      "added": 82,
+      "different": 170
+    },
+    "matched": {
+      "lost": 0,
+      "added": 0,
+      "different": 0
+    },
+    "projected": [
+      0,
+      0,
+      0,
+      0,
+      0
+    ],
+    "native": {
+      "lost": 200,
+      "added": 407,
+      "different": 607
+    },
+    "browserBefore": 331,
+    "browserAfter": 187
+  },
+  "533": {
+    "page": 7,
+    "title": "MENU · INPUT / OUTPUT / MIXER",
+    "referenceSha256": "2f5485f609f98c84475d5f92c804bedb73b09cb6408507e251906c3b60b7feb6",
+    "old": {
+      "lost": 150,
+      "added": 149,
+      "different": 299
+    },
+    "matched": {
+      "lost": 0,
+      "added": 0,
+      "different": 0
+    },
+    "projected": [
+      0,
+      0,
+      0,
+      0,
+      0
+    ],
+    "native": {
+      "lost": 0,
+      "added": 0,
+      "different": 0
+    },
+    "browserBefore": 299,
+    "browserAfter": 0
+  },
+  "446": {
+    "page": 17,
+    "title": "MENU · SETUP / FACTORY RESET",
+    "referenceSha256": "3fad34ba3a76bbff0196ce815fbf06455b911c8d6ddb085194ef729f98ce4fce",
+    "old": {
+      "lost": 104,
+      "added": 99,
+      "different": 203
+    },
+    "matched": {
+      "lost": 0,
+      "added": 0,
+      "different": 0
+    },
+    "projected": [
+      0,
+      0,
+      0,
+      0,
+      0
+    ],
+    "native": {
+      "lost": 0,
+      "added": 0,
+      "different": 0
+    },
+    "browserBefore": 203,
+    "browserAfter": 0
+  },
+  "165": {
+    "page": 7,
+    "title": "INPUT · SETUP / EQ / DYNAMICS",
+    "referenceSha256": "194b23e10dee3c83f5a852221698ef7584c0640c195a41b4394aa1dc9cf9c48a",
+    "old": {
+      "lost": 27,
+      "added": 26,
+      "different": 53
+    },
+    "matched": {
+      "lost": 0,
+      "added": 0,
+      "different": 0
+    },
+    "projected": [
+      0,
+      0,
+      0,
+      0,
+      0
+    ],
+    "native": {
+      "lost": 0,
+      "added": 0,
+      "different": 0
+    },
+    "browserBefore": 53,
+    "browserAfter": 0
+  },
+  "169": {
+    "page": 7,
+    "title": "INPUT: SETUP · phantom power / gain",
+    "referenceSha256": "b8b52898bd43b790738c2592a6b813804cfb54c1f1d4c83b6b6c42e9d2e41e2f",
+    "old": {
+      "lost": 198,
+      "added": 197,
+      "different": 395
+    },
+    "matched": {
+      "lost": 0,
+      "added": 0,
+      "different": 0
+    },
+    "projected": [
+      0,
+      0,
+      0,
+      0,
+      0
+    ],
+    "native": {
+      "lost": 399,
+      "added": 16,
+      "different": 415
+    },
+    "browserBefore": 661,
+    "browserAfter": 415
+  },
+  "450": {
+    "page": 17,
+    "title": "SETUP · contrast / display / indicator / knob mode",
+    "referenceSha256": "4c979b86812a6d5c129cb2963eab1543466c820750a9b8f1111c8c4dd2a3ecd8",
+    "old": {
+      "lost": 5,
+      "added": 6,
+      "different": 11
+    },
+    "matched": {
+      "lost": 0,
+      "added": 0,
+      "different": 0
+    },
+    "projected": [
+      0,
+      0,
+      0,
+      0,
+      0
+    ],
+    "native": {
+      "lost": 677,
+      "added": 62,
+      "different": 739
+    },
+    "browserBefore": 739,
+    "browserAfter": 739
+  },
+  "454": {
+    "page": 17,
+    "title": "SETUP · auto off / Memory extent",
+    "referenceSha256": "c3c54ca4ef03630fd45b29835ac28dac0f4fa956e86afa98e1a347e2b858b85a",
+    "old": {
+      "lost": 0,
+      "added": 0,
+      "different": 0
+    },
+    "matched": {
+      "lost": 0,
+      "added": 0,
+      "different": 0
+    },
+    "projected": [
+      0,
+      0,
+      0,
+      0,
+      0
+    ],
+    "native": {
+      "lost": 418,
+      "added": 6,
+      "different": 424
+    },
+    "browserBefore": 424,
+    "browserAfter": 424
+  },
+  "472": {
+    "page": 19,
+    "title": "USB · storage / audio / routing",
+    "referenceSha256": "f2f09932480b648dcab62b49fb6dd62258fc2b944c66d289aa3007ed569d5b78",
+    "old": {
+      "lost": 25,
+      "added": 21,
+      "different": 46
+    },
+    "matched": {
+      "lost": 0,
+      "added": 0,
+      "different": 0
+    },
+    "projected": [
+      0,
+      0,
+      0,
+      0,
+      0
+    ],
+    "native": {
+      "lost": 437,
+      "added": 24,
+      "different": 461
+    },
+    "browserBefore": 507,
+    "browserAfter": 461
+  },
+  "516": {
+    "page": 24,
+    "title": "FACTORY RESET · scope",
+    "referenceSha256": "18be20c483347ead5ecf070ab7917db51fa77f27dfaf93bb206f1846961e9d59",
+    "old": {
+      "lost": 695,
+      "added": 456,
+      "different": 1151
+    },
+    "matched": {
+      "lost": 0,
+      "added": 0,
+      "different": 0
+    },
+    "projected": [
+      0,
+      0,
+      0,
+      0,
+      0
+    ],
+    "native": {
+      "lost": 89,
+      "added": 41,
+      "different": 130
+    },
+    "browserBefore": 1151,
+    "browserAfter": 130
+  }
+}

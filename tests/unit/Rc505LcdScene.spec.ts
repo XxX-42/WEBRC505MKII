@@ -38,7 +38,7 @@ describe('RC-505 Manual LCD scene', () => {
     expect(ink(frame, 1, 1, 2, 6)).toBe(5);
     expect(ink(frame, 5, 1, 6, 6)).toBe(5);
     expect(ink(frame, 6, 1, 7, 6)).toBe(0);
-    expect(ink(frame, 69, 53, 74, 58)).toBe(13);
+    expect(ink(frame, 69, 59, 74, 64)).toBe(13);
   });
 
   it('draws WRITE/CLEAR as two action cells and destination screens from the selected slot', () => {
@@ -205,12 +205,12 @@ describe('physical LCD alignment', () => {
       expect(hash >>> 0).toBe(expected);
     }
   });
-  it('keeps the FX group name above its two labels and single labels at the video baseline', () => {
+  it('keeps the FX group name above its two labels and single labels on the eng04 bottom baseline', () => {
     const frame = new Rc505LcdRaster();
     drawRc505Lcd(frame, { kind: 'root', title: 'LOOP', groupFx: true, track: 1,
       rows: ['INPUT FX', 'TRACK FX', 'RHYTHM', 'NAME'].map(label => ({ key: label.toLowerCase().replace(' ', '-'), label, value: '' })) });
     expect(ink(frame, 0, 59, 64, 64)).toBeGreaterThan(0);
-    expect(ink(frame, 64, 53, 128, 58)).toBeGreaterThan(0);
-    expect(ink(frame, 64, 59, 128, 64)).toBe(0);
+    expect(ink(frame, 64, 53, 128, 58)).toBe(0);
+    expect(ink(frame, 64, 59, 128, 64)).toBeGreaterThan(0);
   });
 });
