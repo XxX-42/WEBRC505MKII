@@ -38,7 +38,7 @@
           :aria-label="`Track ${trackId} ${resolvedControls.fx.hardwareRole}: ${resolvedControls.fx.unavailableReason}`"
           data-hardware-control="button"
           :data-hardware-role="resolvedControls.fx.hardwareRole"
-          @press="handleTrackFx"
+          @press="pressAssignedButton('fx')"
         />
         <HardwareButton
           shape="rect"
@@ -54,9 +54,9 @@
           data-track-control="select"
           :data-phrase-status="hasDisplayedPhrase === null ? 'unknown' : hasDisplayedPhrase ? 'present' : 'empty'"
           :data-hardware-role="resolvedControls.track.hardwareRole"
-          :aria-label="undoLayer ? `Track ${trackId} ${resolvedControls.track.hardwareRole}: ${resolvedControls.track.unavailableReason}` : trackButtonAriaLabel"
+          :aria-label="resolvedControls.track.hardwareRole !== 'TRACK_EDIT' ? `Track ${trackId} ${resolvedControls.track.hardwareRole}: ${resolvedControls.track.unavailableReason}` : trackButtonAriaLabel"
           data-hardware-control="button"
-          @press="openTrackEditor"
+          @press="pressAssignedButton('track')"
         />
         <div class="clear-note">CLEAR: HOLD</div>
         <button
@@ -86,22 +86,22 @@
         </button>
       </div>
 
-      <div class="slider-column">
+      <div class="slider-column" :title="!preview && !faderControlEnabled ? faderUnavailableReason : undefined">
         <HardwareFader
           appearance="classic"
-          :model-value="playLevel"
+          :model-value="faderPosition"
           :confirmed-only="nativeLevelDisplay"
           :aria-busy="waitControls?.level ? 'true' : undefined"
           :led-color="faderLedColor"
-          :disabled="(!preview && !levelControlEnabled) || semanticMemory.state.busy"
+          :disabled="(!preview && !faderControlEnabled) || semanticMemory.state.busy"
           :preview-only="preview"
-          :max="200"
-          :disabled-reason="trackLevelUnavailableReason"
-          :aria-label="levelControlAriaLabel"
+          :max="100"
+          :disabled-reason="faderUnavailableReason"
+          :aria-label="language === 'zh-CN' ? `轨道 ${trackId} 推子` : `Track ${trackId} fader`"
           data-testid="track-level-fader"
           data-hardware-control="fader"
           label=""
-          @update:model-value="handleLevelChange"
+          @update:model-value="handleFaderChange"
         />
       </div>
     </div>
@@ -160,7 +160,7 @@
 
 <script setup lang="ts">
 import { assertTrackFxApplyConfirmed } from '../../audio/TrackFxApplyStatus';
-import { computed, onMounted, onUnmounted, ref, watch } from 'vue';
+import { computed, inject, onMounted, onUnmounted, ref, watch } from 'vue';
 import { registerDeviceTrackController } from '../../composables/deviceTrackControllers';
 import { AudioEngine } from '../../audio/AudioEngine';
 import { TrackState } from '../../core/types';
@@ -171,11 +171,13 @@ import { latestMixerWrites } from '../../composables/latestMixerWrites';
 import { useClassicPanelLoopIndicator, useClassicPanelLoopStatusColors, useClassicPanelPreview } from '../../composables/useClassicPanelPreview';
 import { resolveRc505TrackControls } from '../../ui/rc505/Rc505ControlStateResolver';
 import { useTrackStripState } from '../../composables/useTrackStripState';
+import { useUiLanguage } from '../../composables/useUiLanguage';
 import HardwareButton from '../ui/HardwareButton.vue';
 import HardwareFader from '../ui/HardwareFader.vue';
 import LoopHalo from '../LoopHalo.vue';
 import BootRing from './BootRing.vue';
-import { useStartupPulse, useWiringLocked } from './wiringBoot';
+import { useStartupPulse, useWiringLocked, wiringBootFrameKey } from './wiringBoot';
+import { readPanel } from '../../composables/useRc505Preferences';
 
 const props = defineProps<{
   trackId: number;
@@ -183,6 +185,7 @@ const props = defineProps<{
 }>();
 
 const wiringLocked = useWiringLocked();
+const wiring = !!inject(wiringBootFrameKey, null);
 const startupPulse = useStartupPulse();
 const panelReady = computed(() => !wiringLocked.value);
 const device = useDevicePanel();
@@ -240,7 +243,7 @@ const {
   trackState,
   autoRecArmed,
   runtimeRevision,
-  playLevel,
+  faderPosition,
   trackTransportEnabled,
   recordActionPending,
   trackAvailable,
@@ -252,12 +255,12 @@ const {
   livePitchError,
   isCurrentTrack,
   faderLedColor,
-  levelControlEnabled,
-  levelControlAriaLabel,
+  faderControlEnabled,
+  faderSupported,
   trackLevelUnavailableReason,
   trackButtonAriaLabel,
   handleRecPlay,
-  handleLevelChange,
+  handleFaderChange,
   handleTrackSelect,
   cancelStopPress,
   stopPressActive,
@@ -268,6 +271,16 @@ const {
   handleStopKeyDown,
   handleStopKeyUp,
 } = trackController;
+
+const { language } = useUiLanguage();
+const faderUnavailableReason = computed(() => {
+  if (nativeLevelDisplay.value && !faderSupported.value && audioReady.value) {
+    return language.value === 'zh-CN'
+      ? '当前本机音频引擎不支持独立推子，请更新本机程序。'
+      : 'Update the Native host to use independent track faders.';
+  }
+  return disabledReason.value || trackLevelUnavailableReason.value;
+});
 
 function handleStopMouseDown(event: MouseEvent): void {
   // The click count is on mousedown, not pointerup. Leave the first STOP
@@ -332,7 +345,7 @@ const recordActionDisabledReason = computed(() => recordActionPending.value
     ? 'Shared input capture pre-roll is warming. Recording and overdubbing are disabled until the input timeline is ready.'
     : trackInteractionDisabledReason.value);
 
-function resolveControls(operationPending: boolean) {
+function resolveLayer(operationPending: boolean, undo: boolean) {
   if (props.preview) {
     return resolveRc505TrackControls({
       state: previewTrack.value.state,
@@ -341,7 +354,7 @@ function resolveControls(operationPending: boolean) {
       selected: isCurrentTrack.value,
       available: true,
       ready: true,
-      layer: undoLayer.value ? 'UNDO_REDO' : 'NORMAL',
+      layer: undo ? 'UNDO_REDO' : 'NORMAL',
       history: panelPreview.history(props.trackId),
       fxApplied: previewTrack.value.fxOn,
       fxApplySupported: true,
@@ -360,10 +373,28 @@ function resolveControls(operationPending: boolean) {
     selected: isCurrentTrack.value, available: trackAvailable.value,
     ready: trackTransportReady.value, recordReady: recordActionReady.value,
     recordUnavailableReason: recordActionDisabledReason.value,
-    layer: controls.state.controlLayer, history,
+    layer: undo ? 'UNDO_REDO' : 'NORMAL', history,
     mark: audioEngine.getMarkState?.(props.trackId), operationPending,
     fxApplyState: audioEngine.getTrackFxApply?.(props.trackId)[0], fxApplySupported: false, fxApplied: null,
   });
+}
+function resolveControls(operationPending: boolean) {
+  const layer = undoLayer.value;
+  const state = resolveLayer(operationPending, layer);
+  if (!wiring) return state;
+  const assigned = (button: 'track' | 'fx') => {
+    const fn = readPanel(audioEngine.getMode(), `${layer ? 'UNDO' : 'PLAY'}-${button === 'track' ? 'TRACK' : 'FX'}-${props.trackId}`);
+    switch (fn) {
+      case 'OFF': return { ...state[button], enabled: false, selected: false, ledOn: false, hardwareRole: 'OFF', unavailableReason: 'OFF' };
+      case 'TRK EDIT': return resolveLayer(operationPending, false).track;
+      case 'TRK FX': return resolveLayer(operationPending, false).fx;
+      case 'UNDO/REDO': return resolveLayer(operationPending, true).record;
+      case 'MARK SET': return resolveLayer(operationPending, true).track;
+      case 'MARK CLEAR': return resolveLayer(operationPending, true).fx;
+      default: return state[button];
+    }
+  };
+  return { ...state, track: assigned('track'), fx: assigned('fx') };
 }
 const resolvedControls = computed(() => resolveControls(controlOperationPending.value || semanticMemory.state.busy));
 const recordLed = computed(() => {
@@ -389,6 +420,10 @@ async function handleTrackRecPlay(): Promise<void> {
   cancelClearFlash();
   if (props.preview) { panelPreview.pressRecord(props.trackId); return; }
   if (!undoLayer.value) { handleRecPlay(); return; }
+  await performHistory();
+}
+async function performHistory() {
+  if (props.preview) { panelPreview.pressRecord(props.trackId, true); return; }
   controlOperationPending.value = true;
   try {
     const history = audioEngine.getTrackHistoryStatus(props.trackId);
@@ -409,10 +444,19 @@ async function performMark(operation: 'set' | 'clear'): Promise<void> {
   } catch (error) { controls.reportError('MARK FAILED', error instanceof Error ? error.message : String(error)); }
   finally { controlOperationPending.value = false; audioStatusRevision.value += 1; }
 }
+function pressAssignedButton(button: 'track' | 'fx') {
+  const control = resolvedControls.value[button];
+  if (semanticMemory.state.busy || !control.enabled || wiringLocked.value) return;
+  switch (control.hardwareRole) {
+    case 'TRACK_EDIT': openTrackEditor(); break;
+    case 'TRACK_FX_APPLY': void handleTrackFx(); break;
+    case 'UNDO': case 'REDO': void performHistory(); break;
+    case 'MARK_CLEAR': if (!props.preview) void performMark('clear'); break;
+    case 'MARK_SET': if (!props.preview) void performMark('set'); break;
+  }
+}
 async function handleTrackFx(): Promise<void> {
-  if (!resolvedControls.value.fx.enabled) return;
   if (props.preview) { panelPreview.toggleTrackFx(props.trackId); return; }
-  if (undoLayer.value) { await performMark('clear'); return; }
   controlOperationPending.value = true;
   try {
     const before = audioEngine.getTrackFxApply(props.trackId)[0];
@@ -424,11 +468,6 @@ async function handleTrackFx(): Promise<void> {
   finally { controlOperationPending.value = false; audioStatusRevision.value += 1; }
 }
 function openTrackEditor(): void {
-  if (semanticMemory.state.busy || (!props.preview && !resolvedControls.value.track.enabled)) return;
-  if (undoLayer.value) {
-    if (!props.preview) void performMark('set');
-    return;
-  }
   const sameTrack = device.currentTrackId.value === props.trackId;
   handleTrackSelect();
   const { view } = device.classicDispatch({ type: 'TRACK_EDIT', sameTrack });
@@ -459,7 +498,7 @@ onMounted(() => {
     if (before && !props.preview && audioEngine.getUiStatus().nativeTransportPending) {
       const { record, stop, fx } = resolvedControls.value;
       waitControls.value = { record: record.enabled || recordOperationBusy.value, stop: stop.enabled || stopOperationBusy.value,
-        fx: fx.enabled, level: levelControlEnabled.value };
+        fx: fx.enabled, level: faderControlEnabled.value };
     }
     audioStatusRevision.value += 1;
     // Do not leave a disabled frame between the ACK and the next 50 ms track poll.
@@ -494,6 +533,7 @@ const stateLabel = computed(() => {
 <style scoped>
 .track-strip {
   --track-button-axis: 74px;
+  --transport-rim-width: 7px;
   --track-function-width: 88px;
   box-sizing: border-box;
   border: 1px solid #0b0c0f;
@@ -1077,7 +1117,7 @@ const stateLabel = computed(() => {
 .track-button-stack > :deep([data-track-control="fx"]),
 .track-button-stack > :deep([data-track-control="select"]) { border-radius: 22px !important; background: linear-gradient(#35363c,#17181d) !important; }
 .clear-note { top: 179px; left: calc(var(--track-button-axis) - 40px); font-size: 10px; letter-spacing: 0; }
-.track-button-stack > .stop-disc { top: 200px; left: calc(var(--track-button-axis) - 42px); width: 84px; height: 84px; border-width: 7px; }
+.track-button-stack > .stop-disc { top: 200px; left: calc(var(--track-button-axis) - 42px); width: 84px; height: 84px; border-width: var(--transport-rim-width); }
 .stop-disc .stop-square { width: 17px; height: 17px; background: #aebfd7; }
 .slider-column { top: 29px; left: 166px; width: 73px; height: 248px; background: linear-gradient(90deg,#292b30,#08090b 15% 85%,#34363c); border-top: 6px solid #0a0b0d; border-bottom: 9px solid #33353b; }
 :deep(.slider-column .hardware-fader) { height: 233px; min-height: 233px; }
@@ -1093,8 +1133,8 @@ const stateLabel = computed(() => {
 .track-strip:first-child .track-strip-header { margin-left: 13px; }
 
 .halo-wrapper > :deep([data-panel-control="record-play"][data-led-color="red"]) {
-  --record-ink: #fbd0d8;
-  --record-glow: #e63858;
+  --record-ink: #d92b2b; /* #ff3333 at 85% RGB intensity */
+  --record-glow: color-mix(in srgb, var(--record-ink) var(--pulse-strength, 100%), transparent);
 }
 .halo-wrapper > :deep([data-panel-control="record-play"][data-led-color="green"]) {
   --record-ink: #b0fce0;
@@ -1120,21 +1160,27 @@ const stateLabel = computed(() => {
   --record-ink: #f1f3f6;
   --record-glow: #aebdce;
 }
+/* Keep the 129px hit target. The illuminated lens is the cap's outer edge. */
+.halo-wrapper > :deep(.hardware-button.appearance-classic[data-panel-control="record-play"][data-led-on="true"]) {
+  border-color: transparent;
+  background: radial-gradient(circle closest-side, #292a30 76%, #222328 82%, transparent 84%);
+  box-shadow: none;
+}
 .halo-wrapper > :deep([data-panel-control="record-play"] .led-ring) {
   inset: 7px;
   border-width: 5px;
+  transition-property: border-color, box-shadow;
 }
 .halo-wrapper > :deep([data-startup-pulse] .led-ring),
 .halo-wrapper > :deep(.clear-flashing .led-ring) { transition: none; }
-.halo-wrapper > :deep([data-panel-control="record-play"][data-startup-pulse]:not([data-startup-pulse="0"])) {
-  --record-ink: color-mix(in srgb, #ffced6 var(--pulse-strength), #d3d7df);
-  --record-glow: color-mix(in srgb, #e63858 var(--pulse-strength), transparent);
-}
 .track-strip.lights-off :deep(.led-ring),
 .track-strip.lights-off :deep(.led-dot) { transition: none; }
 .halo-wrapper > :deep([data-panel-control="record-play"][data-led-on="true"] .led-ring) {
+  inset: 6px;
+  border-width: var(--transport-rim-width);
   border-color: var(--record-ink, #d3d7df);
-  box-shadow: 0 0 3px 1px color-mix(in srgb, var(--record-glow, #8d96a3) 65%, transparent),
+  box-shadow: inset 0 0 4px color-mix(in srgb, var(--record-glow, #8d96a3) 32%, transparent),
+    0 0 3px 1px color-mix(in srgb, var(--record-glow, #8d96a3) 65%, transparent),
     0 0 8px color-mix(in srgb, var(--record-glow, #8d96a3) 32%, transparent);
 }
 .halo-wrapper > :deep([data-panel-control="record-play"][data-led-on="false"] .led-ring) {

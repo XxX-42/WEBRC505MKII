@@ -251,12 +251,24 @@ FetchContent_Declare(
 )
 FetchContent_MakeAvailable(json_src)
 
+add_executable(native_route_matrix_tests tests/native_route_matrix_tests.cpp)
+target_include_directories(native_route_matrix_tests PRIVATE include)
+enable_strict_warnings(native_route_matrix_tests)
+enable_testing()
+add_test(NAME native_route_matrix_tests COMMAND native_route_matrix_tests)
+
 # Keep the binary archive decoder independent of the host and DSP libraries so
 # it can be validated in portable test builds and linked by either Native host.
 add_library(native_project_archive_codec STATIC src/project_archive_codec.cpp)
 target_include_directories(native_project_archive_codec PUBLIC include)
 target_link_libraries(native_project_archive_codec PUBLIC nlohmann_json::nlohmann_json)
 enable_strict_warnings(native_project_archive_codec)
+
+add_executable(native_midi_router_tests tests/native_midi_router_tests.cpp)
+target_include_directories(native_midi_router_tests PRIVATE include)
+target_link_libraries(native_midi_router_tests PRIVATE nlohmann_json::nlohmann_json)
+enable_strict_warnings(native_midi_router_tests)
+add_test(NAME native_midi_router_tests COMMAND native_midi_router_tests)
 
 # File-based harness used by the independent TypeScript <-> C++ v2 codec test.
 add_executable(project_archive_codec_interop tests/project_archive_codec_interop.cpp)
@@ -979,6 +991,18 @@ if(NATIVE_BRIDGE_SIMULATION_ONLY)
     COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/native_pan_http_simulation_test.py
       $<TARGET_FILE:native_bridge_host_simulation>)
   set_tests_properties(native_pan_http_simulation PROPERTIES RUN_SERIAL TRUE TIMEOUT 60)
+  add_test(NAME native_route_http_simulation
+    COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/native_route_http_simulation_test.py
+      $<TARGET_FILE:native_bridge_host_simulation>)
+  set_tests_properties(native_route_http_simulation PROPERTIES RUN_SERIAL TRUE TIMEOUT 60)
+  add_test(NAME native_midi_http_simulation
+    COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/native_midi_http_simulation_test.py
+      $<TARGET_FILE:native_bridge_host_simulation>)
+  set_tests_properties(native_midi_http_simulation PROPERTIES RUN_SERIAL TRUE TIMEOUT 60)
+  add_test(NAME native_audio_profile_http
+    COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/native_audio_profile_http_test.py
+      $<TARGET_FILE:native_bridge_host_simulation>)
+  set_tests_properties(native_audio_profile_http PROPERTIES RUN_SERIAL TRUE TIMEOUT 60)
   add_test(NAME native_bounce_http_simulation
     COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/native_bounce_http_simulation_test.py
       $<TARGET_FILE:native_bridge_host_simulation>)
@@ -1125,7 +1149,7 @@ if(ENABLE_ASIO AND EXISTS "${ASIOSDK_DIR}/LICENSE.txt")
       "$<TARGET_FILE_DIR:native_bridge_host>/THIRD_PARTY/steinberg-asio/LICENSE.txt")
 endif()
 if(WIN32)
-  target_link_libraries(native_bridge_host PRIVATE ws2_32 bcrypt)
+  target_link_libraries(native_bridge_host PRIVATE ws2_32 bcrypt winmm shell32 user32)
 endif()
 
 add_executable(looper_core_tests

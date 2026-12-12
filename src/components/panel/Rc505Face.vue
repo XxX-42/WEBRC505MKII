@@ -12,7 +12,7 @@
     @pointerleave="resetPointerLight"
     @pointercancel="resetPointerLight"
   >
-    <Rc505RearPanel :wiring="wiring" v-model:power-on="powerOn" />
+    <Rc505RearPanel :wiring="wiring" :supplied="dcConnected" v-model:power-on="powerOn" />
     <header class="face-branding" aria-label="OnlineRC RC-505mkII">
       <div v-if="wiring" class="connection-legends wired-legends" aria-hidden="true">
         <span v-for="mark in wiredMarks" :key="mark.label" class="port-legend"

@@ -11,6 +11,37 @@ test.beforeEach(async ({ page }) => {
   await expect(lcd(page)).toHaveAttribute('data-classic-screen', 'memory-number');
 });
 
+test('five faders start fully up and move independently of all MIXER track levels', async ({ page }, testInfo) => {
+  const start = page.getByTestId('start-audio');
+  await start.click();
+  await expect(start).toBeDisabled({ timeout: 25000 });
+  const faders = page.locator('.track-strip .fader-input');
+  await expect(faders).toHaveCount(5);
+  for (const fader of await faders.all()) {
+    await expect(fader).toHaveAttribute('max', '100');
+    await expect(fader).toHaveValue('100');
+  }
+  await button(page, 'enter').click();
+  await button(page, 'page-next').click();
+  const values = lcd(page).locator('.lcd-mixer-gain');
+  await expect(values).toHaveText(['100', '100', '100', '100']);
+  await page.getByTestId('rc505-physical-face').screenshot({ path: testInfo.outputPath('initial-mixer.png') });
+  await faders.first().fill('50');
+  await expect(values).toHaveText(['100', '100', '100', '100']);
+  await button(page, 'screen-encoder-1').press('ArrowRight');
+  await expect(values).toHaveText(['101', '100', '100', '100']);
+  await expect(faders.first()).toHaveValue('50');
+  await button(page, 'page-next').click();
+  await expect(values.first()).toHaveText('100');
+  await faders.last().fill('0');
+  await button(page, 'screen-encoder-1').press('ArrowLeft');
+  await expect(values.first()).toHaveText('99');
+  await expect(faders.last()).toHaveValue('0');
+  await button(page, 'page-prev').click();
+  await expect(values).toHaveText(['101', '100', '100', '100']);
+  await expect(faders.first()).toHaveValue('50');
+});
+
 test('seven Play screens stop at both ends and retain the returning page', async ({ page }) => {
   for (const screen of screens) {
     await expect(lcd(page)).toHaveAttribute('data-classic-screen', screen);
@@ -367,15 +398,21 @@ test('virtual input records, plays, overdubs, stops and uses the Undo secondary 
 for (const viewport of [{ width: 1920, height: 1080 }, { width: 1366, height: 768 }]) {
   test(`fixed Classic layout and LCD at ${viewport.width}x${viewport.height}`, async ({ page }, info) => {
     await page.setViewportSize(viewport);
-    await page.getByRole('button', { name: 'FIT', exact: true }).click();
-    const zoom = page.getByRole('slider', { name: 'Faceplate zoom', exact: true });
+    const compact = page.locator('.zoom-compact');
+    if (await compact.isVisible()) await compact.selectOption('fit');
+    else await page.getByRole('button', { name: 'FIT', exact: true }).click();
     const expectedFit = await page.locator('.classic-viewport').evaluate(el => {
       const gutter = 2 * parseFloat(getComputedStyle(el).getPropertyValue('--faceplate-gutter'));
       const stage = el.querySelector('.classic-stage')!;
       const fit = Math.max(.8, Math.min(1, (el.clientWidth - gutter) / stage.scrollWidth, (el.clientHeight - gutter) / stage.scrollHeight));
       return String(Math.round(fit * 20) / 20);
     });
-    await expect(zoom).toHaveValue(expectedFit);
+    if (await compact.isVisible()) {
+      expect(expectedFit).toBe('1');
+      await expect(compact).toHaveValue('100');
+    } else {
+      await expect(page.getByRole('slider', { name: 'Faceplate zoom', exact: true })).toHaveValue(expectedFit);
+    }
     const transportLabels = [
       ['all-transport', 'ALL\nSTART/STOP'], ['undo-redo', 'UNDO/\nREDO'],
       ['tap-tempo', 'TAP\nTEMPO'], ['rhythm-start', 'START/\nSTOP'],

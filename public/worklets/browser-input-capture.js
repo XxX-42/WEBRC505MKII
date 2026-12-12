@@ -31,13 +31,13 @@ class BrowserInputCaptureProcessor extends AudioWorkletProcessor {
 
     // The ring is volatile pre-roll only. It is reset at every input/device or
     // timeline generation boundary and is never directly returned as a loop.
-    this.preRollLeft = new Float32Array(this.preRollFrames);
-    this.preRollRight = new Float32Array(this.preRollFrames);
-    this.preRollRawLeft = new Float32Array(this.preRollFrames);
-    this.preRollRawRight = new Float32Array(this.preRollFrames);
+    // Store the signal actually routed at each frame, including its FX gate. A
+    // later patch change must never leak the aggregate source into pre-roll.
+    this.deskRouting = !!config.deskRouting;
+    this.preRollLeft = Array.from({ length: this.trackCount }, () => new Float32Array(this.preRollFrames));
+    this.preRollRight = Array.from({ length: this.trackCount }, () => new Float32Array(this.preRollFrames));
     this.preRollBounceLeft = Array.from({ length: this.trackCount }, () => new Float32Array(this.preRollFrames));
     this.preRollBounceRight = Array.from({ length: this.trackCount }, () => new Float32Array(this.preRollFrames));
-    this.preRollGateMask = new Uint8Array(this.preRollFrames);
     this.preRollEndFrame = 0;
     this.preRollValidFrames = 0;
     this.preRollChannelCount = 0;
@@ -704,10 +704,7 @@ class BrowserInputCaptureProcessor extends AudioWorkletProcessor {
 
   readPreRoll(frame, channel, trackIndex, bounceSourceMask = 0) {
     const index = frame % this.preRollFrames;
-    const processed = (this.preRollGateMask[index] & (1 << trackIndex)) !== 0;
-    let value = processed
-      ? (channel === 0 ? this.preRollLeft[index] : this.preRollRight[index])
-      : (channel === 0 ? this.preRollRawLeft[index] : this.preRollRawRight[index]);
+    let value = channel === 0 ? this.preRollLeft[trackIndex][index] : this.preRollRight[trackIndex][index];
     for (let source = 0; source < this.trackCount; source += 1) {
       if (bounceSourceMask & (1 << source)) value += channel === 0
         ? this.preRollBounceLeft[source][index] : this.preRollBounceRight[source][index];
@@ -818,17 +815,8 @@ class BrowserInputCaptureProcessor extends AudioWorkletProcessor {
     if (!slot.poolLeasePending) this.postCapturePoolReleased(slot);
   }
 
-  storePreRoll(frame, rawLeft, rawRight, processedLeft, processedRight, inputs, offset) {
+  storeBouncePreRoll(frame, inputs, offset) {
     const index = frame % this.preRollFrames;
-    this.preRollRawLeft[index] = rawLeft;
-    this.preRollRawRight[index] = rawRight;
-    this.preRollLeft[index] = processedLeft;
-    this.preRollRight[index] = processedRight;
-    let mask = 0;
-    for (let track = 0; track < this.trackCount; track += 1) {
-      if (this.trackFxApplyEnabled[track] === 1) mask |= 1 << track;
-    }
-    this.preRollGateMask[index] = mask;
     for (let source = 0; source < this.trackCount; source += 1) {
       const channels = inputs[source + 2] || EMPTY_CHANNELS;
       const left = channels[0] || null;
@@ -850,9 +838,7 @@ class BrowserInputCaptureProcessor extends AudioWorkletProcessor {
     const processedChannels = inputs[1] || EMPTY_CHANNELS;
     const bounceChannels = inputs;
     const rawLeft = rawChannels[0] || null;
-    const rawRight = rawChannels[1] || rawLeft;
     const processedLeft = processedChannels[0] || null;
-    const processedRight = processedChannels[1] || processedLeft;
     const outputChannels = outputs[0] || EMPTY_CHANNELS;
     let frames = 0;
     for (let channel = 0; channel < outputChannels.length; channel += 1) {
@@ -930,14 +916,23 @@ class BrowserInputCaptureProcessor extends AudioWorkletProcessor {
       this.backfillPending(this.slots[slotIndex], frameStart + firstNewOffset, inputChannelCount);
     }
     for (let offset = firstNewOffset; offset < frames; offset += 1) {
-      const rawSampleLeft = offset < rawLeft.length ? rawLeft[offset] : 0;
-      const rawSampleRight = rawRight && offset < rawRight.length ? rawRight[offset] : rawSampleLeft;
-      const processedSampleLeft = offset < processedLeft.length ? processedLeft[offset] : 0;
-      const processedSampleRight = processedRight && offset < processedRight.length ? processedRight[offset] : processedSampleLeft;
       const absoluteFrame = frameStart + offset;
+      const ringIndex = absoluteFrame % this.preRollFrames;
       this.applyTrackFxApplyChanges(absoluteFrame);
       for (let slotIndex = 0; slotIndex < this.slots.length; slotIndex += 1) {
         const slot = this.slots[slotIndex];
+        // Inputs 2-6 remain dedicated to Bounce, 7 to Rhythm. In desk mode an
+        // absent lane is silence, never a fallback to another track's input.
+        const base = this.deskRouting ? 8 + slot.trackIndex * 2 : 0;
+        const raw = inputs[base] || EMPTY_CHANNELS;
+        const rawSampleLeft = raw[0]?.[offset] ?? 0;
+        const rawSampleRight = raw[1]?.[offset] ?? rawSampleLeft;
+        const processed = this.trackFxApplyEnabled[slot.trackIndex] === 1;
+        const wet = inputs[base + 1] || EMPTY_CHANNELS;
+        const left = processed ? wet[0]?.[offset] ?? 0 : rawSampleLeft;
+        const right = processed ? wet[1]?.[offset] ?? left : rawSampleRight;
+        this.preRollLeft[slot.trackIndex][ringIndex] = left;
+        this.preRollRight[slot.trackIndex][ringIndex] = right;
         // Detect against the raw input sample here, never a main-thread meter.
         // The triggering frame itself is captured; no pre-trigger audio is added.
         if (slot.state === 'armed' && absoluteFrame >= slot.requestedStartFrame
@@ -950,9 +945,8 @@ class BrowserInputCaptureProcessor extends AudioWorkletProcessor {
         }
         if (slot.state === 'recording' && absoluteFrame >= slot.requestedStartFrame
           && (!slot.stopRequested || absoluteFrame < slot.stopFrame)) {
-          const processed = this.trackFxApplyEnabled[slot.trackIndex] === 1;
-          let inputLeft = processed ? processedSampleLeft : rawSampleLeft;
-          let inputRight = processed ? processedSampleRight : rawSampleRight;
+          let inputLeft = left;
+          let inputRight = right;
           for (let source = 0; source < this.trackCount; source += 1) {
             if (!(slot.bounceSourceMask & (1 << source))) continue;
             const channels = bounceChannels[source + 2] || EMPTY_CHANNELS;
@@ -964,7 +958,7 @@ class BrowserInputCaptureProcessor extends AudioWorkletProcessor {
           this.recordFrame(slot, inputLeft, inputRight, absoluteFrame);
         }
       }
-      this.storePreRoll(absoluteFrame, rawSampleLeft, rawSampleRight, processedSampleLeft, processedSampleRight, inputs, offset);
+      this.storeBouncePreRoll(absoluteFrame, inputs, offset);
     }
     this.preRollEndFrame = frameEnd;
     this.preRollValidFrames = Math.min(this.preRollFrames, this.preRollValidFrames + frames - firstNewOffset);

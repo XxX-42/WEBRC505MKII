@@ -26,6 +26,7 @@ async function openDesk(page: Page) {
   });
   await page.goto(classic + '&wiring=1');
   await expect(dc(page)).toBeVisible();
+  await expect(page.getByTestId('rc505-boot-lcd').locator('svg')).toHaveCSS('border-top-width', '0px');
   await page.clock.pauseAt((await page.evaluate(() => Date.now())) + 500);
   await expect(power(page)).toBeChecked();
   await expect(face(page)).toHaveAttribute('data-boot-frame', '-1');
@@ -33,6 +34,12 @@ async function openDesk(page: Page) {
 }
 
 async function plugIn(page: Page) {
+  const adapter = page.locator('[data-cable="dc"][data-end="1"]');
+  if (!await adapter.getAttribute('data-connected-port')) {
+    await adapter.press('Space');
+    await expect(page.locator('[data-wiring-port="ac-1"]')).toBeFocused();
+    await page.keyboard.press('Enter');
+  }
   await dc(page).press('Space');
   await expect(page.locator('[data-wiring-port="dc-in"]')).toBeFocused();
   await page.keyboard.press('Enter');
@@ -76,8 +83,8 @@ test('DC insertion starts boot, unplug cancels it, and reconnection starts from 
   await expect(power(page)).toBeChecked();
   await plugIn(page);
   expect(await frame(page)).toBe('0');
-  await page.clock.fastForward(8300);
-  await expect(face(page)).toHaveAttribute('data-boot-frame', '247');
+  await page.clock.fastForward(8600);
+  await expect(face(page)).toHaveAttribute('data-boot-frame', '255');
   await expect(page.getByTestId('rc505-boot-lcd')).toBeHidden();
   await expectInteractive(page);
   await expectAudioIdle(page);
@@ -117,8 +124,8 @@ test('POWER gates DC and restarts boot, while folding and cancelling cable moves
   expect(await frame(page)).toBe('-1');
   await power(page).press('Space');
   expect(await frame(page)).toBe('0');
-  await page.clock.fastForward(8300);
-  expect(await frame(page)).toBe('247');
+  await page.clock.fastForward(8600);
+  expect(await frame(page)).toBe('255');
   await power(page).click();
   expect(await frame(page)).toBe('-2');
   await expectLocked(page);
@@ -129,7 +136,7 @@ test('POWER fades the current LCD to black in 500 ms, hard unplug and restart ca
   await openDesk(page);
   const lcd = page.getByTestId('rc505-boot-lcd');
   await plugIn(page);
-  await page.clock.fastForward(8300);
+  await page.clock.fastForward(8600);
   await expectInteractive(page);
   const fade = page.getByTestId('rc505-lcd-fade');
   const screen = page.getByTestId('rc505-lcd-screen');
@@ -150,7 +157,7 @@ test('POWER fades the current LCD to black in 500 ms, hard unplug and restart ca
   await expect(lcd).toHaveAttribute('data-boot-phase', 'off');
   await expect(lcd.locator('svg')).toHaveCSS('background-color', 'rgb(0, 0, 0)');
   await power(page).click();
-  await page.clock.fastForward(8300);
+  await page.clock.fastForward(8600);
   await power(page).click();
   await page.clock.fastForward(350);
   await dc(page).press('Delete');
@@ -169,18 +176,50 @@ test('POWER fades the current LCD to black in 500 ms, hard unplug and restart ca
   await expectAudioIdle(page);
 });
 
-test('LCD advances continuously and the five centre keys pulse once after Play', async ({ page }) => {
+test('wired startup keeps the five physical faders at 100% and MIXER at 100', async ({ page }, testInfo) => {
   test.setTimeout(90000);
+  await page.addInitScript(() => {
+    localStorage.setItem('webrc505.desk.mode', 'select');
+    localStorage.setItem('webrc505.desk.devices.v1.browser', JSON.stringify({
+      'desk-mic-1': { deviceId: 'default', channel: 1, channelCount: 1 },
+    }));
+  });
+  await page.goto(classic + '&wiring=1');
+  await plugIn(page);
+  const start = page.getByTestId('start-audio');
+  await start.click();
+  await expect(start).toBeDisabled({ timeout: 25000 });
+  await expect(page.getByTestId('rc505-boot-lcd')).toBeHidden({ timeout: 20000 });
+  const key = (name: string) => face(page).locator(`[data-panel-control="${name}"]`);
+  await key('enter').click();
+  await key('page-next').click();
+  const gains = face(page).locator('.lcd-mixer-gain');
+  await expect(gains).toHaveText(['100', '100', '100', '100']);
+  const faders = face(page).locator('.track-strip .fader-input');
+  await expect(faders).toHaveCount(5);
+  for (const fader of await faders.all()) await expect(fader).toHaveValue('100');
+  await face(page).screenshot({ path: testInfo.outputPath('wired-mixer.png') });
+  await key('page-next').click();
+  await expect(gains.first()).toHaveText('100');
+});
+
+test('LCD advances continuously and the five centre keys pulse once after Play', async ({ page }) => {
+  test.setTimeout(180000);
   await openDesk(page);
   await face(page).evaluate(panel => {
     const sequence: string[] = [];
-    Object.assign(window, { bootSequence: sequence });
+    const pulses: string[] = [];
+    Object.assign(window, { bootSequence: sequence, bootPulses: pulses });
     const observer = new MutationObserver(() => {
       const phase = panel.querySelector<HTMLElement>('.boot-lcd')?.dataset.bootPhase ?? 'play';
       const lit = Array.from(panel.querySelectorAll('.boot-ring[data-boot-lit="true"]'),
         ring => ring.closest<HTMLElement>('[data-track-id]')!.dataset.trackId).join('');
       const red = panel.querySelectorAll('[data-panel-control="record-play"][data-led-on="true"][data-led-color="red"]').length;
       const bar = panel.querySelector('.boot-lcd rect')?.getAttribute('width') ?? '';
+      if (Number(panel.dataset.bootFrame) >= 240) {
+        pulses.push(Array.from(panel.querySelectorAll<HTMLElement>('[data-panel-control="record-play"]'),
+          key => key.dataset.startupPulse ?? '-').join('/'));
+      }
       sequence.push([panel.dataset.bootFrame, phase, lit, red, bar].join('/'));
     });
     observer.observe(panel, { attributeFilter: ['data-boot-frame'] });
@@ -191,17 +230,37 @@ test('LCD advances continuously and the five centre keys pulse once after Play',
   await page.clock.runFor(17);
   expect(await frame(page)).toBe('240');
   await expect(page.getByTestId('rc505-boot-lcd')).toBeHidden();
-  await page.clock.runFor(250);
+  await page.clock.runFor(100);
+  const keys = face(page).locator('[data-panel-control="record-play"]');
+  const stopWidths = await face(page).locator('.stop-disc').evaluateAll(buttons =>
+    buttons.map(button => getComputedStyle(button).borderTopWidth));
+  expect(stopWidths).toEqual(Array(5).fill('7px'));
+  const lenses = await keys.evaluateAll(buttons => buttons.map(button => {
+    const ring = getComputedStyle(button.querySelector('.led-ring')!);
+    return {
+      rim: ring.borderTopColor,
+      width: ring.borderTopWidth,
+      symbol: getComputedStyle(button.querySelector('.record-symbol')!).backgroundColor,
+      capBorder: getComputedStyle(button).borderTopColor,
+    };
+  }));
+  expect(lenses).toEqual(stopWidths.map(width => ({
+    rim: 'rgb(217, 43, 43)', width, symbol: 'rgb(217, 43, 43)', capBorder: 'rgba(0, 0, 0, 0)',
+  })));
+  await page.clock.runFor(450);
   const sequence: string[] = await page.evaluate(() => Reflect.get(window, 'bootSequence'));
+  const levels = ['-', '-', ...['0.78', '0.8024', '0.8458', '1'].flatMap(level => Array(3).fill(level)), '0', '-'];
+  expect(await page.evaluate(() => Reflect.get(window, 'bootPulses')))
+    .toEqual(levels.map(level => Array(5).fill(level).join('/')));
   const bars = sequence.slice(32, 240).map(row => Number(row.split('/')[4]));
   expect([bars[0], bars[207]]).toEqual([3, 127]);
   expect(bars.slice(1).every((value, index) => [0, 1].includes(value - bars[index]!))).toBe(true);
-  const expected = Array.from({ length: 248 }, (_, n) => {
+  const expected = Array.from({ length: 256 }, (_, n) => {
     const phase = n < 32 ? 'backlight' : n < 114 ? 'boss' : n < 240 ? 'model' : 'play';
     const lit = n < 28 || n >= 240 ? '' : n < 43 ? '1' : n < 45 ? '12' : n < 59 ? '2'
       : n < 62 ? '23' : n < 77 ? '3' : n < 79 ? '34' : n < 95 ? '4' : n < 97 ? '45'
       : n < 114 ? '5' : '12345';
-    return [n, phase, lit, n >= 242 && n < 246 ? 5 : 0].join('/');
+    return [n, phase, lit, n >= 242 && n < 254 ? 5 : 0].join('/');
   });
   expect(sequence.map(row => row.slice(0, row.lastIndexOf('/')))).toEqual(expected);
   await expectInteractive(page);

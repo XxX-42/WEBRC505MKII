@@ -405,10 +405,10 @@ const drawClassicIndicator = (cx: number, cy: number, now: number) => {
     const paint = context.createRadialGradient(cx, cy, CLASSIC_LENS_RADIUS - halfWidth, cx, cy, CLASSIC_LENS_RADIUS + halfWidth);
     const centerColor = tintWithWhite(color, 0.16);
     paint.addColorStop(0, color + '00');
-    paint.addColorStop(0.16, color + '76');
-    paint.addColorStop(0.32, centerColor);
-    paint.addColorStop(0.68, centerColor);
-    paint.addColorStop(0.84, color + '76');
+    paint.addColorStop(0.12, color + 'db');
+    paint.addColorStop(0.20, centerColor);
+    paint.addColorStop(0.80, centerColor);
+    paint.addColorStop(0.88, color + 'db');
     paint.addColorStop(1, color + '00');
     classicDiffuser = { color, paint };
   }

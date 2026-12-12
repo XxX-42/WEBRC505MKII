@@ -32,6 +32,11 @@ import { resolveNativeFxReadback } from '../ui/rc505/Rc505FxReadback';
 import { useRc505FxSwitchSettings } from './useRc505FxSwitchSettings';
 import { assertTrackFxApplyConfirmed } from '../audio/TrackFxApplyStatus';
 import { useRc505Memory } from './useRc505Memory';
+import { readPreference, setPreference, readPedal, setPedal, readPanel, setPanel, readOutput, setOutput } from './useRc505Preferences';
+import { outputIds, panelFunctions, pedalIds, pedalTargets, type PreferenceGroup, type PanelKey } from '../ui/rc505/Rc505Preferences';
+import { midiMemory } from './rc505MemoryWiring';
+import { midiSystem } from './deskMidiSystem';
+import { assignCc, midiTargets, midiTargetLabel, targetMode, type MidiBinding } from '../audio/deskMidi';
 import { useRc505LoopIndicator, type Rc505LoopIndicatorMode } from './useRc505LoopIndicator';
 import { useRc505LoopStatusColors } from './useRc505LoopStatusColors';
 import { RC505_LOOP_STATUS_PALETTE, type Rc505LoopStatusState } from '../ui/rc505/rc505ControlTypes';
@@ -68,6 +73,7 @@ export interface DeviceScreenField {
 }
 
 export interface DeviceScreenEditorOptions {
+  wiring?: boolean;
   surface?: 'classic' | 'enhanced';
   panel?: DeviceEditorPanel;
   loopIndicator?: ReturnType<typeof useRc505LoopIndicator>;
@@ -1710,6 +1716,84 @@ export function useDeviceScreenEditor(options: DeviceScreenEditorOptions = {}) {
     return chunks(fields);
   }
 
+  function preference(group: PreferenceGroup) {
+    const memory = readPreference(group) === 'MEMORY';
+    return makeEnumField('preference-' + group, group, Number(memory), fieldOptions(['SYSTEM', 'MEMORY']),
+      value => setPreference(group, value ? 'MEMORY' : 'SYSTEM'), {
+        previewEditable: true, activate: () => setPreference(group, memory ? 'SYSTEM' : 'MEMORY'),
+      });
+  }
+
+  const assignIndex = ref(0);
+  function assignmentFields() {
+    const rows = midiMemory[engine.getMode()];
+    const index = assignIndex.value;
+    const row = rows.value[index]!;
+    const edit = (change: Partial<MidiBinding>) => {
+      rows.value = rows.value.map((binding, i) => i === index ? { ...binding, ...change } : binding);
+    };
+    // The panel offers the hardware CC ranges. Preserve learned note bindings
+    // and extended CCs until the source itself is explicitly changed.
+    const sources = Array.from({length: 96}, (_, i) => i).filter(assignCc);
+    const source = row.type === 'cc' ? sources.indexOf(row.number) : -1;
+    const labels = sources.map(n => 'CC#' + n);
+    if (source < 0) labels.unshift((row.type === 'cc' ? 'CC#' : 'NOTE') + row.number);
+    const editable = { previewEditable: true, disabled: semanticMemory.state.busy };
+    return [[
+      makeNumberField('assign-index', 'ASSIGN', index + 1, n => { assignIndex.value = n - 1; }, { ...editable, min: 1, max: 16 }),
+      makeBooleanField('assign-switch', 'SW', row.enabled, enabled => edit({ enabled }),
+        { ...editable, activate: () => edit({ enabled: !row.enabled }) }),
+      makeEnumField('assign-source', 'SOURCE', Math.max(0, source), fieldOptions(labels), n => {
+        const number = sources[n - Number(source < 0)];
+        if (number !== undefined) edit({ type: 'cc', number, channel: 0, portId: '' });
+      }, editable),
+      makeEnumField('assign-target', 'TARGET', midiTargets.indexOf(row.target), fieldOptions(midiTargets.map(midiTargetLabel)), n => {
+        const target = midiTargets[n];
+        if (target) edit({ target, mode: targetMode(target) });
+      }, editable),
+    ]];
+  }
+
+  function midiFields() {
+    const state = midiSystem.value;
+    const channel = { previewEditable: true, min: 1, max: 16 };
+    return [[
+      makeNumberField('midi-rx-control', 'RX CH CTL', state.controlChannel, n => { state.controlChannel = n; }, channel),
+      makeNumberField('midi-rx-voice', 'RX CH VOICE', state.voiceChannel, n => { state.voiceChannel = n; }, channel),
+      makeBooleanField('midi-pc', 'PC IN', state.programChange, enabled => { state.programChange = enabled; },
+        { previewEditable: true, activate: () => { state.programChange = !state.programChange; } }),
+      makeBooleanField('midi-notes', 'NOTE IN', state.notes, enabled => { state.notes = enabled; },
+        { previewEditable: true, activate: () => { state.notes = !state.notes; } }),
+    ]];
+  }
+
+  function pedalFields() {
+    const mode = engine.getMode();
+    return chunks(pedalIds.map(id => {
+      const targets = pedalTargets(id);
+      const labels = targets.map(target => target === 'OFF' ? 'OFF' : midiTargetLabel(target));
+      return makeEnumField('pedal-' + id, id, targets.indexOf(readPedal(mode, id)), fieldOptions(labels),
+        n => setPedal(mode, id, targets[n]!), { previewEditable: true });
+    }));
+  }
+  function panelFields(layer: 'PLAY' | 'UNDO') {
+    const mode = engine.getMode();
+    return (['TRACK', 'FX'] as const).flatMap(button => chunks([1,2,3,4,5].map(track => {
+      const key: PanelKey = `${layer}-${button}-${track}`;
+      return makeEnumField('panel-' + key, button + ' ' + track, panelFunctions.indexOf(readPanel(mode, key)),
+        fieldOptions(panelFunctions), n => setPanel(mode, key, panelFunctions[n]!), { previewEditable: true });
+    })));
+  }
+  function outputFields() {
+    const mode = engine.getMode();
+    return (['thru', 'rhythm'] as const).map(source => outputIds.map(id => {
+      const enabled = readOutput(mode, id)[source];
+      const update = (next: boolean) => setOutput(mode, id, { [source]: next });
+      return makeBooleanField('route-' + source + '-' + id, id + (source === 'thru' ? ' INPUT' : ' RHYTHM'),
+        enabled, update, { previewEditable: true, activate: () => update(!enabled) });
+    }));
+  }
+
   const pages = computed(() => {
     statusRevision.value;
     const classicView = classic ? useDevicePanel().classicState.value.view : null;
@@ -1719,11 +1803,19 @@ export function useDeviceScreenEditor(options: DeviceScreenEditorOptions = {}) {
     });
     if (classicView?.kind === 'editor' && classicView.target === 'menu') {
       switch (classicView.category) {
+        case 'assign': if (options.wiring) return assignmentFields(); break;
+        case 'midi': if (options.wiring) return midiFields(); break;
+        case 'input-preference': return [[preference('MIC'), preference('INST1'), preference('INST2')]];
+        case 'output-preference': return [[preference('MAIN'), preference('SUB1'), preference('SUB2'), preference('PHONES')],
+          [preference('RHYTHM'), readOnlySetting('master-fx-unavailable', 'MFX')]];
         case 'input': return [[
           makeActionField('input-tools', 'SETUP', () => {
             useDevicePanel().classicDispatch({ type: 'OPEN_EDITOR', target: 'menu', category: 'input-setup' });
           }, { previewEditable: true }),
           readOnlySetting('input-eq', 'EQ'), readOnlySetting('input-dynamics', 'DYNA-\nMICS'),
+          ...(options.wiring ? [makeActionField('input-preference', 'PREFERENCE', () => {
+            useDevicePanel().classicDispatch({ type: 'OPEN_EDITOR', target: 'menu', category: 'input-preference' });
+          }, { previewEditable: true })] : []),
         ]];
         case 'input-setup': return [[readOnlySetting('phantom-1', 'MIC1'), readOnlySetting('phantom-2', 'MIC2'),
           readOnlySetting('gain-inst1', 'GAIN\nINST1'), readOnlySetting('gain-inst2', 'GAIN\nINST2')]];
@@ -1736,25 +1828,45 @@ export function useDeviceScreenEditor(options: DeviceScreenEditorOptions = {}) {
       const unavailable = (key: string, label: string) => makeActionField(key, label, () => false, {
         disabled: true, reason: 'The current runtime does not support this setting.', shortValue: '--',
       });
+      if (options.wiring && classicView.category === 'ctl-func-play') return panelFields('PLAY');
+      if (options.wiring && classicView.category === 'ctl-func-undo') return panelFields('UNDO');
+      if (options.wiring && classicView.category === 'ctl-func-pedals') return pedalFields();
+      const ctlPage = (key: string, label: string, category: string) => options.wiring
+        ? makeActionField(key, label, () => {
+          useDevicePanel().classicDispatch({ type: 'OPEN_EDITOR', target: 'menu', category });
+        }, { previewEditable: true }) : unavailable(key, label);
       if (classicView.category === 'ctl-func') return [[
-        unavailable('ctl-panel-play', 'PANEL PLAY'), unavailable('ctl-panel-undo', 'PANEL UNDO'),
-        unavailable('ctl-exp', 'CTL/EXP'),
+        ctlPage('ctl-panel-play', 'PANEL PLAY', 'ctl-func-play'), ctlPage('ctl-panel-undo', 'PANEL UNDO', 'ctl-func-undo'),
+        ctlPage('ctl-exp', 'CTL/EXP', 'ctl-func-pedals'),
         makeActionField('ctl-preference', 'PREFERENCE',
           () => { useDevicePanel().classicDispatch({ type: 'OPEN_EDITOR', target: 'menu', category: 'ctl-func-preference' }); },
           { previewEditable: true }),
       ]];
       return [[
-        unavailable('ctl-mode-play', 'MODE PLAY'), unavailable('ctl-mode-undo', 'MODE UNDO'),
+        options.wiring ? preference('MODE PLAY') : unavailable('ctl-mode-play', 'MODE PLAY'),
+        options.wiring ? preference('MODE UNDO') : unavailable('ctl-mode-undo', 'MODE UNDO'),
         makeBooleanField('ctl-quick-clear', 'QUICK CLEAR', controls.state.quickClear, controls.setQuickClear,
           { previewEditable: true, activate: () => controls.setQuickClear(!controls.state.quickClear) }),
         unavailable('ctl-all-clear', 'ALL CLEAR'),
-      ]];
+      ], ...(options.wiring ? [
+        [preference('CTL1'), preference('CTL2'), preference('CTL3'), preference('CTL4')],
+        [preference('EXP1'), preference('EXP2')],
+      ] : [])];
     }
     // Official guide p.12: OUTPUT / ROUTING / INPUT/RHYTHM, INPUT THRU.
-    // Only the existing global software monitoring route is expressible here.
+    // Jack routing filters are downstream of the global INPUT THRU switch.
     if (classicView?.kind === 'editor' && classicView.target === 'menu' && classicView.category.startsWith('output')) {
       const openOutput = (category: string) => { useDevicePanel().classicDispatch({ type: 'OPEN_EDITOR', target: 'menu', category }); };
-      if (classicView.category === 'output') return [[makeActionField('output-routing', 'ROUTING', () => openOutput('output-routing'))]];
+      if (options.wiring && classicView.category === 'output-track-route') return [[], []];
+      if (options.wiring && classicView.category === 'output-jacks') return outputFields();
+      if (options.wiring && classicView.category === 'output-routing') return [[
+        makeActionField('output-track-route', 'TRACK', () => openOutput('output-track-route'), { previewEditable: true }),
+        makeActionField('output-jacks', 'INPUT/RHYTHM', () => openOutput('output-jacks'), { previewEditable: true }),
+        makeBooleanField('output-input-thru', 'INPUT THRU', engine.monitoringEnabled, enabled => setMonitoring(enabled),
+          { disabled: !engine.getUiStatus().ready || editPending.value }),
+      ]];
+      if (classicView.category === 'output') return [[makeActionField('output-routing', 'ROUTING', () => openOutput('output-routing'), { previewEditable: options.wiring }),
+        ...(options.wiring ? [makeActionField('output-preference', 'PREFERENCE', () => openOutput('output-preference'), { previewEditable: true })] : [])]];
       if (classicView.category === 'output-routing') return [[makeActionField('output-input-rhythm', 'INPUT/RHYTHM', () => openOutput('output-input-rhythm')),
         makeActionField('output-track-route', 'TRACK', () => {}, { disabled: true, reason: 'Physical output routing has no provider.' }),
         makeActionField('output-phones-route', 'PHONES OUT', () => {}, { disabled: true, reason: 'Physical headphone routing has no provider.' })]];
@@ -1924,6 +2036,9 @@ export function useDeviceScreenEditor(options: DeviceScreenEditorOptions = {}) {
   const pageTitle = computed(() => {
     const view = classic ? useDevicePanel().classicState.value.view : null;
     if (view?.kind === 'editor' && view.target === 'memory') return view.category.toUpperCase();
+    if (view?.kind === 'editor' && view.target === 'menu' && view.category.endsWith('-preference')) {
+      return view.category.replace('-preference', ':PREFERENCE').replace('-', ' ').toUpperCase();
+    }
     if (view?.kind === 'editor' && view.target === 'menu' && view.category === 'setup') {
       return view.pageIndex >= 2 ? 'LOOP STATUS COLOR' : 'SETUP';
     }

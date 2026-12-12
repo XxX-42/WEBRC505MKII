@@ -102,6 +102,55 @@ describe('TrackStrip physical FX key', () => {
     vi.clearAllMocks();
   });
 
+  it.each(['browser', 'native'] as const)('keeps the %s physical fader independent of PLAY LEVEL and Memory recall', async (mode) => {
+    vi.useFakeTimers();
+    const { engine, tracks } = createAudioEngine(mode);
+    const track = tracks[1]!;
+    track.track.playLevel = 37;
+    let position = 100;
+    const setTrackFader = vi.fn(async (_track: number, value: number) => { position = value; });
+    const setMixerLevel = vi.fn();
+    Object.assign(engine, {
+      supportsTrackFader: () => true,
+      getTrackFader: () => position,
+      setTrackFader,
+      getMixerControlIdentity: () => 'test',
+      setMixerLevel,
+    });
+    vi.doMock('../../src/audio/AudioEngine', () => ({ AudioEngine: { getInstance: () => engine } }));
+    const component = (await import('../../src/components/panel/TrackStrip.vue')).default;
+    wrapper = mount(component, { props: { trackId: 2, preview: false }, global: { stubs: { LoopHalo: true } } });
+    const input = wrapper.get<HTMLInputElement>('.fader-input');
+    const cap = wrapper.get<HTMLElement>('.fader-cap');
+    expect(input.element.max).toBe('100');
+    expect(input.element.value).toBe('100');
+    expect(cap.element.style.bottom).toBe('100%');
+    await input.setValue('42');
+    await vi.advanceTimersByTimeAsync(60);
+    expect(setTrackFader).toHaveBeenCalledWith(2, 42);
+    expect(setMixerLevel).not.toHaveBeenCalled();
+    expect(track.track.playLevel).toBe(37);
+    expect(track.updateSettings).not.toHaveBeenCalled();
+    track.track.playLevel = 200;
+    await vi.advanceTimersByTimeAsync(60);
+    expect(input.element.value).toBe('42');
+    expect(cap.element.style.bottom).toBe('42%');
+    position = 13;
+    await vi.advanceTimersByTimeAsync(60);
+    expect(cap.element.style.bottom).toBe('13%');
+    expect(track.track.playLevel).toBe(200);
+  });
+
+  it('locks the physical fader on a legacy Native host even when PLAY LEVEL can be written', async () => {
+    const { engine } = createAudioEngine('native');
+    engine.getTrackCapabilities.mockReturnValue({ ...engine.getTrackCapabilities(2), supportsTrackLevel: true, levelReason: '' });
+    Object.assign(engine, { supportsTrackFader: () => false });
+    wrapper = await mountTrack(engine);
+    const fader = wrapper.get('[data-testid="track-level-fader"]');
+    expect(fader.attributes('disabled')).toBeDefined();
+    expect(fader.attributes('title')).toMatch(/Update the Native host|更新本机程序/);
+  });
+
   it('keeps track 2 lit and locked while track 1 commits its tempo, but goes dark on disconnect', async () => {
     vi.useFakeTimers();
     const { NativeAudioEngine } = await import('../../src/audio/NativeAudioEngine');
@@ -120,6 +169,7 @@ describe('TrackStrip physical FX key', () => {
     const capability = engine.getTrackCapabilities(2);
     engine.getTrackCapabilities.mockReturnValue({ ...capability, supportsTrackLevel: true, levelReason: '' });
     Object.assign(engine, {
+      supportsTrackFader: () => true,
       getUiStatus: () => ({ ...native.getUiStatus(), mode: 'native' }),
       onStatusChange: native.onStatusChange.bind(native),
       getTrackHasPhrase: () => true,

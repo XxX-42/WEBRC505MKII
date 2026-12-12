@@ -33,23 +33,20 @@ test('Classic LCD keeps its faceplate size and uses a native 128 by 64 pixel fra
   await expect(lcd).toHaveAttribute('data-classic-screen', 'memory-number');
 });
 
-test('top buttons switch the actual LCD resolution with native glyphs at fixed panel size', async ({ page }) => {
+test('Classic LCD stays at native 128 by 64 when zooming and changing pages', async ({ page }) => {
   await page.setViewportSize({ width: 1440, height: 900 });
   await page.goto('/?audio=browser&ui=classic');
   const source = screen(page).locator('.lcd-pixel-canvas');
   await expect(source).toHaveAttribute('data-painted', 'true');
   await source.evaluate(canvas => canvas.setAttribute('data-test-original', 'yes'));
-  const originalSize = await source.evaluate((canvas: HTMLCanvasElement) => [canvas.clientWidth, canvas.clientHeight, canvas.width, canvas.height]);
-  for (const factor of [1, 2, 4, 8, 16]) {
-    const button = page.getByTestId('lcd-scale-' + factor);
-    await button.click();
-    await expect(button).toHaveAttribute('aria-pressed', 'true');
-    await expect(source).toHaveAttribute('data-render-width', String(128 * factor));
-    await expect(source).toHaveAttribute('data-render-height', String(64 * factor));
+  await expect(page.locator('[data-testid^="lcd-scale-"]')).toHaveCount(0);
+  for (const key of ['End', 'Home']) {
+    await page.locator('.zoom-slider-label input').press(key);
+    await expect(source).toHaveAttribute('data-render-width', '128');
+    await expect(source).toHaveAttribute('data-render-height', '64');
     await expect(source).toHaveAttribute('data-lcd-font', 'RC505 eng04');
     await expect(source).toHaveAttribute('data-test-original', 'yes');
     await expect(page.locator('canvas.lcd-pixel-canvas')).toHaveCount(1);
-    expect(await source.evaluate((canvas: HTMLCanvasElement) => [canvas.clientWidth, canvas.clientHeight, canvas.width, canvas.height])).toEqual(originalSize);
     const colors = await source.evaluate((canvas: HTMLCanvasElement) => {
       const buffer = canvas.getContext('2d')!.getImageData(0, 0, canvas.width, canvas.height);
       return new Set(new Uint32Array(buffer.data.buffer)).size;
@@ -60,7 +57,7 @@ test('top buttons switch the actual LCD resolution with native glyphs at fixed p
   await control(page, 'menu').click();
   await expect(screen(page)).toHaveAttribute('data-classic-screen', 'menu-root');
   await expect.poll(() => source.evaluate((canvas: HTMLCanvasElement) => canvas.toDataURL())).not.toBe(before);
-  await expect(source).toHaveAttribute('data-render-width', '2048');
+  await expect(source).toHaveAttribute('data-render-width', '128');
 });
 
 test('Classic loop tracks keep full, outlined and empty glyphs distinct and sweep inside the track', async ({ page }, info) => {

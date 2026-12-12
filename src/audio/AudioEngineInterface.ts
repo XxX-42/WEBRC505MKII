@@ -39,7 +39,7 @@ export interface IAudioEngine {
     selectedOutputDeviceId?: string | null;
     selectedBufferFrames?: number | null;
     getInputStream(): Promise<MediaStreamAudioSourceNode>;
-    getProcessedInputNode(): Promise<AudioNode>;
+    getProcessedInputNode(trackIndex?: number): Promise<AudioNode>;
     /** Optional shared Browser input-capture path; Native keeps its own callback recorder. */
     getInputCaptureRequestFrame?(): number | null;
     /** Wait for the shared Browser capture ring to finish warming after a timeline gap. */

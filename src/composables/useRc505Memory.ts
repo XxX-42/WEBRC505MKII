@@ -1,7 +1,8 @@
+import { memorySections, memoryWiring, parseWiring } from './rc505MemoryWiring';
 import { reactive } from 'vue';
 import { latestMixerWrites } from './latestMixerWrites';
 import { AudioEngine } from '../audio/AudioEngine';
-import { Rc505Memory, defaultMemoryName, type MemorySelection, type Rc505MemoryReplacement, type Rc505MemoryRuntime } from '../audio/Rc505Memory';
+import { Rc505Memory, readMemoryMetadata, defaultMemoryName, type MemorySelection, type Rc505MemoryReplacement, type Rc505MemoryRuntime } from '../audio/Rc505Memory';
 import { Rc505MemoryStore } from '../audio/Rc505MemoryStore';
 import { adoptCommittedBrowserFxState, adoptCommittedNativeFxState } from './useFxPanelState';
 import { wrapRc505MemoryUiRuntime } from './wrapRc505MemoryUiRuntime';
@@ -56,6 +57,26 @@ function remember(entry: SessionEntry): void {
     localStorage.setItem(entry.key, JSON.stringify(selection));
     entry.previous = selection;
   } catch { state.error = 'Cannot remember the last Memory on this device.'; }
+}
+
+// Show the previous patch even before audio starts, or when reattaching to
+// a running host. Never initialize audio or replace a newer user edit here.
+export async function previewMemoryWiring(mode: 'browser' | 'native'): Promise<void> {
+  const key = 'webrc505.lastMemory.v1.' + mode;
+  const slot = readSelection(key)?.slot;
+  const wiring = memoryWiring[mode];
+  const sections = memorySections[mode];
+  if (!slot || wiring.revision || sections.revision || state.busy || typeof indexedDB === 'undefined') return;
+  try {
+    const bytes = await stores[mode].read(slot) ?? await stores[mode].readDraft(slot);
+    if (!bytes || wiring.revision || sections.revision || state.busy || readSelection(key)?.slot !== slot) return;
+    const { metadata } = readMemoryMetadata(bytes);
+    if (metadata.memoryNumber === slot) {
+      const links = parseWiring(metadata.extensions.WEBRC.wiringV1);
+      sections.prepare(metadata.extensions.WEBRC.deskV1)();
+      wiring.adopt(links);
+    }
+  } catch { /* Authoritative loading handles corrupt archives. */ }
 }
 
 /** Shared Classic semantic Memory. Legacy Enhanced project archives stay separate. */

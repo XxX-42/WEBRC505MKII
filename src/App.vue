@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { deskEnabled, showDesk } from './composables/deskSettings';
 import { computed, nextTick, onMounted, onUnmounted, ref } from 'vue';
 import TopStatusStrip from './components/TopStatusStrip.vue';
 import WebToolLayer from './components/WebToolLayer.vue';
@@ -68,36 +69,80 @@ const cancelScreenConfirmation = () => { if (confirmation.value) finishConfirmat
 const confirmationInLcd = computed(() => confirmationSurface.value === 'classic');
 
 const audioModeLabel = computed(() => audioMode.value === 'browser' ? 'BROWSER' : 'NATIVE');
-const initAudio = async (silent = false) => {
+const browserReadyKey = 'webrc505.browser-audio-ready.v1';
+let disposed = false;
+let restorePermission: PermissionStatus | null = null;
+let rememberedBrowserInput = false;
+
+function disarmAudioRestore() {
+  restorePermission = null;
+  window.removeEventListener('click', resumeOnInteraction, true);
+  window.removeEventListener('keydown', resumeOnInteraction, true);
+}
+
+function resumeOnInteraction(event: Event) {
+  if (!event.isTrusted || (event instanceof KeyboardEvent && (event.repeat || event.key === 'Escape'))) return;
+  if (event.target instanceof Element && event.target.closest('[data-testid="start-audio"]')) return;
+  const granted = restorePermission?.state === 'granted';
+  disarmAudioRestore();
+  if (granted && audioMode.value === 'browser' && !engine.isBrowserContextClosed()
+      && !engine.isBrowserRecoveryAwaitingUserResume()) retryAudio();
+}
+
+async function restoreBrowserAudio() {
+  let permission: PermissionStatus;
+  try {
+    // Older versions persisted an empty device ID for a connected default input.
+    if (localStorage.getItem(browserReadyKey) !== '1' && localStorage.getItem('audioInputDeviceId') === null) return;
+    permission = await navigator.permissions.query({ name: 'microphone' as PermissionName });
+  } catch {
+    return; // No reliable permission state: leave microphone access to the Start button.
+  }
+  if (disposed || initStarted.value || audioMode.value !== 'browser' || permission.state !== 'granted'
+      || engine.isBrowserContextClosed() || engine.isBrowserRecoveryAwaitingUserResume()) return;
+  // Chromium can leave resume() pending until activation. Arm before calling init.
+  restorePermission = permission;
+  window.addEventListener('click', resumeOnInteraction, true);
+  window.addEventListener('keydown', resumeOnInteraction, true);
+  await initAudio(permission);
+}
+
+const initAudio = async (permission?: PermissionStatus) => {
   if (initInFlight.value || (isInitialized.value && (audioMode.value !== 'browser' || uiStatus.value.inputReady))) {
     return;
   }
 
-  if (!silent) {
-    actionError.value = '';
-    initError.value = '';
-  }
+  actionError.value = '';
+  initError.value = '';
 
   initInFlight.value = true;
   initStarted.value = true;
   try {
-    await engine.init();
-    if (audioMode.value === 'browser') await engine.prepareInputFromUserActivation();
+    if (permission) await engine.init({ restoreAuthorizedInput: true });
+    else await engine.init();
+    disarmAudioRestore();
+    if (!disposed && !permission && audioMode.value === 'browser' && !engine.getUiStatus().inputReady
+        && !deskEnabled) {
+      await engine.prepareInputFromUserActivation();
+    }
     isInitialized.value = engine.getUiStatus().ready;
     uiStatus.value = engine.getUiStatus();
     initError.value = uiStatus.value.lastError;
   } catch (error) {
-    console.error('Failed to initialize audio engine:', error);
     uiStatus.value = engine.getUiStatus();
-    if (!silent) {
-      initError.value = uiStatus.value.inputError || uiStatus.value.lastError || (error instanceof Error ? error.message : `${audioModeLabel.value} audio is unavailable.`);
-    }
+    // Keep the gesture fallback only for a blocked or timed-out context resume.
+    if (restorePermission && error instanceof Error &&
+        (error.name === 'NotAllowedError' || error.message.includes('AudioContext.resume() timed out'))) return;
+    disarmAudioRestore();
+    console.error('Failed to initialize audio engine:', error);
+    initError.value = uiStatus.value.inputError || uiStatus.value.lastError || (error instanceof Error ? error.message : `${audioModeLabel.value} audio is unavailable.`);
   } finally {
     initInFlight.value = false;
   }
 };
 
 const retryAudio = () => {
+  disarmAudioRestore();
   if (engine.isBrowserRecoveryAwaitingUserResume()) {
     if (initInFlight.value) return;
     initInFlight.value = true;
@@ -151,6 +196,10 @@ const retryAudio = () => {
     return;
   }
 
+  if (deskEnabled && audioMode.value === 'browser' && isInitialized.value && !uiStatus.value.inputReady) {
+    showDesk('audio');
+    return;
+  }
   void initAudio();
 };
 
@@ -192,6 +241,11 @@ onMounted(() => {
     uiStatus.value = status;
 
     isInitialized.value = status.ready;
+    // A desk input may be connected after startup. Remember only a working input.
+    if (status.mode === 'browser' && status.ready && status.inputReady && !rememberedBrowserInput) {
+      rememberedBrowserInput = true;
+      try { localStorage.setItem(browserReadyKey, '1'); } catch { /* Storage is optional. */ }
+    }
     initError.value = actionError.value || status.inputError || status.lastError;
   });
   window.addEventListener('rc505-toggle-tools', toggleTools);
@@ -199,8 +253,9 @@ onMounted(() => {
   window.addEventListener('rc505-request-confirmation', handleConfirmationRequest);
   window.addEventListener('rc505-accept-confirmation', acceptScreenConfirmation);
   window.addEventListener('rc505-cancel-confirmation', cancelScreenConfirmation);
-  // Browser resume and input permission must originate in a trusted click.
-  if (audioMode.value === 'native') {
+  if (audioMode.value === 'browser') {
+    void restoreBrowserAudio();
+  } else {
     if (import.meta.env.VITE_RC505_NATIVE_UI_LOCALE) setNativeSystemUiLanguage(import.meta.env.VITE_RC505_NATIVE_UI_LOCALE);
     if (!import.meta.env.VITE_RC505_NATIVE_HOST_PORT) void initAudio();
     else void engine.getNativeAudioRouteStatus().then(status => {
@@ -212,6 +267,8 @@ onMounted(() => {
 });
 
 onUnmounted(() => {
+  disposed = true;
+  disarmAudioRestore();
   resolveConfirmation?.(false);
   unsubscribeStatus?.();
   window.removeEventListener('rc505-toggle-tools', toggleTools);

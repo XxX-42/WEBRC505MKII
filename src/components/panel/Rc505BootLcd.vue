@@ -79,8 +79,7 @@ const barEnd = computed(() => 3 + Math.round((props.frame - BAR_START) * (127 - 
   width: 100%;
   height: 100%;
   box-sizing: border-box;
-  border: 1px solid rgba(255, 255, 255, .52);
-  border-radius: 1px;
+  border: 0;
   background: #27276a;
   color: #eef0ff;
 }

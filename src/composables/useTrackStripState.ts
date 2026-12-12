@@ -89,6 +89,10 @@ export function useTrackStripState(trackId: number, memoryBusy: () => boolean = 
   const runtimeRevision = ref(0);
   const currentAudioMode = ref(readAudioMode());
   const playLevel = ref(trackAudio.track.playLevel);
+  // The physical slider stays put when a Memory restores a different PLAY LEVEL.
+  const readFader = () => engine.getTrackFader?.(trackId) ?? 100;
+  const faderPosition = ref(readFader());
+  const faderSupported = ref(engine.supportsTrackFader?.() ?? readAudioMode() === 'browser');
   const levelWritePending = ref(false);
   const levelTarget = ref(playLevel.value);
   const trackAvailable = ref(trackAudio.isAvailable);
@@ -358,6 +362,7 @@ export function useTrackStripState(trackId: number, memoryBusy: () => boolean = 
   const syncTransportAvailability = () => {
     const audioStatus = engine.getUiStatus();
     trackTransportEnabled.value = trackAudio.transportEnabled && audioStatus.ready;
+    faderSupported.value = engine.supportsTrackFader?.() ?? readAudioMode() === 'browser';
     disabledReason.value = trackCapabilities.value.availabilityReason || trackAudio.disabledReason || (!audioStatus.ready ? audioStatus.message : '');
   };
 
@@ -378,6 +383,7 @@ export function useTrackStripState(trackId: number, memoryBusy: () => boolean = 
       hqNativeEngine.value = nativeHqRendererEngines.value.includes('R3') ? 'R3' : nativeHqRendererEngines.value[0]!;
     }
     playLevel.value = engine.getMixerState?.().tracks[trackId - 1] ?? trackAudio.track.playLevel;
+    faderPosition.value = readFader();
     if (!levelWritePending.value) levelTarget.value = playLevel.value;
     trackAvailable.value = trackAudio.isAvailable;
     syncTransportAvailability();
@@ -441,6 +447,7 @@ export function useTrackStripState(trackId: number, memoryBusy: () => boolean = 
   const isTrackFxApplied = computed(() => focus.state.trackFxApplyMap[trackId]);
 
   const levelControlEnabled = computed(() => trackTransportEnabled.value && trackCapabilities.value.supportsTrackLevel);
+  const faderControlEnabled = computed(() => trackTransportEnabled.value && faderSupported.value);
   const trackFxControlEnabled = computed(() => trackAvailable.value && trackCapabilities.value.supportsTrackFx);
   const canExportHqWav = computed(() => {
     // Read this reactive snapshot before checking the non-reactive TrackAudio
@@ -480,6 +487,30 @@ export function useTrackStripState(trackId: number, memoryBusy: () => boolean = 
       classicControls.reportError('REC ACTION FAILED', error instanceof Error ? error.message : String(error));
     } finally {
       recordActionPending.value = false;
+    }
+  };
+
+  const handleFaderChange = async (value: number) => {
+    if (!faderControlEnabled.value || preview() || memoryBusy() || !Number.isFinite(value)) return;
+    const percent = clamp(Math.round(value), 0, 100);
+    const reportFailure = (error: unknown) => {
+      faderPosition.value = readFader();
+      classicControls.reportError('LEVEL FAILED', error instanceof Error ? error.message : String(error));
+    };
+    if (readAudioMode() === 'native') {
+      const identity = engine.getMixerControlIdentity();
+      const valid = () => engine.getMixerControlIdentity() === identity && !memoryBusy() && faderControlEnabled.value;
+      latestMixerWrites.submit(`${identity}:fader:${trackId}`, percent, async (target) => {
+        await engine.setTrackFader(trackId, target);
+        if (valid()) faderPosition.value = readFader();
+      }, valid, reportFailure);
+      return;
+    }
+    try {
+      await engine.setTrackFader(trackId, percent);
+      faderPosition.value = readFader();
+    } catch (error) {
+      reportFailure(error);
     }
   };
 
@@ -735,6 +766,10 @@ export function useTrackStripState(trackId: number, memoryBusy: () => boolean = 
     autoRecArmed,
     runtimeRevision,
     playLevel,
+    faderPosition,
+    faderSupported,
+    faderControlEnabled,
+    handleFaderChange,
     trackAvailable,
     trackTransportEnabled,
     syncTransportAvailability,

@@ -167,7 +167,7 @@
             <div v-for="(group, index) in playTrackGroups" :key="group.label"
               :data-play-track-group="index" :data-selected-track="group.selected + 1">
               {{ group.label }}: track {{ group.selected + 1 }}.
-              {{ preview ? (group.values[group.selected] ? 'ON' : 'OFF') : 'Track participation controls unavailable.' }}
+              {{ preview || outputPage !== null ? (group.values[group.selected] ? 'ON' : 'OFF') : 'Track participation controls unavailable.' }}
             </div>
           </div>
           <LcdFieldGrid v-if="isClassicEditor && !isTrackInputPage && !isPlayTrackGroups" v-show="!lcdDetail && !tempoScreen" layout="parameter-dials" :fields="screenFields" :selected-index="screenEditor.selectedFieldIndex.value"
@@ -381,6 +381,8 @@ import { TrackState } from '../../core/types';
 import { usePanelFocus } from '../../composables/usePanelFocus';
 import { useDevicePanel } from '../../composables/useDevicePanel';
 import { useDeviceScreenEditor, type DeviceScreenField } from '../../composables/useDeviceScreenEditor';
+import { deskMixerPeak, readDeskMixer, updateDeskMixer, readOutput, setOutput } from '../../composables/useRc505Preferences';
+import { isDeskMixerChannel, outputIds } from '../../ui/rc505/Rc505Preferences';
 import { useFxPanelState } from '../../composables/useFxPanelState';
 import { useRc505Controls } from '../../composables/useRc505Controls';
 import { useClassicPanelLoopIndicator, useClassicPanelLoopStatusColors, useClassicPanelPreview } from '../../composables/useClassicPanelPreview';
@@ -453,6 +455,7 @@ function fxEncoderContext(key: string): string {
 }
 const screenEditor = useDeviceScreenEditor({
   surface: 'classic',
+  wiring: !!bootFrame,
   preview: () => props.preview,
   loopIndicator: useClassicPanelLoopIndicator(() => props.preview),
   loopStatusColors: useClassicPanelLoopStatusColors(() => props.preview),
@@ -561,16 +564,30 @@ const classicView = computed(() => classicState.value.view);
 const classicRoot = computed(() => classicView.value.kind === 'menu-root' ? 'menu' : classicView.value.kind === 'loop-root' ? 'loop' : null);
 const loopFxGroup = computed(() => classicView.value.kind === 'loop-root' && classicView.value.pageIndex === 1);
 const isClassicEditor = computed(() => classicView.value.kind === 'editor' && screenEditor.active.value);
+const outputPage = computed(() => {
+  const view = classicView.value;
+  return bootFrame && view.kind === 'editor' && view.category === 'output-track-route' ? view.pageIndex : null;
+});
 const isPlayTrackGroups = computed(() => {
   const view = classicView.value;
-  return view.kind === 'editor' && view.category === 'play' && view.pageIndex === 1;
+  return outputPage.value !== null || (view.kind === 'editor' && view.category === 'play' && view.pageIndex === 1);
 });
 const playGroupSelections = ref([0, 0]);
+const outputSelections = ref([0, 0, 0, 0]);
 const previewParticipation = ref<boolean[][]>([Array(5).fill(true), Array(5).fill(true)]);
-const playTrackGroups = computed(() => ['ALL START', 'ALL STOP'].map((label, index) => ({
-  label, selected: playGroupSelections.value[index] ?? 0,
-  values: props.preview ? previewParticipation.value[index]! : Array<boolean | null>(5).fill(null),
-})));
+const playTrackGroups = computed(() => {
+  if (outputPage.value !== null) {
+    const start = outputPage.value * 2;
+    return outputIds.slice(start, start + 2).map((label, index) => ({
+      label, selected: outputSelections.value[start + index] ?? 0,
+      values: [1,2,3,4,5].map(n => readOutput(engine.getMode(), label).tracks.includes(n)),
+    }));
+  }
+  return ['ALL START', 'ALL STOP'].map((label, index) => ({
+    label, selected: playGroupSelections.value[index] ?? 0,
+    values: props.preview ? previewParticipation.value[index]! : Array<boolean | null>(5).fill(null),
+  }));
+});
 watch(() => props.preview, () => { previewParticipation.value = [Array(5).fill(true), Array(5).fill(true)]; });
 const fxPlayLocation = computed(() => classicView.value.kind === 'play'
   ? classicScreenId.value === 'input-fx' ? 'input' : classicScreenId.value === 'track-fx' ? 'track' : null
@@ -625,6 +642,13 @@ const lcdContextLabel = computed(() => {
   if (view.target === 'rhythm') return 'RHYTHM';
   if (isLoopStatusColorsPage.value) return screenEditor.pageTitle.value;
   if (view.category === 'input-setup') return 'INPUT:SETUP';
+  if (view.category === 'input-preference') return 'INPUT:PREFERENCE';
+  if (view.category === 'output-preference') return 'OUTPUT:PREFERENCE';
+  if (view.category === 'output-track-route') return 'ROUTING:TRACK';
+  if (view.category === 'output-jacks') return view.pageIndex ? 'ROUTING:RHYTHM' : 'ROUTING:INPUT';
+  if (view.category === 'ctl-func-play') return 'CTL FUNC:PANEL PLAY';
+  if (view.category === 'ctl-func-undo') return 'CTL FUNC:PANEL UNDO';
+  if (view.category === 'ctl-func-pedals') return 'CTL FUNC:CTL/EXP';
   if (view.category === 'factory-reset') return 'FACTORY RESET';
   if (view.category === 'ctl-func-preference') return 'CTL FUNC:PREFERENCE';
   return view.category.toUpperCase();
@@ -639,6 +663,7 @@ const hardwarePageArrows = computed(() => {
     view.target === 'rhythm' || view.target === 'track' || view.target === 'input-fx' || view.target === 'track-fx'
       || (view.target === 'memory' && ['rec', 'play'].includes(view.category))
       || (view.target === 'menu' && view.category === 'setup' && !isLoopStatusColorsPage.value)
+      || (view.target === 'menu' && (view.category.startsWith('ctl-func-') || ['output-preference', 'output-track-route', 'output-jacks'].includes(view.category)))
   );
   const count = view.kind === 'mixer' ? RC505_MIXER_PAGES.length
     : view.kind === 'loop-root' ? getRc505RootPageCount('loop')
@@ -1014,6 +1039,14 @@ function mixerReading(channel: string, fallback?: { meter?: number; stereo?: rea
   return { meter, stereo, muted: signal?.muted, heldPeak: mixerPeakHold.read(identity, channel, meter, performance.now()) };
 }
 
+function desktopMixerRow(channel: string): LcdDataRow | undefined {
+  if (!bootFrame || !isDeskMixerChannel(channel)) return;
+  const { level, muted } = readDeskMixer(engine.getMode(), channel);
+  const meter = deskMixerPeak(channel);
+  return { key: 'mixer-' + channel, label: channel, value: muted ? 'MUTE' : level + '%',
+    gain: level, muted, meter, heldPeak: mixerPeakHold.read(engine.getMixerControlIdentity?.() ?? '', channel, meter, performance.now()) };
+}
+
 const lcdDataRows = computed<LcdDataRow[]>(() => {
   capabilityRevision.value;
   const view = classicView.value;
@@ -1087,6 +1120,8 @@ const lcdDataRows = computed<LcdDataRow[]>(() => {
           : meter === undefined ? reading?.reason || 'Measured track level is unavailable.' : 'Gain and post-fader/pre-shared-FX peak are separate readings.' };
     });
     if (page.id === 'inputs') return page.channels.map((channel) => {
+      const row = desktopMixerRow(channel);
+      if (row) return row;
       const input = selectedInput(channel);
       return {
         key: 'mixer-' + channel, label: input?.inputLabel ?? channel, ...mixerReading(channel),
@@ -1098,7 +1133,7 @@ const lcdDataRows = computed<LcdDataRow[]>(() => {
     if (page.id === 'outputs') {
       const mixer = engine.getMixerState?.();
       const main = mixer?.available && typeof mixer.main === 'number' ? mixerTarget('MAIN', mixer.main) : undefined;
-      return page.channels.map((channel) => ({
+      return page.channels.map((channel) => desktopMixerRow(channel) ?? ({
         key: `mixer-${channel}`, label: channel,
         ...mixerReading(channel), value: channel === 'MAIN' && main !== undefined ? `${main}%` : 'UNAVAILABLE',
         gain: channel === 'MAIN' ? main : undefined,
@@ -1114,7 +1149,7 @@ const lcdDataRows = computed<LcdDataRow[]>(() => {
       ? { key: 'mixer-rhythm', label: 'RHYTHM', ...mixerReading(channel), value: `${Math.round(rhythmVolume.value)}%`, gain: rhythmDisabled.value ? undefined : rhythmVolume.value }
       : channel === 'MASTER'
         ? { key: 'mixer-master', label: 'MASTER', ...mixerReading(channel), value: `${Math.round(displayedOutputLevel.value)}%`, gain: outputDisabled.value ? undefined : displayedOutputLevel.value }
-        : { key: 'mixer-phones', label: 'PHONES', value: 'UNAVAILABLE', disabled: true, reason: 'Independent headphone level is not exposed by the current audio engine.' });
+        : desktopMixerRow(channel) ?? { key: 'mixer-phones', label: 'PHONES', value: 'UNAVAILABLE', disabled: true, reason: 'Independent headphone level is not exposed by the current audio engine.' });
   }
   return [];
 });
@@ -1246,15 +1281,24 @@ const screenControls = computed<ScreenControl[]>(() => {
   if (isPlayTrackGroups.value) return [0, 0, 1, 1].map((groupIndex, index) => {
     const group = playTrackGroups.value[groupIndex]!;
     const disabled = memory.state.busy;
+    const outputIndex = outputPage.value === null ? -1 : outputPage.value * 2 + groupIndex;
+    const output = outputIds[outputIndex];
     return {
       key: `play-group-${index}`, label: `${group.label} TRACK`, value: group.selected + 1,
       min: 1, max: 5, step: 1, color: 'white', disabled, canRotate: true, previewEditable: true,
-      reason: disabled ? 'Memory is busy.' : props.preview ? '' : 'Track participation cannot be changed on this runtime.',
+      reason: disabled ? 'Memory is busy.' : output || props.preview ? '' : 'Track participation cannot be changed on this runtime.',
       display: `TRACK ${group.selected + 1}`,
       onRotate: (delta) => {
-        if (Number.isFinite(delta)) playGroupSelections.value[groupIndex] = Math.max(0, Math.min(4, group.selected + Math.trunc(delta)));
+        if (!Number.isFinite(delta)) return;
+        const next = Math.max(0, Math.min(4, group.selected + Math.trunc(delta)));
+        if (output) outputSelections.value[outputIndex] = next;
+        else playGroupSelections.value[groupIndex] = next;
       },
-      onPress: props.preview ? () => {
+      onPress: output ? () => {
+        if (disabled) return;
+        const tracks = [1,2,3,4,5].filter((_, i) => i === group.selected ? !group.values[i] : group.values[i]);
+        setOutput(engine.getMode(), output, { tracks });
+      } : props.preview ? () => {
         if (!disabled) {
           const tracks = previewParticipation.value[groupIndex]!;
           tracks[group.selected] = !tracks[group.selected];
@@ -1310,6 +1354,14 @@ const screenControls = computed<ScreenControl[]>(() => {
     const page = RC505_MIXER_PAGES[view.pageIndex];
     if (!page) return [];
     const controlsForChannels = page.channels.map((channel): ScreenControl => {
+      if (bootFrame && isDeskMixerChannel(channel)) {
+        const mode = engine.getMode();
+        const { level, muted } = readDeskMixer(mode, channel);
+        return { key: 'mixer-' + channel, label: channel, value: level, min: 0, max: 200, step: 1, color: 'green',
+          disabled: memory.state.busy, reason: '', canRotate: true, previewEditable: true, display: muted ? 'MUTE' : level + '%',
+          onRotate: (delta, fast) => { updateDeskMixer(mode, channel, { level: readDeskMixer(mode, channel).level + delta * (fast ? 5 : 1) }); },
+          onPress: page.id === 'inputs' ? () => { updateDeskMixer(mode, channel, { muted: !readDeskMixer(mode, channel).muted }); } : undefined };
+      }
       if (page.id === 'inputs') {
         const input = selectedInput(channel);
         if (input?.inputLabel) return {

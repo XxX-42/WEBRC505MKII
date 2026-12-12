@@ -7,9 +7,14 @@ const SHUTDOWN_MS = 500;
 // Eight-second presentation. The model occupies the last 52.5% of the boot.
 export const BOOT_MODEL_FRAME = 114;
 export const BOOT_READY_FRAME = 8 * FPS;
-// Preserve the offset and duration relative to Play measured in BV1yr4y1M7Eh.
+// BV1yr4y1M7Eh, 30 fps from 225.100 s. Play = 142, red = 144–147, off = 148.
+// Average positive R - max(G, B) over the five centre discs (radius 46 px,
+// same centres as bootRingProfile), subtract frames 142–143 and scale to peak.
+// Keep the four relative levels of the original 400 ms panel pulse.
+const PULSE_LEVELS = [0.78, 0.8024, 0.8458, 1] as const;
 const PULSE_START = BOOT_READY_FRAME + 2;
-const PULSE_END = PULSE_START + 4;
+const FRAMES_PER_LEVEL = 3; // 100 ms per level at 30 fps.
+const PULSE_END = PULSE_START + PULSE_LEVELS.length * FRAMES_PER_LEVEL;
 // Paint one frame of the restored LEDs without the normal 100 ms transition.
 const LAST_FRAME = PULSE_END + 1;
 export const wiringBootFrameKey: InjectionKey<Readonly<Ref<number>>> = Symbol('wiringBootFrame');
@@ -67,6 +72,6 @@ export function useStartupPulse() {
     const n = frame?.value ?? -1;
     if (n < PULSE_START || n > PULSE_END) return undefined;
     if (n === PULSE_END) return 0;
-    return [0.80, 0.80, 0.83, 1][n - PULSE_START];
+    return PULSE_LEVELS[Math.floor((n - PULSE_START) / FRAMES_PER_LEVEL)];
   });
 }

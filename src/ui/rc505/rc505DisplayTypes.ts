@@ -48,14 +48,15 @@ export const RC505_LOOP_ROOT_ITEMS: readonly Rc505DisplayRootItem[] = [
   { id: 'name', label: 'NAME', target: 'memory' },
 ];
 
+const midiController = typeof location !== 'undefined' && new URLSearchParams(location.search).get('wiring') === '1';
 export const RC505_MENU_ROOT_ITEMS: readonly Rc505DisplayRootItem[] = [
   { id: 'input', label: 'INPUT', target: 'menu' },
   { id: 'output', label: 'OUTPUT', target: 'menu' },
   { id: 'mixer', label: 'MIXER', target: 'mixer' },
   { id: 'ctl-func', label: 'CTL FUNC', target: 'menu' },
-  { id: 'assign', label: 'ASSIGN', reason: 'Assign settings are not exposed by the current audio controller.' },
+  { id: 'assign', label: 'ASSIGN', ...(midiController ? { target: 'menu' as const } : { reason: 'Assign settings are not exposed by the current audio controller.' }) },
   { id: 'usb', label: 'USB', target: 'menu' },
-  { id: 'midi', label: 'MIDI', reason: 'MIDI settings are not exposed by the current audio controller.' },
+  { id: 'midi', label: 'MIDI', ...(midiController ? { target: 'menu' as const } : { reason: 'MIDI settings are not exposed by the current audio controller.' }) },
   { id: 'setup', label: 'SETUP', target: 'menu' },
   { id: 'factory-reset', label: 'FACTORY RESET', target: 'menu' },
 ];

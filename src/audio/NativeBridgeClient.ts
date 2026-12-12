@@ -1,4 +1,5 @@
 import { nativeBridgeEndpoint } from './nativeBridgeEndpoint';
+import { assertTrackFader } from './Mixer';
 import { NATIVE_CATALOG_FX_LABELS } from './nativeFxCatalog';
 import { PROJECT_ARCHIVE_LIMITS } from './projectArchive';
 
@@ -275,6 +276,7 @@ export interface NativeCallbackTelemetry {
 }
 
 export interface NativeStatus extends NativeAudioRouteFields {
+  standaloneAudio?: { waitingForConfiguration?: boolean };
   systemUiLanguage?: string;
   requestedBufferFrames?: number;
   inputBufferFrames?: number;
@@ -295,6 +297,7 @@ export interface NativeStatus extends NativeAudioRouteFields {
   nativeBounce?: { version: 1; bounceSw: boolean; bounceIn: boolean[]; bounceTrack: boolean[]; requestedRevision: number; appliedRevision: number; acceptedRevision?: number; sourceTap: 'pre-track-insert'; hardwareFxPlacementVerified: false };
   callbackTelemetry?: NativeCallbackTelemetry;
   mixerLevels?: number[];
+  trackFaderLevels?: number[];
   mixerMeters?: {
     version: number;
     peaks: [number, number][];
@@ -655,6 +658,8 @@ export interface NativeHqRenderResult extends NativeTrackMetadata {
 }
 
 export interface NativeAudioRouteFields {
+  audioRoutes?: import('./DeskRouting').AudioRoute[] | null;
+  audioRouteStatus?: import('./DeskRouting').RoutingStatus[];
   outputBackend?: NativeBackend;
   inputChannel?: number;
   inputChannelCount?: number;
@@ -965,6 +970,16 @@ export class NativeBridgeClient {
 
   public async getDevices(): Promise<NativeDeviceCatalog> {
     return this.request<NativeDeviceCatalog>('/v1/devices');
+  }
+
+  public deskMidi<T>(body?: unknown): Promise<T> {
+    return this.request<T & BridgeResponse>('/v1/midi', body === undefined ? undefined : { method: 'POST', body: JSON.stringify(body) });
+  }
+
+  public applyDeskRoutes(graph: import('./DeskRouting').RoutingGraph | null): Promise<NativeStatus> {
+    return this.request<NativeStatus>('/v1/audio/routes', {
+      method: 'POST', body: JSON.stringify(graph ?? { audioRoutes: null }),
+    });
   }
 
   public async getAudioRoutes(): Promise<NativeAudioRouteCatalog> {
@@ -2366,6 +2381,11 @@ export class NativeBridgeClient {
     return this.request<NativeStatus>('/v1/mixer/input-mute', {
       method: 'POST', body: JSON.stringify({ muted, hostIncarnationId }),
     });
+  }
+
+  public async setTrackFader(trackId: number, percent: number): Promise<NativeStatus> {
+    assertTrackFader(trackId, percent);
+    return this.request<NativeStatus>('/v1/mixer/fader', { method: 'POST', body: JSON.stringify({ trackId, percent }) });
   }
 
   public async setMixerLevel(channel: number, percent: number): Promise<NativeStatus> {

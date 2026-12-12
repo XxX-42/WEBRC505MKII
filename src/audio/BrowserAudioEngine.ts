@@ -1,3 +1,5 @@
+import type { RoutingGraph, RoutingStatus } from './DeskRouting';
+import { BrowserDeskRouter } from './BrowserDeskRouter';
 import { inputStrip, meterSignal, type MixerSignal } from './MixerSignal';
 import { assertBrowserAutoRecSettings, DEFAULT_BROWSER_AUTO_REC, type BrowserAutoRecSettings } from './BrowserAutoRecSettings';
 import { assertBrowserBounceSettings, browserBounceSourceMask, normalizeBrowserBounceSettings, type BrowserBounceSettings } from './BrowserBounceSettings';
@@ -215,14 +217,154 @@ export class BrowserAudioEngine implements IAudioEngine {
     // AUDIO I/O MANAGEMENT (CRITICAL SAFETY)
     // ========================================
 
-    private currentInputStream: MediaStreamAudioSourceNode | null = null;
+    private deskGraph: RoutingGraph | null = null;
+    private deskRouter: BrowserDeskRouter | null = null;
+    private deskWarmup: Promise<void> | null = null;
+    private deskInserts = new Set<BrowserAudioEngine>();
+
+    /** A distinct source selection needs independent FX state (delay tails, filters, etc.).
+     * The same selection is shared between recorders, and the full mix uses the original bank. */
+    private createDeskInsert() {
+        const bank = Object.create(this) as BrowserAudioEngine;
+        bank.deskInserts = new Set();
+        bank.deskRouter = null;
+        bank.inputFxChain = new FXChain(this.context);
+        bank.inputFxInstances = [null, null, null, null];
+        bank.inputFxTypes = [null, null, null, null];
+        bank.inputFxAmounts = [null, null, null, null];
+        bank.inputFxActive = [false, false, false, false];
+        bank.selectedHrmAutoMidiTarget = null;
+        bank.perTrackFxChains = [];
+        bank.trackFxInstances = [];
+        bank.officialFxParameterOverrides = new WeakMap();
+        bank.emitStatus = () => {};
+        const dispose = () => {
+            this.deskInserts.delete(bank);
+            bank.inputFxInstances.forEach(fx => fx?.dispose());
+            bank.inputFxChain.dispose();
+        };
+        try {
+            this.syncDeskInsert(bank);
+            this.deskInserts.add(bank);
+            return { input: bank.inputFxChain.input, output: bank.inputFxChain.output, dispose };
+        } catch (error) { dispose(); throw error; }
+    }
+
+    private syncDeskInsert(bank: BrowserAudioEngine) {
+        this.getSharedFxSnapshot('input').forEach((slot, i) => {
+            bank.setFxType('input', i, slot.type ?? '');
+            if (!slot.type) return;
+            if (slot.amount !== null) bank.setFxParam('input', i, slot.amount);
+            const params = Object.entries(slot.parameters).filter(([key,v]) => key !== 'bypassed' && typeof v === 'number');
+            bank.setFxNamedParameters('input', i, Object.fromEntries(params) as Record<string, number>);
+            bank.setFxActive('input', i, slot.active);
+        });
+        const clock = Transport.getInstance();
+        bank.syncFxClock(clock.bpm, clock.quarterNotesPerMeasure);
+    }
+
+    public getRoutingStatus(): RoutingStatus[] {
+        return this.deskRouter?.status() ?? this.deskGraph?.audioRoutes.map(({ portId }) => ({ portId, online: false })) ?? [];
+    }
+
+    /** Pre-init configuration never asks for microphone permission or opens a sink. */
+    public async applyRoutingGraph(graph: RoutingGraph | null): Promise<RoutingStatus[]> {
+        this.deskGraph = graph;
+        if (!graph) {
+            const router = this.deskRouter;
+            if (!router) return [];
+            this.deskRouter = null;
+            this.releaseDeskInput();
+            await router.dispose();
+            if (!this.deskGraph && !this.isAudioContextClosed()) {
+                if ('setSinkId' in this.context) await this.setOutputDevice(this.selectedOutputDeviceId || '');
+                this.inputFxChain.output.connect(this.monitorGainNode!);
+                (this.workletNode ?? this.masterGainNode).connect(this.context.destination);
+                if (this.initialized && this.selectedInputDeviceId !== null) await this.setInputDevice(this.selectedInputDeviceId);
+            }
+            return [];
+        }
+        if (this.initialized) await this.installDeskRouting(graph);
+        return this.getRoutingStatus();
+    }
+
+    private async installDeskRouting(graph: RoutingGraph) {
+        if (!this.deskRouter) {
+            ++this.inputDeviceRequestGeneration;
+            this.detachInputTrackEndedHandlers();
+            this.disposeInputCaptureTap('input-disconnected');
+            const muted = this.currentMediaStream?.getAudioTracks().some(track => !track.enabled) ?? false;
+            this.currentInputStream?.disconnect();
+            if (this.currentMediaStream) this.stopInputMediaStream(this.currentMediaStream);
+            this.currentInputStream = null;
+            this.currentMediaStream = null;
+            this.deskRouter = new BrowserDeskRouter(this.context, {
+                singleCaptureMix: this.wantsWasmTransport,
+                mix: this.workletNode ?? this.masterGainNode, program: this.sharedTrackFxJoinNode,
+                monitor: this.monitorGainNode!, rhythm: this.rhythmEngine.outputNode,
+                tracks: this.tracks.map(track => track.postFaderOutput),
+                raw: this.inputFxChain.input, processed: this.inputFxChain.output,
+                onChange: () => this.syncDeskInput(), createInsert: () => this.createDeskInsert(),
+                gains: () => ({
+                    main: this.mainMixGain.value, master: this.masterOutputGain.value,
+                    monitor: this.wasmMixers ? Number(this.monitoringEnabled) : 1,
+                }),
+            });
+            this.deskRouter.setInputMute(muted);
+        }
+        await this.deskRouter.apply(graph.audioRoutes);
+        await this.deskWarmup;
+    }
+
+    private releaseDeskInput() {
+        ++this.inputDeviceRequestGeneration;
+        this.wasmRack?.invalidateInputGrid();
+        if (this.wasmRack && this.currentInputStream) disconnectAudioNodeIfConnected(this.currentInputStream, this.wasmRack.node);
+        this.currentInputStream = null;
+        this.currentMediaStream = null;
+        this.inputState = 'not-requested';
+        this.inputError = '';
+        this.deskWarmup = null;
+        this.disposeInputCaptureTap('input-disconnected');
+        this.releaseMixerTap('INPUT');
+        this.emitStatus();
+    }
+
+    private syncDeskInput() {
+        const router = this.deskRouter;
+        if (!router) return;
+        const stream = router.currentInput?.stream;
+        if (!stream) {
+            if (this.currentInputStream || this.inputCaptureNode) this.releaseDeskInput();
+            this.emitStatus();
+            return;
+        }
+        // The bus remains stable when one of several sources ends. Keep active sessions alive.
+        this.currentMediaStream = stream;
+        this.inputState = 'ready';
+        this.inputError = '';
+        if (this.currentInputStream !== router.raw) {
+            const generation = ++this.inputDeviceRequestGeneration;
+            this.currentInputRequestGeneration = generation;
+            this.currentInputStream = router.raw;
+            if (this.wasmRack) router.raw.connect(this.wasmRack.node, 0, 0);
+            this.deskWarmup = this.activateInputCaptureTap(generation, router.raw)
+                .catch(error => {
+                    if (this.deskRouter === router && this.isCurrentInputDeviceRequest(generation))
+                        this.inputCaptureUnavailableReason = error instanceof Error ? error.message : String(error);
+                }).finally(() => this.emitStatus());
+        }
+        this.emitStatus();
+    }
+
+    private currentInputStream: AudioNode | null = null;
     private currentMediaStream: MediaStream | null = null;
     private inputDeviceRequestGeneration = 0;
     private currentInputRequestGeneration = 0;
     private inputTrackEndedHandlers: Array<{ track: MediaStreamTrack; listener: EventListener }> = [];
     private monitorGainNode: GainNode | null = null;
     private inputCaptureNode: AudioWorkletNode | null = null;
-    private inputCaptureRawSource: MediaStreamAudioSourceNode | null = null;
+    private inputCaptureRawSource: AudioNode | null = null;
     private inputCaptureBounceSources: Array<GainNode | null> = [null, null, null, null, null];
     private trackFxRouterNode: AudioWorkletNode | null = null;
     private trackFxRouterUnavailableReason = '';
@@ -413,10 +555,11 @@ export class BrowserAudioEngine implements IAudioEngine {
     }
 
     public setMixerInputMute(muted: boolean): void {
-        const tracks = this.currentMediaStream?.getAudioTracks();
+        const tracks = this.deskRouter?.liveInputs.flatMap(c => c.stream.getAudioTracks()) ?? this.currentMediaStream?.getAudioTracks();
         if (!tracks?.length || tracks.some(t => t.readyState !== 'live' || t.muted))
             throw new Error('Selected audio input is unavailable.');
-        for (const track of tracks) track.enabled = !muted;
+        if (this.deskRouter) this.deskRouter.setInputMute(muted);
+        else for (const track of tracks) track.enabled = !muted;
     }
 
     public getMixerState(): MixerState {
@@ -427,6 +570,7 @@ export class BrowserAudioEngine implements IAudioEngine {
         const index = mixerChannelIndex(channel);
         if (index < 2) (index === 0 ? this.mainMixGain : this.masterOutputGain).setValueAtTime(percent / 100, this.context.currentTime);
         else { const track = this.tracks[index - 2]!; track.track.playLevel = percent; track.updateSettings(); }
+        this.deskRouter?.refreshLevels();
     }
     public mainGainNode: GainNode;
     public masterGainNode: GainNode;
@@ -519,6 +663,7 @@ export class BrowserAudioEngine implements IAudioEngine {
     }
 
     private syncFxClock(bpm: number, quarterNotesPerMeasure: number): void {
+        for (const bank of this.deskInserts ?? []) bank.syncFxClock(bpm, quarterNotesPerMeasure);
         const legacyTempo = new Set(['beat-repeat', 'beat-scatter', 'roll', 'beat-shift', 'pattern-slicer', 'step-slicer', 'isolator', 'reverse-delay', 'reverse-reverb', 'osc-bot', 'warp']);
         for (const fx of [...this.trackFxInstances, ...this.inputFxInstances]) {
             if (fx instanceof BrowserWorkletFX && (legacyTempo.has(fx.algorithm) || BROWSER_OFFICIAL_STREAM_KEYS[fx.algorithm])) fx.setParam('bpm', bpm);
@@ -602,7 +747,6 @@ export class BrowserAudioEngine implements IAudioEngine {
         // Initialize 5 tracks
         for (let i = 0; i < 5; i++) {
             const trackData = new Track(i + 1);
-            trackData.playLevel = 200;
             const track = new TrackAudio(this, trackData, i, this.trackStates, this.trackPositions, historyBudget, trackTransport);
             track.installSharedTrackFxRouting(this.sharedTrackFxInputBus, this.dryTrackFxMixBus, true);
             const bank = new BrowserTrackFxChain(this.context, () => this.ensureFxWorkletModule(), () => this.emitStatus(), () => trackTransport.bpm, () => trackTransport.quarterNotesPerMeasure, (trackId) => this.tracks[trackId - 1]?.playbackSourceOutput ?? null);
@@ -1119,7 +1263,9 @@ export class BrowserAudioEngine implements IAudioEngine {
             && this.context.state !== 'closed';
     }
 
-    public async init() {
+    private restoringAuthorizedInput = false;
+
+    public async init(options?: { restoreAuthorizedInput: boolean }) {
         if (this.isAudioContextClosed()) {
             this.handleClosedAudioContext();
             throw new Error(CLOSED_AUDIO_CONTEXT_ERROR);
@@ -1130,22 +1276,29 @@ export class BrowserAudioEngine implements IAudioEngine {
         }
 
         try {
-            await this.resumeFromUserActivation();
+            this.restoringAuthorizedInput = !!options?.restoreAuthorizedInput;
+            // On reload a suspended context may only resume after the saved input
+            // is live. Manual startup still consumes the click synchronously.
+            if (!this.restoringAuthorizedInput) await this.resumeFromUserActivation();
             await this.initializeOutputRuntime();
 
-            if (this.selectedInputDeviceId) {
+            if (this.deskGraph) await this.installDeskRouting(this.deskGraph);
+            else if (this.selectedInputDeviceId || this.restoringAuthorizedInput) {
                 try {
-                    await this.setInputDevice(this.selectedInputDeviceId);
+                    await this.setInputDevice(this.selectedInputDeviceId || '');
                 } catch {
                     // A denied or unavailable microphone must not disable Browser output.
                 }
             }
 
-            if (this.selectedOutputDeviceId) {
+            if (!this.deskGraph && this.selectedOutputDeviceId) {
                 await this.setOutputDevice(this.selectedOutputDeviceId);
             }
 
             this.initialized = true;
+            // A disconnected desk must stay silent. Wait for a gesture or a
+            // late saved route without starting a 15 s user-activation timeout.
+            if (this.restoringAuthorizedInput && this.context.state !== 'running') await this.context.resume();
             this.lastError = '';
             this.emitLatencyInfo();
             this.emitStatus();
@@ -1157,6 +1310,8 @@ export class BrowserAudioEngine implements IAudioEngine {
             this.emitStatus();
             if (this.isAudioContextClosed()) throw new Error(CLOSED_AUDIO_CONTEXT_ERROR);
             throw error;
+        } finally {
+            this.restoringAuthorizedInput = false;
         }
     }
 
@@ -1177,7 +1332,8 @@ export class BrowserAudioEngine implements IAudioEngine {
             // may reconnect the saved microphone preference.
             if (this.context.state !== 'running') await this.resumeFromUserActivation();
             await this.initializeOutputRuntime();
-            if (this.selectedOutputDeviceId) {
+            if (this.deskGraph) await this.installDeskRouting(this.deskGraph);
+            else if (this.selectedOutputDeviceId) {
                 if (!('setSinkId' in this.context)) {
                     this.lastError = 'Recovered audio is using the browser default output because this browser cannot restore the saved output device.';
                 } else {
@@ -1272,7 +1428,7 @@ export class BrowserAudioEngine implements IAudioEngine {
         try {
             this.masterGainNode.disconnect();
             this.masterGainNode.connect(meterNode);
-            meterNode.connect(this.context.destination);
+            if (!this.deskGraph) meterNode.connect(this.context.destination);
             this.workletNode = meterNode;
         } catch (error) {
             meterNode.port.onmessage = null;
@@ -1617,6 +1773,7 @@ export class BrowserAudioEngine implements IAudioEngine {
      * SAFETY: Automatically disconnects old stream to prevent feedback
      */
     public async setInputDevice(deviceId: string) {
+        if (this.deskGraph) throw new Error('Select the input device on the wiring desk.');
         if (this.isAudioContextClosed()) {
             this.handleClosedAudioContext();
             throw new Error(CLOSED_AUDIO_CONTEXT_ERROR);
@@ -1691,6 +1848,7 @@ export class BrowserAudioEngine implements IAudioEngine {
      * Set output device (speakers/headphones)
      */
     public async setOutputDevice(deviceId: string) {
+        if (this.deskGraph) throw new Error('Select the output device on the wiring desk.');
         console.log(`\n?? Switching output device to: ${deviceId}`);
 
         try {
@@ -1932,6 +2090,7 @@ export class BrowserAudioEngine implements IAudioEngine {
      * @param type 'FILTER' | 'DELAY' | 'REVERB' | 'SLICER'
      */
     public setFxType(location: 'input' | 'track', slotIndex: number, type: string) {
+        if (location === 'input') for (const bank of this.deskInserts ?? []) bank.setFxType(location, slotIndex, type);
         if (!Number.isInteger(slotIndex) || slotIndex < 0 || slotIndex > 3 || typeof type !== 'string') return;
         this.trackFxActive ??= [false, false, false, false];
         this.inputFxAmounts ??= [null, null, null, null]; this.trackFxAmounts ??= [null, null, null, null];
@@ -2457,6 +2616,23 @@ export class BrowserAudioEngine implements IAudioEngine {
         return () => this.midiInputListeners.delete(listener);
     }
 
+    /** The wiring desk has already filtered port, channel and note ownership. */
+    public dispatchDeskMidiNote(event: MidiNoteEvent): void {
+        if (!this.context) return;
+        for (const bank of this.deskInserts ?? []) bank.dispatchDeskMidiNote(event);
+        const frame = this.nextMidiFrame();
+        const packet = { ...event, frame, velocity: Math.round(event.velocity * 127) };
+        for (const fx of [...this.inputFxInstances, ...this.trackFxInstances]) {
+            if (fx instanceof BrowserHrmAutoFX) fx.sendMidiNote({ ...event, frame });
+            else if (fx instanceof BrowserWorkletFX && fx.algorithm === 'osc-voc') {
+                fx.sendMidiNote(packet);
+            }
+        }
+        for (const chain of this.perTrackFxChains ?? []) {
+            for (let slot = 0; slot < 4; slot++) chain?.sendMidiNote(slot, packet);
+        }
+    }
+
     private handleMidiNote(event: MidiNoteEvent): void {
         const performanceNow = typeof performance !== 'undefined' && Number.isFinite(performance.now())
             ? performance.now()
@@ -2601,6 +2777,7 @@ export class BrowserAudioEngine implements IAudioEngine {
      * @param value 0-100
      */
     public setFxParam(location: 'input' | 'track', slotIndex: number, value: number) {
+        if (location === 'input') for (const bank of this.deskInserts ?? []) bank.setFxParam(location, slotIndex, value);
         this.inputFxAmounts ??= [null, null, null, null]; this.trackFxAmounts ??= [null, null, null, null];
         // SAFETY CHECK: Ensure value is a finite number
         if (typeof value !== 'number' || isNaN(value) || !isFinite(value)) {
@@ -2664,6 +2841,7 @@ export class BrowserAudioEngine implements IAudioEngine {
 
     /** Set authored named controls on one existing Browser catalog slot. */
     public setFxNamedParameters(location: 'input' | 'track', slotIndex: number, parameters: Record<string, number>) {
+        if (location === 'input') for (const bank of this.deskInserts ?? []) bank.setFxNamedParameters(location, slotIndex, parameters);
         if (!Number.isInteger(slotIndex) || slotIndex < 0 || slotIndex > 3 || !parameters || typeof parameters !== 'object') return;
         const instances = location === 'input' ? this.inputFxInstances : this.trackFxInstances;
         const fx = instances[slotIndex];
@@ -2724,6 +2902,7 @@ export class BrowserAudioEngine implements IAudioEngine {
         const level = Math.max(0, Math.min(100, Math.round(amplitudePercent)));
         const key = `step_${String(stepIndex + 1).padStart(2, '0')}`;
         effect.setParam(key, level);
+        if (location === 'input') for (const bank of this.deskInserts ?? []) bank.setStepSlicerStep(location, slotIndex, stepIndex, level);
     }
 
     /** Set a bounded musical/global STEP SLICER control on one Browser bank slot. */
@@ -2751,12 +2930,14 @@ export class BrowserAudioEngine implements IAudioEngine {
             bounded = Math.round(Math.max(20, Math.min(20000, value)));
         }
         effect.setParam(control, bounded);
+        if (location === 'input') for (const bank of this.deskInserts ?? []) bank.setStepSlicerControl(location, slotIndex, control, bounded);
     }
 
     /**
      * Set FX Active/Bypass
      */
     public setFxActive(location: 'input' | 'track', slotIndex: number, active: boolean) {
+        if (location === 'input') for (const bank of this.deskInserts ?? []) bank.setFxActive(location, slotIndex, active);
         if (!Number.isInteger(slotIndex) || slotIndex < 0 || slotIndex > 3) return;
         const instances = location === 'input' ? this.inputFxInstances : this.trackFxInstances;
         const fx = instances[slotIndex];
@@ -2787,6 +2968,7 @@ export class BrowserAudioEngine implements IAudioEngine {
      */
     public setMonitoring(enabled: boolean) {
         this.monitoringEnabled = enabled;
+        this.deskRouter?.refreshLevels();
 
         if (this.monitorGainNode) {
             // Smooth transition to prevent clicks
@@ -2997,8 +3179,8 @@ export class BrowserAudioEngine implements IAudioEngine {
                 processorOptions: { trackCount: 5, initialTrackFxApply: values.slice() },
             });
             capture = new AudioWorkletNode(this.context, 'rc505-input-capture', {
-                numberOfInputs: 8, numberOfOutputs: 1, outputChannelCount: [2], channelCount: 2, channelCountMode: 'explicit', channelInterpretation: 'speakers',
-                processorOptions: { trackCount: 5, chunkSize: 16384, chunkPoolSize: 3, preRollFrames: 8192, maxRecordingBytes: 384 * 1024 * 1024,
+                numberOfInputs: this.deskRouter ? 18 : 8, numberOfOutputs: 1, outputChannelCount: [2], channelCount: 2, channelCountMode: 'explicit', channelInterpretation: 'speakers',
+                processorOptions: { deskRouting: !!this.deskRouter, trackCount: 5, chunkSize: 16384, chunkPoolSize: 3, preRollFrames: 8192, maxRecordingBytes: 384 * 1024 * 1024,
                     sampleRate: this.context.sampleRate, initialTrackFxApply: values.slice(), rhythmPhaseEpochBuffer: this.rhythmPhaseEpochBuffer },
             });
             router.connect(mute); capture.connect(mute); mute.connect(this.context.destination);
@@ -3131,6 +3313,7 @@ export class BrowserAudioEngine implements IAudioEngine {
         const stage = Object.create(this) as BrowserAudioEngine;
         let committed = false;
         stage.tracks = [];
+        stage.deskInserts = new Set(); stage.deskRouter = null;
         stage.inputFxInstances = [null, null, null, null]; stage.trackFxInstances = [null, null, null, null];
         stage.inputFxTypes = [null, null, null, null]; stage.trackFxTypes = [null, null, null, null];
         stage.inputFxActive = [false, false, false, false]; stage.trackFxActive = [false, false, false, false];
@@ -3152,7 +3335,7 @@ export class BrowserAudioEngine implements IAudioEngine {
         const preparedOutputParameters = { ...saved.fx.outputDsp.parameters } as BrowserFxParameters;
         const preparedOverrides = new Map(saved.fx.sourceOverrides.map(({ trackId, config }) => [trackId, { ...config }]));
         let disposed = false;
-        let preparedSource: MediaStreamAudioSourceNode | null = null;
+        let preparedSource: AudioNode | null = null;
         const disposeStage = () => {
             try { preparedSource?.disconnect(stage.inputFxChain.input); } catch { /* unpublished source edge */ }
             for (const bank of stage.perTrackFxChains) bank.dispose();
@@ -3305,11 +3488,14 @@ export class BrowserAudioEngine implements IAudioEngine {
                     this.tracks.forEach((track, index) => { track.isReverse = saved.tracks[index]!.isReverse; });
                     committed = true;
                     gates?.adopt();
+                    this.deskRouter?.setCapture(this.inputCaptureNode);
+                    for (const bank of this.deskInserts ?? []) this.syncDeskInsert(bank);
                     // Resume the restored project with input monitoring muted.
                     // Keep the incumbent monitoring unchanged if publication fails.
                     if (this.monitoringEnabled) {
                         this.monitorMixGain.setValueAtTime(0, this.context.currentTime);
                         this.monitoringEnabled = false;
+                        this.deskRouter?.refreshLevels();
                         for (const listener of this.monitoringListeners) {
                             try { listener(false); } catch (error) { console.error('Memory monitoring observer failed:', error); }
                         }
@@ -3770,7 +3956,7 @@ export class BrowserAudioEngine implements IAudioEngine {
         const gain = this.context.createGain();
 
         osc.connect(gain);
-        gain.connect(this.context.destination);
+        gain.connect(this.deskRouter ? this.masterGainNode : this.context.destination);
 
         osc.frequency.value = 440; // A4
         gain.gain.value = 0.3;
@@ -3795,6 +3981,11 @@ export class BrowserAudioEngine implements IAudioEngine {
             this.handleClosedAudioContext();
             throw new Error(CLOSED_AUDIO_CONTEXT_ERROR);
         }
+        if (this.deskGraph) {
+            const source = this.deskRouter?.currentInput?.source;
+            if (!source) throw new Error('No live audio input device is connected.');
+            return source;
+        }
         if (this.currentInputStream && !this.hasLiveInputStream() && this.currentMediaStream) {
             this.handleInputTrackEnded(this.currentMediaStream, this.currentInputStream, this.currentInputRequestGeneration);
         }
@@ -3805,12 +3996,13 @@ export class BrowserAudioEngine implements IAudioEngine {
         if (!this.currentInputStream || !this.hasLiveInputStream()) {
             throw new Error('No live audio input device is connected.');
         }
-        return this.currentInputStream;
+        return this.currentInputStream as MediaStreamAudioSourceNode;
     }
 
-    public async getProcessedInputNode(): Promise<AudioNode> {
+    public async getProcessedInputNode(trackIndex?: number): Promise<AudioNode> {
         await this.getInputStream();
-        return this.inputFxChain.output;
+        return trackIndex !== undefined && this.deskRouter
+            ? this.deskRouter.processedForTrack(trackIndex) : this.inputFxChain.output;
     }
 
     // ========================================
@@ -3843,16 +4035,18 @@ export class BrowserAudioEngine implements IAudioEngine {
             throw new Error(`${this.lastError}. Track playback remains available.`);
         }
 
-        let stream: MediaStream;
+        const desk = this.deskRouter;
+        let stream: MediaStream | undefined;
         try {
-            stream = await this.getTestStream();
+            if (this.deskGraph) await this.getInputStream();
+            else stream = await this.getTestStream();
         } catch (e) {
             console.error('Failed to get test stream', e);
             throw new Error('Could not access microphone. Check permissions.');
         }
 
         const captureResult: { buffer: Float32Array | null; error: string | null } = { buffer: null, error: null };
-        const source = this.context.createMediaStreamSource(stream);
+        const source = desk?.raw ?? this.context.createMediaStreamSource(stream!);
         const recorder = new AudioWorkletNode(this.context, 'rc505-loopback-capture', {
             numberOfInputs: 1,
             numberOfOutputs: 1,
@@ -3890,7 +4084,7 @@ export class BrowserAudioEngine implements IAudioEngine {
             osc.frequency.value = 1000;
             oscGain.gain.value = 0.8;
             osc.connect(oscGain);
-            oscGain.connect(this.context.destination);
+            oscGain.connect(desk ? this.masterGainNode : this.context.destination);
 
             const now = this.context.currentTime;
             osc.start(now + signalDelay);
@@ -3903,10 +4097,10 @@ export class BrowserAudioEngine implements IAudioEngine {
             recorder.port.onmessage = null;
             osc.disconnect();
             oscGain.disconnect();
-            source.disconnect();
+            disconnectAudioNodeIfConnected(source, recorder);
             recorder.disconnect();
             mute.disconnect();
-            stream.getTracks().forEach(t => t.stop());
+            stream?.getTracks().forEach(t => t.stop());
         }
 
         const recordingBuffer = captureResult.buffer as Float32Array | null;
@@ -4101,7 +4295,7 @@ export class BrowserAudioEngine implements IAudioEngine {
 
     private handleInputTrackEnded(
         stream: MediaStream,
-        source: MediaStreamAudioSourceNode,
+        source: AudioNode,
         requestGeneration: number,
     ): void {
         if (this.currentMediaStream !== stream || this.currentInputStream !== source
@@ -4218,12 +4412,13 @@ export class BrowserAudioEngine implements IAudioEngine {
 
     private async activateInputCaptureTap(
         requestGeneration: number,
-        expectedSource: MediaStreamAudioSourceNode,
+        expectedSource: AudioNode,
     ): Promise<void> {
         if (!this.isCurrentInputDeviceRequest(requestGeneration)
             || this.currentInputStream !== expectedSource || !this.hasLiveInputStream()) {
             throw new Error('Input device request was superseded before shared capture warm-up.');
         }
+        if (this.restoringAuthorizedInput && this.context.state !== 'running') await this.context.resume();
         if (!this.context.audioWorklet || typeof AudioWorkletNode === 'undefined') {
             throw new Error('AudioWorklet is unavailable for shared input capture.');
         }
@@ -4238,13 +4433,15 @@ export class BrowserAudioEngine implements IAudioEngine {
                 // Input 7 is a silent dependency edge from Rhythm. It forces
                 // Rhythm's phase epoch update to run before capture on each
                 // render quantum, without adding Rhythm samples to any lane.
-                numberOfInputs: 8,
+                // 8-17 accept an optional raw/processed pair per track from the desk.
+                numberOfInputs: this.deskRouter ? 18 : 8,
                 numberOfOutputs: 1,
                 outputChannelCount: [2],
                 channelCount: 2,
                 channelCountMode: 'explicit',
                 channelInterpretation: 'speakers',
                 processorOptions: {
+                    deskRouting: !!this.deskRouter,
                     trackCount: 5,
                     chunkSize: 16_384,
                     chunkPoolSize: 3,
@@ -4297,6 +4494,7 @@ export class BrowserAudioEngine implements IAudioEngine {
             this.inputCaptureMuteGainNode = mute;
         }
 
+        this.deskRouter?.setCapture(this.inputCaptureNode);
         if (this.inputCaptureRawSource !== expectedSource) {
             if (this.inputCaptureRawSource) {
                 try { disconnectAudioNodeIfConnected(this.inputCaptureRawSource, this.inputCaptureNode); }
@@ -5012,6 +5210,7 @@ export class BrowserAudioEngine implements IAudioEngine {
     }
 
     private disposeInputCaptureTap(reason: string): void {
+        this.deskRouter?.setCapture(null);
         for (const waiter of this.inputCaptureReadyWaiters.values()) waiter.reject(new Error(reason));
         this.inputCaptureReadyWaiters.clear();
         this.rejectAllTrackFxApplyWaiters(new Error(reason));
@@ -5069,6 +5268,8 @@ export class BrowserAudioEngine implements IAudioEngine {
     private handleClosedAudioContext(): void {
         if (this.closedAudioContextHandled) return;
         this.closedAudioContextHandled = true;
+        void this.deskRouter?.dispose();
+        this.deskRouter = null;
         const reason = 'The Browser AudioContext closed. Any active recording or overdub was canceled; existing loop PCM and history were preserved.';
         this.initialized = false;
         this.lastError = CLOSED_AUDIO_CONTEXT_ERROR;

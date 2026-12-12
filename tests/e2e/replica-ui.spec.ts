@@ -36,7 +36,9 @@ test('replica keeps the physical control inventory and warns below readable view
         return element.scrollWidth <= element.clientWidth && element.scrollHeight <= element.clientHeight;
       }))).toBe(true);
     }
-    const zoom = Number(await page.getByRole('slider', { name: 'Faceplate zoom' }).inputValue());
+    const zoom = await page.locator('.zoom-compact').isVisible()
+      ? Number(await page.locator('.zoom-compact').inputValue()) / 100
+      : Number(await page.getByRole('slider', { name: 'Faceplate zoom' }).inputValue());
     expect(zoom).toBeGreaterThanOrEqual(0.8);
     if (viewport.width === 390) await expect(page.locator('.viewport-warning')).toContainText('The window is too narrow or too short');
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);

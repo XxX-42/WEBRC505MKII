@@ -16,6 +16,10 @@ export function mixerChannelIndex(channel: MixerChannel): number {
 export function assertMixerLevel(percent: number): void {
   if (!Number.isInteger(percent) || percent < 0 || percent > 200) throw new RangeError('Mixer level must be an integer from 0 to 200');
 }
+export function assertTrackFader(trackId: number, percent: number): void {
+  if (!Number.isInteger(trackId) || trackId < 1 || trackId > 5) throw new RangeError('Invalid track ID');
+  if (!Number.isInteger(percent) || percent < 0 || percent > 100) throw new RangeError('Fader position must be an integer from 0 to 100');
+}
 export function mixerState(levels?: readonly number[]): MixerState {
   const valid = levels?.length === 7 && levels.every(level => Number.isInteger(level) && level >= 0 && level <= 200);
   return Object.freeze({available: !!valid, reason: valid ? '' : 'Runtime does not expose software mixer levels', main: valid ? levels[0]! : null,

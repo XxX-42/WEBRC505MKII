@@ -40,8 +40,67 @@ async function ready(page:Page) {
   await expect(deck(page).locator('.plug-tip')).toHaveCount(16);
 }
 
-test('LCD, zoom, audio and settings share one header without the wiring toggle', async ({ page }) => {
+for (const view of ['wiring', 'classic']) test(`Browser audio restores an authorized ${view} session without a second Start click`, async ({page}) => {
+  test.setTimeout(90000);
+  await page.addInitScript((desk) => {
+    const devices = navigator.mediaDevices;
+    const capture = devices.getUserMedia.bind(devices);
+    sessionStorage.setItem('captureCount', '0');
+    devices.getUserMedia = constraints => {
+      sessionStorage.setItem('captureCount', String(Number(sessionStorage.getItem('captureCount')) + 1));
+      return capture(constraints);
+    };
+    if (desk) {
+      localStorage.setItem('webrc505.desk.mode', 'select');
+      localStorage.setItem('webrc505.desk.devices.v1.browser', JSON.stringify({
+        'desk-mic-1': { deviceId: 'default', channel: 1, channelCount: 1 },
+      }));
+    }
+  }, view === 'wiring');
+  if (view === 'wiring') await ready(page);
+  else await page.goto('/?audio=browser&ui=classic');
+  const start = page.getByTestId('start-audio');
+  await expect(start).toHaveText(/^(START AUDIO|启动音频)$/);
+  expect(await page.evaluate(() => sessionStorage.getItem('captureCount'))).toBe('0');
+  await start.click();
+  await expect(start).toBeDisabled({timeout: 20000});
+  await expect(page.getByTestId('input-status')).toBeVisible();
+  expect(await page.evaluate(() => sessionStorage.getItem('captureCount'))).toBe('1');
+  await page.reload();
+  await expect(start).toBeDisabled({timeout: 20000});
+  await expect(page.getByTestId('input-status')).toBeVisible();
+  expect(await page.evaluate(() => sessionStorage.getItem('captureCount'))).toBe('1');
+});
+
+test('100% hides detailed zoom controls without breaking slider drags across 100%', async ({page}) => {
   await ready(page);
+  const compact = page.locator('.zoom-compact');
+  const slider = page.locator('.zoom-slider-label input');
+  await expect(compact).toHaveValue('100');
+  await expect(page.locator('.viewport-actions button')).toHaveCount(0);
+  await compact.selectOption('90');
+  await expect(slider).toHaveValue('0.9');
+  await expect(page.locator('.fit-button')).toBeVisible();
+  const box = (await slider.boundingBox())!;
+  const y = box.y + box.height / 2;
+  await page.mouse.move(box.x + box.width * 0.25, y);
+  await page.mouse.down();
+  await page.mouse.move(box.x + box.width * 0.5, y);
+  await expect(slider).toHaveValue('1');
+  await page.mouse.move(box.x + box.width - 2, y);
+  await page.mouse.up();
+  await expect(slider).toHaveValue('1.2');
+  await page.mouse.click(box.x + box.width / 2, y);
+  await expect(compact).toHaveValue('100');
+  await page.reload();
+  await expect(compact).toHaveValue('100');
+  await compact.selectOption('fit');
+  await expect(compact).toHaveValue('100');
+});
+
+test('Zoom, audio and settings share one header without the wiring toggle', async ({ page }) => {
+  await ready(page);
+  await expect(page.locator('.lcd-scale-tools')).toHaveCount(0);
   const wordmark = page.locator('.boss-mark');
   await expect(wordmark).toHaveText('OnlineRC');
   await expect(wordmark).toHaveCSS('text-transform', 'none');
@@ -58,7 +117,7 @@ test('LCD, zoom, audio and settings share one header without the wiring toggle',
       await page.setViewportSize({width, height: 800});
       const metrics = await header.evaluate(el => {
         const toolbar = el.querySelector('.viewport-toolbar')!;
-        const bounds = ['.lcd-scale-tools', '.viewport-actions', '.start-action',
+        const bounds = ['.viewport-actions', '.start-action',
           '.status-action:not(.start-action)', '.app-menu summary'].map(s => el.querySelector(s)!.getBoundingClientRect());
         const centers = bounds.map(rect => rect.top + rect.height / 2);
         return { offset: Math.max(...centers) - Math.min(...centers), fits: toolbar.clientWidth === toolbar.scrollWidth,
@@ -79,6 +138,7 @@ test('LCD, zoom, audio and settings share one header without the wiring toggle',
 test('printed wiring labels align with sockets and stereo pairs, and headings center between line ends',async ({page})=>{
   await ready(page);
   await page.getByTestId('wiring-toggle').click();
+  await page.locator('.zoom-compact').selectOption('90');
   const slider=page.locator('.zoom-slider-label input');
   for(const key of ['Home','End']){
     await slider.press(key);
@@ -122,6 +182,7 @@ test('printed wiring labels align with sockets and stereo pairs, and headings ce
 test('rear artwork maps one backing pixel to one device pixel at both zoom limits',async ({page})=>{
   await ready(page);
   const art=deck(page).locator('.rear-artwork');
+  await page.locator('.zoom-compact').selectOption('90');
   const slider=page.locator('.zoom-slider-label input');
   for(const key of ['End','Home']){
     await slider.press(key);
@@ -235,7 +296,7 @@ test('keyboard and touch connect at the correct location after zoom',async ({pag
   await second.press('Enter');
   await expect(xlr).toHaveAttribute('data-connected-port','mic-2');
 
-  await page.getByRole('button',{name:/Zoom in|放大/}).click();
+  await page.locator('.zoom-compact').selectOption('110');
   const dc=plug(page,'dc');
   const from=await center(dc);
   const to=await portCenter(socket(page,'dc-in'));
@@ -272,7 +333,7 @@ test('one thin strip toggles wiring under a stationary mouse without resizing th
     expect(box.y).toBeCloseTo((await deck(page).locator('.cable-table').boundingBox())!.y, 1);
     for (const offset of [28, box.width / 2, box.width - 28]) {
       await page.mouse.move(1, 1);
-      await expect(strip).toHaveCSS('opacity', '0');
+      await expect(strip).toHaveCSS('opacity', '0.5');
       const point = { x: box.x + offset, y: box.y + box.height / 2 };
       await page.mouse.move(point.x, point.y);
       await expect(strip).toHaveCSS('opacity', '1');
@@ -344,28 +405,77 @@ test('folding the desk preserves connected plugs, loose ends and POWER',async ({
   await expect(power).not.toBeChecked();
 });
 
-test('POWER rocks inside a fixed bezel and leaves the wiring intact',async ({page})=>{
+test('POWER depresses inside a fixed bezel and leaves the wiring intact',async ({page})=>{
   await ready(page);
   const switchButton=page.getByRole('switch',{name:'POWER',exact:true});
-  const frame=switchButton.locator('.rocker-frame');
-  const key=switchButton.locator('.rocker-key');
+  const frame=switchButton.locator('.power-bezel');
+  const key=switchButton.locator('.power-cap');
   await expect(switchButton).toBeChecked();
   const bezel=await frame.boundingBox();
-  const pivot=(await center(frame)).y;
   const tilt=()=>key.evaluate(el=>new DOMMatrix(getComputedStyle(el).transform).m23);
   const on=await center(key);
-  expect(on.y).toBeLessThan(pivot);
-  expect(await tilt()).toBeCloseTo(Math.sin(Math.PI/9),3);
+  const cap=(await key.boundingBox())!;
+  const onWidth=cap.width;
+  expect(bezel!.height).toBeGreaterThan(bezel!.width);
+  expect(cap.height / cap.width).toBeCloseTo(1.6,1);
+  expect(await tilt()).toBeCloseTo(0);
   expect(Math.abs((await center(socket(page,'legend-power'))).x-on.x)).toBeLessThan(1);
   await switchButton.click();
   await expect(switchButton).not.toBeChecked();
-  await expect.poll(tilt).toBeCloseTo(-Math.sin(Math.PI/9),3);
-  expect((await center(key)).y-pivot).toBeCloseTo(pivot-on.y,1);
+  await expect.poll(async ()=>(await center(key)).y).toBeLessThan(on.y);
+  await expect.poll(async ()=>(await key.boundingBox())!.width).toBeGreaterThan(onWidth);
+  expect(await tilt()).toBeCloseTo(0);
   expect(await frame.boundingBox()).toEqual(bezel);
   await switchButton.press('Space');
   await expect(switchButton).toBeChecked();
   await expect.poll(async ()=>(await center(key)).y).toBeCloseTo(on.y,1);
   await expect(deck(page).locator('.plug-tip')).toHaveCount(16);
+});
+
+test('POWER press does not resample the connector strip at fractional zoom',async ({page})=>{
+  await page.setViewportSize({width:1397,height:1000});
+  await page.goto(wiringUrl);
+  const button=page.locator('.rear-power');
+  await button.hover();
+  const panel=page.locator('.rear-panel');
+  await expect(panel.locator('.hd-part img').first()).toHaveCSS('visibility','hidden');
+  const box=(await panel.boundingBox())!;
+  // Exclude POWER and its local shadow. Compare MIC 1 through USB unchanged.
+  const clip={...box,width:Math.floor(box.width*.835)};
+  const before=await page.screenshot({clip});
+  await page.mouse.down();
+  const held=await page.screenshot({clip});
+  await page.mouse.up();
+  const released=await page.screenshot({clip});
+  expect(held.equals(before)).toBe(true);
+  expect(released.equals(before)).toBe(true);
+});
+
+test('POWER green light modes switch live and survive reload without bypassing supply',async ({page})=>{
+  await ready(page);
+  const frame=page.locator('.power-bezel');
+  const button=page.locator('.rear-power');
+  const menu=page.locator('.app-menu summary');
+  await expect(frame).toHaveAttribute('data-light','off');
+  await plug(page,'dc').press('Space');
+  await page.keyboard.press('Enter');
+  await page.locator('[data-ac-outlet="ac-2"]').click();
+  await expect(frame).toHaveAttribute('data-light','symbol');
+  await menu.click();
+  await page.locator('#power-light').selectOption('ring');
+  await expect(frame).toHaveAttribute('data-light','ring');
+  await expect(page.locator('#power-shape')).toHaveCount(0);
+  const cap=(await frame.locator('.power-cap').boundingBox())!;
+  expect(cap.height/cap.width).toBeCloseTo(1.6,1);
+  await menu.click();
+  await page.reload();
+  await expect(frame).toHaveAttribute('data-light','ring');
+  await button.click();
+  await expect(frame).toHaveAttribute('data-light','off');
+  await button.press('Space');
+  await expect(frame).toHaveAttribute('data-light','ring');
+  await page.locator('.mains-switch').click();
+  await expect(frame).toHaveAttribute('data-light','off');
 });
 
 test('default Classic entry displays its existing panel without the wiring scene',async ({page})=>{
@@ -374,5 +484,5 @@ test('default Classic entry displays its existing panel without the wiring scene
   await expect(deck(page)).toHaveCount(0);
   await expect(page.getByTestId('wiring-toggle')).toHaveCount(0);
   await expect(page.getByRole('switch',{name:'POWER',exact:true})).toBeVisible();
-  await expect(page.locator('.rocker-frame')).toHaveCount(0);
+  await expect(page.locator('.power-bezel')).toHaveCount(0);
 });

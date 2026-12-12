@@ -17,7 +17,7 @@ for (const mode of ['browser', 'native'] as const) {
     await expect(status.getByTestId('start-audio')).toHaveText(mode === 'browser' ? '启动音频' : /^(启动|重试|正在连接).*音频$/);
     await expect(status.getByRole('button', { name: mode === 'browser' ? '音频 · 浏览器' : '音频 · 本机' })).toBeVisible();
     await expect(status.getByRole('checkbox', { name: '快速清轨' })).toBeChecked();
-    await expect(page.getByRole('group', { name: 'LCD 分辨率' })).toBeVisible();
+    await expect(page.getByRole('group', { name: 'LCD 分辨率' })).toHaveCount(0);
     await expect(lcd).toHaveAttribute('data-classic-screen', 'menu-root');
     await expect(lcd).toHaveText(screenText, { useInnerText: true });
 
@@ -30,7 +30,7 @@ for (const mode of ['browser', 'native'] as const) {
 
     await menu.click();
     await status.getByLabel('界面语言', { exact: true }).selectOption('en');
-    await expect(page.getByRole('group', { name: 'LCD resolution' })).toBeVisible();
+    await expect(page.getByRole('group', { name: 'LCD resolution' })).toHaveCount(0);
     await expect(menu).toHaveText('SETTINGS');
   });
 }

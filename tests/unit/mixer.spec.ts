@@ -1,6 +1,10 @@
 import { describe, expect, it, vi } from 'vitest';
 import { assertMixerLevel, mixerChannelIndex, mixerState } from '../../src/audio/Mixer';
 import { BrowserAudioEngine } from '../../src/audio/BrowserAudioEngine';
+import { TrackAudio } from '../../src/audio/TrackAudio';
+import { Track } from '../../src/core/types';
+import { NativeAudioEngine } from '../../src/audio/NativeAudioEngine';
+import { NativeBridgeClient } from '../../src/audio/NativeBridgeClient';
 
 describe('software mixer provider', () => {
   it('fails unavailable without a complete provider and returns immutable detached snapshots', () => {
@@ -17,11 +21,12 @@ describe('software mixer provider', () => {
     expect(mixerChannelIndex('MASTER')).toBe(1);
     expect(mixerChannelIndex(5)).toBe(6);
   });
-  it('changes independent Browser AudioParams and binds track faders', () => {
+  it('changes independent Browser AudioParams and track levels', () => {
     const main = { value: 1, setValueAtTime: vi.fn() };
     const master = { value: 0.8, setValueAtTime: vi.fn() };
     const tracks = Array.from({ length: 5 }, () => ({ track: { playLevel: 100 }, updateSettings: vi.fn() }));
-    const provider = { mainGainNode: {gain: main}, masterGainNode: {gain: master}, context: { currentTime: 3 }, tracks };
+    const provider = Object.assign(Object.create(BrowserAudioEngine.prototype),
+      { mainGainNode: {gain: main}, masterGainNode: {gain: master}, context: { currentTime: 3 }, tracks });
     BrowserAudioEngine.prototype.setMixerLevel.call(provider as any, 'MAIN', 50);
     expect(main.setValueAtTime).toHaveBeenCalledWith(0.5, 3);
     expect(master.setValueAtTime).not.toHaveBeenCalled();
@@ -31,5 +36,43 @@ describe('software mixer provider', () => {
     expect(tracks[2]!.track.playLevel).toBe(25);
     expect(tracks[2]!.updateSettings).toHaveBeenCalledOnce();
     expect(tracks[1]!.track.playLevel).toBe(100);
+  });
+  it.each([false, true])('combines physical position and PLAY LEVEL only at output (WASM %s)', wasm => {
+    const track = new Track(5);
+    const level = { value: 1 };
+    const pan = { value: 0 };
+    const audio = Object.assign(Object.create(TrackAudio.prototype), {
+      track, transport: {}, lastLoopSyncSw: track.loopSyncSw, faderPercent: 100,
+      gainNode: { gain: wasm ? { value: 1 } : level }, panNode: { pan },
+      wasmFader: wasm ? { level, pan } : null,
+    });
+    expect(track.playLevel).toBe(100);
+    audio.setPhysicalFader(50);
+    expect(level.value).toBe(0.5);
+    expect(track.playLevel).toBe(100);
+    track.playLevel = 150;
+    audio.updateSettings();
+    expect(level.value).toBe(0.75);
+    expect(audio.physicalFader).toBe(50);
+    audio.setPhysicalFader(0);
+    expect(level.value).toBe(0);
+    expect(track.playLevel).toBe(150);
+    if (wasm) expect(audio.gainNode.gain.value).toBe(1);
+  });
+  it('isolates Native fader commands and keeps legacy hosts read-only for faders', async () => {
+    const latestStatus = { mixerLevels: [100,100,100,100,100,100,150], trackFaderLevels: [100,100,100,100,50] };
+    const request = vi.fn().mockResolvedValue(latestStatus);
+    const bridge = Object.assign(Object.create(NativeBridgeClient.prototype), { request });
+    const engine = Object.assign(Object.create(NativeAudioEngine.prototype), { bridge, latestStatus, applyStatus: vi.fn() });
+    await engine.setTrackFader(5, 50);
+    expect(request).toHaveBeenCalledWith('/v1/mixer/fader', {method: 'POST', body: JSON.stringify({trackId: 5, percent: 50})});
+    expect(engine.getMixerState().tracks[4]).toBe(150);
+    expect(engine.getTrackFader(5)).toBe(50);
+    await expect(bridge.setTrackFader(6, 50)).rejects.toThrow();
+    await expect(bridge.setTrackFader(1, 101)).rejects.toThrow();
+    engine.latestStatus = { mixerLevels: latestStatus.mixerLevels };
+    expect(engine.supportsTrackFader()).toBe(false);
+    await expect(engine.setTrackFader(5, 90)).rejects.toThrow();
+    expect(request).toHaveBeenCalledTimes(1);
   });
 });
